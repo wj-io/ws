@@ -1,0 +1,693 @@
+{
+  "system": "日志系统",
+  "module": "runtime.log",
+  "description": "进程级具名结构化日志：四级筛选、自动 module/线程/协程/源码上下文、模板与本 VM 全局变量、终端或文件输出，以及按时间/大小滚动和归档保留。配置跨 VM 共用，日志渲染仅在等级筛选通过后执行。",
+  "entries": [
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-set-format",
+      "name": "log.set_format",
+      "signature": "log.set_format(format) -> true",
+      "category": "格式与上下文",
+      "summary": "设置进程内各 module 共用的日志行格式。",
+      "description": [
+        "日志格式是一段带占位符的字符串，成功设置后作用于所有日志名、所有 VM 及其后续写入。替换格式不会改变日志等级或输出目标。设置时检查语法；格式无效时原配置继续有效。",
+        "系统变量由框架自动提供：`{sys.time}` 时间，`{sys.level}` 等级，`{sys.name}` 日志名，`{sys.moduleid}` 精确 module 实例名，`{sys.thread}` 当前宿主线程，`{sys.coroutine}` 当前协程，`{sys.file}` 源码文件，`{sys.line}` 行号，`{sys.pid}` 进程号，`{sys.incarnation}` module VM 世代。`{fields}` 输出本次字段列表。",
+        "`{global.region}` 或 `{global.app.region}` 读取写入发生时当前 VM 全局表中的值；点号表示逐层原始 table 查询，缺失得到 nil。不执行表达式、函数或元方法，不跨 VM 查找其他 module 的全局变量。占位符在等级筛选通过后才取值。",
+        "使用 `{{` 和 `}}` 输出字面量花括号。文件位置取日志调用的最近 Lua 栈帧；moduleid 是 `room#17` 这类导航名称，不是可变的 OS 线程号或 VM 指针。"
+      ],
+      "params": [
+        {
+          "name": "format",
+          "type": "string",
+          "required": true,
+          "default": "{sys.time} [{sys.level}] [{sys.name}] module={sys.moduleid} thread={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} {fields}",
+          "description": "日志行模板；不能含 NUL。系统占位符名称必须是支持的名称，global 后必须是有效的点分路径。 上限 8192 字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "true",
+          "description": "新格式已生效；不 yield。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_FORMAT",
+          "description": "模板语法、占位符或长度无效；抛 Lua 错误，保留原格式。"
+        }
+      ],
+      "notes": [
+        "普通 Lua coroutine 与框架任务的协程身份分别标识；线程号不等于 worker 编号，也不等于 module 名。",
+        "原始字段和全局值的表示有深度、节点数及整行长度限制；循环或截断会显示标记。日志值中的控制字符会转义，单次调用保持为一行。",
+        "格式中没有 `{fields}` 时不会自动附加字段；应保留此占位符以输出结构化业务数据。",
+        "配置保存在宿主日志对象中，不随某个 module 的 VM 重启而重置。",
+        "渲染结果上限为 16384 字节，之后另加换行；递归深度上限 8，表节点预算 256。达到限制时包含可见的截断标记。"
+      ],
+      "examples": [
+        {
+          "title": "在启动任务中设置上下文与全局变量",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    _G.app = {region = \"cn-east\"}\n    log.set_format(\"{sys.time} {sys.level} {sys.name} {sys.moduleid} \"\n        .. \"t={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} \"\n        .. \"region={global.app.region} {fields}\")\n    assert(log.info(\"\", \"event\", \"ready\", \"port\", 9000))\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-set-level",
+      "name": "log.set_level",
+      "signature": "log.set_level(level) -> true",
+      "category": "等级过滤",
+      "summary": "设置所有日志共用的最低等级。",
+      "description": [
+        "支持 `debug`、`info`、`warn`、`error`，等级按此顺序升高。默认总等级为 info。写入等级必须同时达到总等级和该日志名自己的最低等级才输出。",
+        "总等级为 warn 时，即使某个名字设为 debug，其 debug/info 仍被总筛选拦截。没有单独规则的日志名仅受总等级约束。"
+      ],
+      "params": [
+        {
+          "name": "level",
+          "type": "string",
+          "required": true,
+          "default": "info",
+          "description": "最低等级，取 debug、info、warn 或 error；使用小写。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "true",
+          "description": "总等级已更改；对后续写入立即生效，不 yield。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "等级无效，抛 Lua 错误并保留原值。"
+        }
+      ],
+      "notes": [
+        "等级配置对所有 VM 生效；不会修改 Lua 本身的错误处理，也不会把 error 日志变成 module.fail。"
+      ],
+      "examples": [
+        {
+          "title": "线上保留告警和错误",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.set_level(\"warn\")\n    assert(log.info(\"\", \"event\", \"ignored\") == false)\n    assert(log.warn(\"\", \"event\", \"slow_request\", \"elapsed_ms\", 750))\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-set-name-level",
+      "name": "log.set_name_level",
+      "signature": "log.set_name_level(name, level_or_nil) -> true",
+      "category": "等级过滤",
+      "summary": "设置或清除指定日志名的最低等级。",
+      "description": [
+        "按完整日志名精确匹配，不使用前缀或通配符。nil/空字符串日志名均代表默认名 default。传 nil 等级清除此日志名规则，恢复仅受总等级约束。",
+        "命名规则是总筛选以外的附加条件，不能降低总等级的限制。规则属于进程日志对象，而不是创建规则的 module 私有状态。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "default": "default",
+          "description": "目标日志名；nil 或空字符串归一为 default。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "level_or_nil",
+          "type": "string | nil",
+          "required": true,
+          "description": "debug/info/warn/error；nil 删除该日志名的等级规则。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "true",
+          "description": "规则已更新；不 yield。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "等级或日志名无效，抛 Lua 错误。"
+        }
+      ],
+      "notes": [
+        "默认日志名 default 也是普通的精确名字；为其设置等级不会成为其他日志名的等级回退规则。输出目标的默认回退规则与等级规则不同。"
+      ],
+      "examples": [
+        {
+          "title": "压低审计噪声，再恢复继承",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.set_level(\"debug\")\n    log.set_name_level(\"audit\", \"warn\")\n    assert(not log.is_enabled(\"audit\", \"info\"))\n    assert(log.info(\"request\", \"event\", \"received\"))\n    log.set_name_level(\"audit\", nil)\n    assert(log.is_enabled(\"audit\", \"info\"))\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-is-enabled",
+      "name": "log.is_enabled",
+      "signature": "log.is_enabled(name, level) -> boolean",
+      "category": "等级过滤",
+      "summary": "检查指定日志名和等级是否会通过当前等级筛选。",
+      "description": [
+        "只检查总等级与日志名等级，不生成日志、读取业务全局占位符或进行文件写入。返回 true 不保证之后的写入成功，也不保证并发配置调整后筛选结果不变。",
+        "Lua 会在调用 log.debug 等函数前求值全部实参；昂贵的对象构建应放进 is_enabled 判断内部。日志库能延迟自身的字段检查、遍历与渲染，不能撤销调用方已经执行的 Lua 表达式。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "日志名；nil/空字符串使用 default。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "level",
+          "type": "string",
+          "required": true,
+          "description": "要检查的 debug/info/warn/error 等级。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "description": "true 表示当前两层等级条件均满足；不表示输出目标可用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "等级或日志名无效，抛 Lua 错误。"
+        }
+      ],
+      "notes": [
+        "不 yield，不接触输出流；建议仅用于需要避免昂贵实参求值的场景。"
+      ],
+      "examples": [
+        {
+          "title": "按需构造详细诊断数据",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.set_level(\"info\")\n    if log.is_enabled(\"request\", \"debug\") then\n        local details = {query = \"heavy diagnostic data\"}\n        log.debug(\"request\", \"details\", details)\n    end\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-set-output",
+      "name": "log.set_output",
+      "signature": "log.set_output(name, options) -> true",
+      "category": "终端与文件输出",
+      "summary": "为默认日志或指定名字选择终端、文件及滚动保留策略。",
+      "description": [
+        "nil/空字符串/default 的输出配置是回退目标：所有没有精确输出配置的日志名共用它。其他名字设置独立目标，只接收该日志名的记录。每条记录选择一个目标，不同时复制到终端和文件。",
+        "终端输出使用 `type=\"console\"`，stream 选择 stderr 或 stdout。默认目标是终端 stderr。文件输出使用 `type=\"file\"` 并指定 filename；使用追加模式打开已存在文件，父目录必须预先存在。相对路径按进程工作目录解析。",
+        "文件可同时启用大小与时间条件，任一满足即在下一条记录写入前滚动。max_bytes=0 关闭大小条件，interval=\"none\" 关闭时间条件。day/hour 按宿主本地日历边界计算，空闲时不主动创建空归档；打开旧文件时参考其修改时间。",
+        "当前文件始终使用 filename；归档依次为 filename.1（最新）至 filename.N（最旧）。max_files 只计算归档，不包含当前文件；为 0 时滚动丢弃旧内容而不保留归档。超过保留上限的最旧归档被移除。",
+        "大小按最终编码后的字节数计入。非空当前文件加上待写整行将超过阈值时先滚动；单行大于阈值时允许完整写入空文件，避免同一条记录反复滚动。设置新目标会先验证并打开，再替换旧目标；无效配置不改变原目标。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "精确日志名；nil/空字符串/default 设置未指定名字的回退输出。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "options",
+          "type": "plain table",
+          "required": true,
+          "description": "输出选项表。仅支持下列与目标类型匹配的字段。"
+        },
+        {
+          "name": "options.type",
+          "type": "string",
+          "required": true,
+          "description": "console 或 file。"
+        },
+        {
+          "name": "options.stream",
+          "type": "string",
+          "required": false,
+          "default": "stderr",
+          "description": "console 专用；stderr 或 stdout。"
+        },
+        {
+          "name": "options.filename",
+          "type": "string",
+          "required": false,
+          "description": "file 时必填；非空文件路径，不能含 NUL。日志名不会自动当作路径或拼接到文件名。"
+        },
+        {
+          "name": "options.max_bytes",
+          "type": "integer",
+          "required": false,
+          "default": "10485760（10 MiB）",
+          "description": "file 专用；滚动阈值，单位字节，0 关闭大小滚动。"
+        },
+        {
+          "name": "options.interval",
+          "type": "string",
+          "required": false,
+          "default": "day",
+          "description": "file 专用；none、hour、day，分别表示关闭时间条件、按小时、按天。"
+        },
+        {
+          "name": "options.max_files",
+          "type": "integer",
+          "required": false,
+          "default": "7",
+          "description": "file 专用；保留归档数 0..1000，不含当前文件。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "true",
+          "description": "新输出目标已安装；不 yield。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "选项类型、字段或取值错误，抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "文件打开、原目标处理或文件系统操作失败；配置调用抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "另一个输出已占用同一文件或相冲突的归档路径，抛 Lua 错误。"
+        }
+      ],
+      "notes": [
+        "配置以进程为范围；各 module 应约定由一个初始化模块配置，避免启动顺序决定最终值。",
+        "同步写入并逐条 fflush，不执行 fsync；成功表示数据交给操作系统，不承诺断电持久性。",
+        "只有本进程内完整记录的互斥写入；不要让多个 ws 进程或外部轮转程序共同管理同一文件。",
+        "文件系统异常可能发生在部分记录或部分滚动操作之后，不能把失败视为事务回滚；调用方应处理写入返回的 nil,error。"
+      ],
+      "examples": [
+        {
+          "title": "默认终端，审计单独落盘并按天/大小滚动",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.set_output(\"\", {type = \"console\", stream = \"stderr\"})\n    -- 启动 ws 前先创建 logs/ 目录\n    log.set_output(\"audit\", {\n        type = \"file\", filename = \"logs/audit.log\",\n        max_bytes = 10 * 1024 * 1024, interval = \"day\", max_files = 14,\n    })\n    local ok, err = log.info(\"audit\", \"action\", \"login\", \"uid\", 42)\n    assert(ok ~= nil, err)\nend }"
+        },
+        {
+          "title": "纯大小滚动与不滚动",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.set_output(\"trace\", {type = \"file\", filename = \"trace.log\",\n        max_bytes = 1024 * 1024, interval = \"none\", max_files = 3})\n    log.set_output(\"permanent\", {type = \"file\", filename = \"permanent.log\",\n        max_bytes = 0, interval = \"none\", max_files = 0})\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-flush",
+      "name": "log.flush",
+      "signature": "log.flush([name]) -> true | nil, error",
+      "category": "终端与文件输出",
+      "summary": "刷新一个名字当前使用的输出流，或刷新全部输出流。",
+      "description": [
+        "不传 name 刷新全部已配置输出；显式传 nil 或空字符串选择默认输出。指定普通名字时刷新其精确输出，没有精确配置则刷新默认回退输出。",
+        "写入本身已经逐条 fflush；此接口便于停机或与宿主输出配合，不能替代 fsync，也不会强制执行时间滚动。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": false,
+          "default": "省略：全部输出",
+          "description": "省略表示所有输出；显式 nil/空字符串表示默认输出；其他名字使用自己的目标或回退目标。 非空名称最多 127 字节，不允许 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "true | nil",
+          "description": "true 表示所有目标刷新成功；nil 表示刷新失败。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "失败时为 LOG_IO 开头的诊断；成功无第二返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "刷新失败返回 nil,error，不抛 Lua 错误；可能部分流已完成刷新。"
+        }
+      ],
+      "notes": [
+        "不 yield；不能关闭宿主 stdout/stderr。输出对象在 runtime 销毁时统一释放。"
+      ],
+      "examples": [
+        {
+          "title": "检查刷新结果",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    log.info(\"\", \"event\", \"checkpoint\")\n    local ok, err = log.flush()\n    assert(ok, err)\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-debug",
+      "name": "log.debug",
+      "signature": "log.debug(name, field_name1, value1, ...) -> true | false | nil, error",
+      "category": "写入日志",
+      "summary": "以 debug 等级写入一条调试日志。",
+      "description": [
+        "第一个参数固定为日志名，nil 或空字符串使用 default；其后按字段名、字段值交替传入。",
+        "先按日志名和总等级筛选。被过滤时立即返回 false，不检查后续字段对、不遍历对象、不读取格式中的业务全局变量，也不收集调用栈。全部条件满足后才构造上下文、渲染字段并选择输出目标。",
+        "字段按传入顺序输出。支持 string、number、boolean、nil 和嵌套 table；其他 Lua 值使用诊断表示。table 使用原始遍历，不执行 __pairs、__index 或 __tostring；循环、过深或过长内容以显式标记截断。",
+        "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "逻辑日志名；nil 或空字符串等同 default。数字不会自动转换成名字。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "field_name1, ...",
+          "type": "string",
+          "required": false,
+          "default": "可不传字段",
+          "description": "每个字段名必须是非空字符串；参数总数须能组成完整的字段名/值对。只在日志通过等级筛选时检查。"
+        },
+        {
+          "name": "value1, ...",
+          "type": "any",
+          "required": false,
+          "description": "对应字段值，显式 nil 也占一个参数位置；允许多个字段。对象不跨 VM，不保存在输出队列中。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "true | false | nil",
+          "description": "true 已同步写入并刷新；false 被等级筛选；nil 输出 I/O 失败。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "仅 I/O 失败时返回 LOG_IO 诊断；部分数据可能已经写入。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "日志名无效，或筛选通过后字段配对/字段名错误；抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "写入、刷新或滚动失败返回 nil,error，不自动切换目标。"
+        }
+      ],
+      "notes": [
+        "Lua 会先求值实参；需要避免昂贵计算时先使用 log.is_enabled。",
+        "同步执行、不 yield；目标文件所在磁盘变慢时会阻塞当前 worker。当前没有异步写盘线程或消息丢弃队列。",
+        "输出顺序保证同一进程中完整行互斥；跨进程不提供顺序或滚动协调。"
+      ],
+      "examples": [
+        {
+          "title": "写入调试日志",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    local obj1 = {uid = 42, roles = {\"reader\"}}\n    local obj2 = {elapsed_ms = 12, ok = true}\n    local ok, err = log.debug(\"name\", \"fname1\", obj1, \"fnam2\", obj2)\n    assert(ok ~= nil, err)\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-info",
+      "name": "log.info",
+      "signature": "log.info(name, field_name1, value1, ...) -> true | false | nil, error",
+      "category": "写入日志",
+      "summary": "以 info 等级写入一条常规信息日志。",
+      "description": [
+        "第一个参数固定为日志名，nil 或空字符串使用 default；其后按字段名、字段值交替传入。",
+        "先按日志名和总等级筛选。被过滤时立即返回 false，不检查后续字段对、不遍历对象、不读取格式中的业务全局变量，也不收集调用栈。全部条件满足后才构造上下文、渲染字段并选择输出目标。",
+        "字段按传入顺序输出。支持 string、number、boolean、nil 和嵌套 table；其他 Lua 值使用诊断表示。table 使用原始遍历，不执行 __pairs、__index 或 __tostring；循环、过深或过长内容以显式标记截断。",
+        "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "逻辑日志名；nil 或空字符串等同 default。数字不会自动转换成名字。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "field_name1, ...",
+          "type": "string",
+          "required": false,
+          "default": "可不传字段",
+          "description": "每个字段名必须是非空字符串；参数总数须能组成完整的字段名/值对。只在日志通过等级筛选时检查。"
+        },
+        {
+          "name": "value1, ...",
+          "type": "any",
+          "required": false,
+          "description": "对应字段值，显式 nil 也占一个参数位置；允许多个字段。对象不跨 VM，不保存在输出队列中。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "true | false | nil",
+          "description": "true 已同步写入并刷新；false 被等级筛选；nil 输出 I/O 失败。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "仅 I/O 失败时返回 LOG_IO 诊断；部分数据可能已经写入。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "日志名无效，或筛选通过后字段配对/字段名错误；抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "写入、刷新或滚动失败返回 nil,error，不自动切换目标。"
+        }
+      ],
+      "notes": [
+        "Lua 会先求值实参；需要避免昂贵计算时先使用 log.is_enabled。",
+        "同步执行、不 yield；目标文件所在磁盘变慢时会阻塞当前 worker。当前没有异步写盘线程或消息丢弃队列。",
+        "输出顺序保证同一进程中完整行互斥；跨进程不提供顺序或滚动协调。"
+      ],
+      "examples": [
+        {
+          "title": "写入常规信息日志",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    local obj1 = {uid = 42, roles = {\"reader\"}}\n    local obj2 = {elapsed_ms = 12, ok = true}\n    local ok, err = log.info(\"name\", \"fname1\", obj1, \"fnam2\", obj2)\n    assert(ok ~= nil, err)\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-warn",
+      "name": "log.warn",
+      "signature": "log.warn(name, field_name1, value1, ...) -> true | false | nil, error",
+      "category": "写入日志",
+      "summary": "以 warn 等级写入一条告警日志。",
+      "description": [
+        "第一个参数固定为日志名，nil 或空字符串使用 default；其后按字段名、字段值交替传入。",
+        "先按日志名和总等级筛选。被过滤时立即返回 false，不检查后续字段对、不遍历对象、不读取格式中的业务全局变量，也不收集调用栈。全部条件满足后才构造上下文、渲染字段并选择输出目标。",
+        "字段按传入顺序输出。支持 string、number、boolean、nil 和嵌套 table；其他 Lua 值使用诊断表示。table 使用原始遍历，不执行 __pairs、__index 或 __tostring；循环、过深或过长内容以显式标记截断。",
+        "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "逻辑日志名；nil 或空字符串等同 default。数字不会自动转换成名字。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "field_name1, ...",
+          "type": "string",
+          "required": false,
+          "default": "可不传字段",
+          "description": "每个字段名必须是非空字符串；参数总数须能组成完整的字段名/值对。只在日志通过等级筛选时检查。"
+        },
+        {
+          "name": "value1, ...",
+          "type": "any",
+          "required": false,
+          "description": "对应字段值，显式 nil 也占一个参数位置；允许多个字段。对象不跨 VM，不保存在输出队列中。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "true | false | nil",
+          "description": "true 已同步写入并刷新；false 被等级筛选；nil 输出 I/O 失败。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "仅 I/O 失败时返回 LOG_IO 诊断；部分数据可能已经写入。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "日志名无效，或筛选通过后字段配对/字段名错误；抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "写入、刷新或滚动失败返回 nil,error，不自动切换目标。"
+        }
+      ],
+      "notes": [
+        "Lua 会先求值实参；需要避免昂贵计算时先使用 log.is_enabled。",
+        "同步执行、不 yield；目标文件所在磁盘变慢时会阻塞当前 worker。当前没有异步写盘线程或消息丢弃队列。",
+        "输出顺序保证同一进程中完整行互斥；跨进程不提供顺序或滚动协调。"
+      ],
+      "examples": [
+        {
+          "title": "写入告警日志",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    local obj1 = {uid = 42, roles = {\"reader\"}}\n    local obj2 = {elapsed_ms = 12, ok = true}\n    local ok, err = log.warn(\"name\", \"fname1\", obj1, \"fnam2\", obj2)\n    assert(ok ~= nil, err)\nend }"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/log.c",
+      "id": "log-error",
+      "name": "log.error",
+      "signature": "log.error(name, field_name1, value1, ...) -> true | false | nil, error",
+      "category": "写入日志",
+      "summary": "以 error 等级写入一条错误日志。",
+      "description": [
+        "第一个参数固定为日志名，nil 或空字符串使用 default；其后按字段名、字段值交替传入。写 error 日志不会抛业务异常或使 module 自动失败。",
+        "先按日志名和总等级筛选。被过滤时立即返回 false，不检查后续字段对、不遍历对象、不读取格式中的业务全局变量，也不收集调用栈。全部条件满足后才构造上下文、渲染字段并选择输出目标。",
+        "字段按传入顺序输出。支持 string、number、boolean、nil 和嵌套 table；其他 Lua 值使用诊断表示。table 使用原始遍历，不执行 __pairs、__index 或 __tostring；循环、过深或过长内容以显式标记截断。",
+        "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string | nil",
+          "required": true,
+          "description": "逻辑日志名；nil 或空字符串等同 default。数字不会自动转换成名字。 非空名称最多 127 字节，不允许 NUL。"
+        },
+        {
+          "name": "field_name1, ...",
+          "type": "string",
+          "required": false,
+          "default": "可不传字段",
+          "description": "每个字段名必须是非空字符串；参数总数须能组成完整的字段名/值对。只在日志通过等级筛选时检查。"
+        },
+        {
+          "name": "value1, ...",
+          "type": "any",
+          "required": false,
+          "description": "对应字段值，显式 nil 也占一个参数位置；允许多个字段。对象不跨 VM，不保存在输出队列中。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "true | false | nil",
+          "description": "true 已同步写入并刷新；false 被等级筛选；nil 输出 I/O 失败。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "仅 I/O 失败时返回 LOG_IO 诊断；部分数据可能已经写入。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "业务源码加载/准备阶段禁止调用。可在 init、dispatch、运行中的普通协程及关闭阶段的 __close/__gc 诊断中使用；logger 必须仍存活。"
+        },
+        {
+          "code": "LOG_ARGUMENT",
+          "description": "日志名无效，或筛选通过后字段配对/字段名错误；抛 Lua 错误。"
+        },
+        {
+          "code": "LOG_IO",
+          "description": "写入、刷新或滚动失败返回 nil,error，不自动切换目标。"
+        }
+      ],
+      "notes": [
+        "Lua 会先求值实参；需要避免昂贵计算时先使用 log.is_enabled。",
+        "同步执行、不 yield；目标文件所在磁盘变慢时会阻塞当前 worker。当前没有异步写盘线程或消息丢弃队列。",
+        "输出顺序保证同一进程中完整行互斥；跨进程不提供顺序或滚动协调。"
+      ],
+      "examples": [
+        {
+          "title": "写入错误日志",
+          "language": "lua",
+          "code": "local log = require \"runtime.log\"\nreturn { init = function()\n    local obj1 = {uid = 42, roles = {\"reader\"}}\n    local obj2 = {elapsed_ms = 12, ok = true}\n    local ok, err = log.error(\"name\", \"fname1\", obj1, \"fnam2\", obj2)\n    assert(ok ~= nil, err)\nend }"
+        }
+      ]
+    }
+  ]
+}

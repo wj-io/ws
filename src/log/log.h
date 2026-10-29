@@ -1,0 +1,34 @@
+#ifndef WS_LOG_H
+#define WS_LOG_H
+
+#include <stdint.h>
+#include "lua.h"
+
+typedef struct WsLogger WsLogger;
+
+/* Strings are borrowed only for the duration of one logging call. task_id is
+ * zero outside a framework task; the binding then assigns a VM-local identity.
+ */
+typedef struct WsLogContext {
+    const char *moduleid;
+    uint64_t incarnation;
+    uint64_t task_id;
+    const char *file;
+    int line;
+} WsLogContext;
+
+/* Neither callback may allocate, yield, throw, or retain Lua-owned pointers. */
+typedef int (*WsLogGuard)(void *context);
+typedef int (*WsLogContextFn)(lua_State *L, void *context, WsLogContext *out);
+
+WsLogger *ws_log_create(void);
+/* Close all Lua states using this logger before destroying it. */
+void ws_log_destroy(WsLogger *logger);
+/* Push a runtime.log API table. Configuration and outputs belong to logger,
+ * not to the calling VM. The caller must protect this Lua-allocating function.
+ * A NULL guard/context callback permits access/uses unknown caller metadata.
+ */
+int ws_log_push_api(lua_State *L, WsLogger *logger, WsLogGuard guard,
+                    WsLogContextFn context_fn, void *context);
+
+#endif

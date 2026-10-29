@@ -1,0 +1,130 @@
+{
+  "system": "运行与装载系统",
+  "module": "命令行、配置与加载",
+  "description": "ws 的进程入口、源码目录约定、module 启动配置和业务回调。此处描述当前 M1 实现；配置文件是受信任的启动代码，业务模块使用受控加载器。",
+  "entries": [
+    {
+      "id": "cli-run", "name": "ws", "signature": "ws [--max-steps N] CONFIG.lua", "category": "命令行", "summary": "读取配置并运行单 worker、多独立 VM 的框架进程。",
+      "description": ["Lua 5.5.1 已静态链接到 ws。部署只需要 ws、应用源码及配置，不需要系统 Lua 解释器。配置文件通过独立的控制 Lua state 执行，然后创建业务实例。", "当前执行器在任务、等待和队列耗尽后退出，不是持续监听网络的 daemon。--max-steps 限制调度轮次，不限制单个 Lua/C 调用的 CPU 时间，也不能抢占长循环。"],
+      "status": "implemented", "language": "Shell",
+      "params": [
+        {"name": "CONFIG.lua", "type": "文件路径", "required": true, "description": "返回配置 table 的 Lua 文本文件；相对路径基于启动 ws 时的工作目录。只能提供一个配置文件。"},
+        {"name": "--max-steps N", "type": "正整数", "required": false, "default": "1000000", "description": "最大调度轮次；必须非零且能被 unsigned long long 表示。超限报告 STEP_BUDGET_EXCEEDED 并返回失败。"}
+      ],
+      "returns": [{"name": "exit_code", "type": "integer", "description": "0：运行完成且没有记录进程级错误；1：配置、启动或调度等运行错误；2：命令行参数错误。被业务 pcall 捕获的 RPC 错误本身不会自动使进程失败。"}],
+      "errors": [{"code": "STEP_BUDGET_EXCEEDED", "description": "调度轮数达到限制。"}, {"code": "NO_PROGRESS", "description": "存在待处理工作但没有可运行任务、未来期限或可领取的消费者。"}, {"code": "INVALID_CONFIG", "description": "配置类型、取值、目录等不符合当前实现；Lua 加载/执行错误也会通过 stderr 报告。"}, {"code": "Lua 配置/加载错误", "description": "配置不是 table、必需字段类型错误、配置或入口脚本抛错等，可能直接报告 Lua 错误文本，不保证带 INVALID_CONFIG 前缀。"}, {"code": "OUT_OF_MEMORY", "description": "无法创建进程级 Registry、Lua state 或其他原生资源。"}],
+      "notes": ["所有时长单位均为毫秒，sleep 和 RPC 期限采用单调时钟。", "默认 make 仅生成 build/bin/ws。内部解释器 build/tools/lua 仅在测试时按需构建。"],
+      "examples": [{"title": "构建并运行完整示例（仓库根目录）", "language": "sh", "code": "make -j4\nbuild/bin/ws examples/demo/runtime.lua\n# 输出 ROOM_CONTINUATION_OK 和 DEMO_OK\n\n# 指定调度轮次上限\nbuild/bin/ws --max-steps 100000 examples/demo/runtime.lua"}], "source": "src/main.c"
+    },
+    {
+      "id": "cli-help", "name": "ws --help", "aliases": ["ws -h"], "signature": "ws --help | ws -h", "category": "命令行", "summary": "显示用法及当前运行模型。",
+      "description": ["帮助选项单独使用，不再跟配置文件或其他参数。"], "status": "implemented", "language": "Shell",
+      "params": [{"name": "--help / -h", "type": "flag", "required": true, "description": "两种等价帮助选项，二选一。"}], "returns": [{"name": "stdout / exit_code", "type": "text / integer", "description": "stdout 输出 Usage: ws；成功退出码 0。"}], "errors": [{"code": "exit_code=2", "description": "与其他参数组合时不匹配单独帮助用法。"}], "notes": [],
+      "examples": [{"title": "查询帮助", "language": "sh", "code": "build/bin/ws --help\nbuild/bin/ws -h"}], "source": "src/main.c"
+    },
+    {
+      "id": "cli-version", "name": "ws --version", "signature": "ws --version", "category": "命令行", "summary": "查询 ws、Lua 基线、补丁和构建身份。",
+      "description": ["与配置文件分开使用。版本信息区分运行时版本、LuaBase、PatchSetID、VMBuildID、VM_ABI、HostABI 和 CompilerABI。当前 ManagedVM=false，HotReload=experimental-model-only。"], "status": "implemented", "language": "Shell",
+      "params": [{"name": "--version", "type": "flag", "required": true, "description": "单独输出版本，不创建业务 module。"}], "returns": [{"name": "stdout", "type": "text", "description": "首行为 ws 0.1.0-dev，后续逐行列出实际构建字段。"}, {"name": "exit_code", "type": "integer", "description": "正常为 0。"}], "errors": [], "notes": ["实验模型能力不等于业务 VM 已支持完整热更新。"],
+      "examples": [{"title": "核对部署版本", "language": "sh", "code": "build/bin/ws --version\n# LuaBase=5.5.1\n# ManagedVM=false"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-root", "name": "runtime 配置", "signature": "return { source_root, modules, start, shared?, call_timeout_ms?, max_instances? }", "category": "启动配置", "summary": "定义源码根、模块集合、启动列表和进程级共享数据。",
+      "description": ["配置文件必须返回 table，运行于受信任的控制 state。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。", "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。"], "status": "implemented", "language": "Lua",
+      "params": [
+        {"name": "source_root", "type": "string", "required": false, "default": ".", "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.lua 在此根下捕获。"},
+        {"name": "modules", "type": "table<string, ModuleDefinition>", "required": true, "description": "按定义名索引模块配置。定义名为不超过 80 字节的 ASCII 字母、数字、_、.、-，不能包含 # 或 NUL。"},
+        {"name": "start", "type": "array<StartItem>", "required": true, "description": "按数组顺序创建初始实例。可为空数组。顺序表示创建/启动任务入调度的顺序，不代表有异步等待的前一个 init 已执行完。"},
+        {"name": "shared", "type": "table<string, SharedDefinition>", "required": false, "default": "未配置数据集", "description": "命名原生共享数据集；默认没有共享数据，发布者必须是已声明定义下的精确实例名，但登记时不要求该实例已经运行。"},
+        {"name": "call_timeout_ms", "type": "positive integer", "required": false, "default": "5000", "description": "module.call 默认超时，毫秒；可被单次 call_timeout 覆盖。"},
+        {"name": "max_instances", "type": "positive integer", "required": false, "default": "256", "description": "实例记录数上限；停止后名称仍保留并计数，当前没有 remove API。"}
+      ],
+      "returns": [{"name": "configuration", "type": "table", "description": "由配置 chunk 返回给 ws，不是业务函数的返回值。"}], "errors": [{"code": "INVALID_CONFIG", "description": "无效路径、非正预算或显式不支持的配置取值等。"}, {"code": "INVALID_MODULE_NAME", "description": "定义名不符合命名规则。"}, {"code": "INSTANCE_BUDGET_EXCEEDED", "description": "启动或之后创建实例超过记录数上限。"}, {"code": "Lua 参数/配置执行错误", "description": "配置未返回 table，modules/start 类型不正确，或字段 Lua 类型不符；通常报告原始 Lua 错误，不统一加 INVALID_CONFIG 前缀。"}], "notes": ["完整配置示例见仓库 examples/demo/runtime.lua。所有配置字段的当前默认值以这里及对应细分条目为准。"],
+      "examples": [{"title": "最小运行配置", "language": "lua", "code": "-- runtime.lua；modules/main/main.lua 及其 package.lua 需存在\nreturn {\n    source_root = \"modules\",\n    modules = {\n        main = { entry_script = \"main/main.lua\" },\n    },\n    start = { {name = \"main\"} },\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-module", "name": "ModuleDefinition", "signature": "modules[definition_name] = { entry_script, instance_mode?, startup_export?, dispatch_export?, startup_args?, ... }", "category": "启动配置", "summary": "定义一个 module 的入口、实例模式、预算和路由。",
+      "description": ["单例直接使用定义名，多例使用 definition#正整数。每个具名实例拥有独立 Lua state、对象和 MQ；同定义实例不共享 Lua 表或闭包。", "定义描述一次解析；新实例捕获当时的源码。已有实例停止/监督重建时使用自身封存的源码和启动参数，不读后来未发布的磁盘修改。"], "status": "implemented", "language": "Lua",
+      "params": [
+        {"name": "entry_script", "type": "string", "required": true, "description": "相对 source_root 的业务入口路径，如 room/main.lua；入口归属必须等于此定义名，不能是 public。"},
+        {"name": "instance_mode", "type": "\"singleton\" | \"multiple\"", "required": false, "default": "singleton", "description": "单例或多例；多例使用 module.spawn，单例使用 module.start。"},
+        {"name": "startup_export", "type": "string", "required": false, "default": "init", "description": "入口导出表中的启动函数名；该字段不存在则直接进入 READY。存在时必须是函数。"},
+        {"name": "dispatch_export", "type": "string", "required": false, "default": "dispatch", "description": "push/普通实例消息分发函数名；只运行启动任务的实例可省略此导出。"},
+        {"name": "startup_args", "type": "plain data", "required": false, "default": "{}", "description": "作为一个参数传给 init。使用跨 VM 数据编码；multi spawn 可用 options.args 覆盖。当前 start 数组项不支持 args 覆盖。"},
+        {"name": "mq_capacity", "type": "positive integer", "required": false, "default": "128", "description": "实例 MQ 的排队消息数上限；pull 组 MQ 则把待领与已领工作一同计入此定义级上限。"},
+        {"name": "mq_bytes", "type": "positive integer", "required": false, "default": "1048576", "description": "编码负载预算，字节。实例 MQ 计排队负载；pull 组 MQ 同时计待领与已领负载，已领工作保留计费直到处理器结束。不是整个 VM 的堆内存上限。"},
+        {"name": "max_payload_bytes", "type": "positive integer", "required": false, "default": "65536", "description": "本实例发送/回复接收的编码上限及目标接纳的单条消息负载上限，字节。"},
+        {"name": "max_active", "type": "positive integer", "required": false, "default": "64", "description": "该实例活动任务上限，包含已挂起的任务；也限制 consume.max_inflight 和 spawn_child。"},
+        {"name": "max_sessions", "type": "positive integer", "required": false, "default": "128", "description": "本实例同时等待响应的 RPC 上限。"},
+        {"name": "auto_restart", "type": "boolean", "required": false, "default": "false", "description": "首轮只允许单例启用；启动任务/显式 module.fail 等致命失败后监督重建 VM。普通处理器错误默认只使该任务失败。"},
+        {"name": "restart", "type": "RestartPolicy", "required": false, "default": "min_delay_ms=20, max_delay_ms=1000, max_attempts=5", "description": "累计重启次数与退避；详见 RestartPolicy。"},
+        {"name": "routing", "type": "RoutingPolicy", "required": false, "default": "mode=push, strategy=round_robin", "description": "push 策略或 pull 模式；详见 RoutingPolicy。"}
+      ],
+      "returns": [], "errors": [{"code": "INVALID_CONFIG", "description": "无效实例模式、非正预算、非布尔 auto_restart、多例启用监督等显式配置检查失败。"}, {"code": "Lua 参数错误", "description": "配置项不是预期 table，或字符串/整数等字段类型不符。"}, {"code": "BAD_PAYLOAD", "description": "startup_args 包含不可编码值，或超出编码大小/深度/节点数限制。"}],
+      "notes": ["这是配置表，没有直接返回值。实例数量、存活状态与定义是否存在是不同概念。"],
+      "examples": [{"title": "配置带预算的多例模块", "language": "lua", "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- 不能将该片段单独作为完整配置；还需 source_root、start 等根字段。\nroom = {\n    instance_mode = \"multiple\",\n    entry_script = \"room/main.lua\",\n    startup_args = { region = \"east\" },\n    max_active = 32,\n    mq_capacity = 256,\n    routing = { mode = \"push\", strategy = \"least_load\" },\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-routing", "name": "RoutingPolicy", "signature": "modules[name].routing = { mode?, strategy? }", "category": "启动配置", "summary": "配置省略实例编号时的工作分发方式。",
+      "description": ["push 在接纳时选定 READY 且有容量的实例，接纳后不重选；精确 # 目标失败绝不转投。pull 的裸定义名请求进入定义级组 MQ，等待注册且有额度的消费者领取，领取后固定实例世代且不自动重投。", "当前策略为等权重：least_traffic 使用近 5 秒尺度的指数衰减接纳字节量；least_load 比较队列、活动任务与等待 Session 压力，不是 VM 的 CPU 使用率。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "mode", "type": "\"push\" | \"pull\"", "required": false, "default": "push", "description": "单例也可设置 pull；pull 必须在实例内登记 module.consume。"}, {"name": "strategy", "type": "\"round_robin\" | \"least_traffic\" | \"least_load\"", "required": false, "default": "round_robin", "description": "仅 push 的组选择使用；pull 使用消费者领取，不使用此策略。"}],
+      "returns": [], "errors": [{"code": "INVALID_CONFIG", "description": "不支持的 mode 或 strategy。"}, {"code": "NO_AVAILABLE_INSTANCE", "description": "push 组没有符合条件的实例。"}, {"code": "BACKPRESSURE", "description": "pull 组队列或精确实例接纳预算不足。"}], "notes": ["配置表无直接返回值。当前没有 set_routing API、业务权重或动态策略更新。"],
+      "examples": [{"title": "消费者主动领取", "language": "lua", "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- pool/main.lua 须存在，并在 init 中登记 module.consume。\npool = {\n    instance_mode = \"multiple\",\n    entry_script = \"pool/main.lua\",\n    routing = { mode = \"pull\" },\n}\n-- pool/main.lua 的 init 中执行 module.consume {handler=..., max_inflight=4}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-restart", "name": "RestartPolicy", "signature": "modules[name].restart = { min_delay_ms?, max_delay_ms?, max_attempts? }", "category": "启动配置", "summary": "为单例 auto_restart 设置指数退避与累计尝试上限。",
+      "description": ["监督状态存放在被监督 VM 外。重建保留实例名称、封存源码与启动参数，换新 Incarnation；不恢复旧 Lua 堆、请求栈或私有内存状态。共享数据保留最后成功发布值。", "人工 stop 会取消等待中的自动重启；普通已绑定 RPC 不随重建自动改投新 VM。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "min_delay_ms", "type": "positive integer", "required": false, "default": "20", "description": "第一次重启等待的毫秒数。"}, {"name": "max_delay_ms", "type": "positive integer", "required": false, "default": "1000", "description": "退避上限，必须不小于 min_delay_ms；后续等待翻倍并封顶。"}, {"name": "max_attempts", "type": "positive integer ≤ 100000", "required": false, "default": "5", "description": "该实例累计自动重启次数上限；首轮没有滑动时间窗口复位，手动 restart 会重置计数。"}], "returns": [],
+      "errors": [{"code": "INVALID_CONFIG", "description": "无效范围或 min_delay_ms > max_delay_ms。"}, {"code": "RESTART_LIMIT", "description": "重试次数耗尽，框架停止继续自动重启并记录错误。"}], "notes": ["配置表无直接返回值；native 进程崩溃不受独立 VM 监督恢复保证。"],
+      "examples": [{"title": "为配置发布者开启监督", "language": "lua", "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- 不能将该片段单独作为完整配置。\nconfig = {\n    entry_script = \"config/main.lua\",\n    auto_restart = true,\n    restart = {min_delay_ms=200, max_delay_ms=10000, max_attempts=5},\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-shared", "name": "SharedDefinition", "signature": "shared[data_name] = { publisher, max_bytes? }", "category": "启动配置", "summary": "登记一个公开只读、单发布者的数据集。",
+      "description": ["数据名与 module 路由名是不同命名空间；所有本进程业务 VM 可读，只有配置登记的精确实例能取得当前世代的写句柄。数据集登记后尚无内容，直到发布者成功 publish。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "data_name", "type": "string", "required": true, "description": "shared 表中的键；非空、不含 NUL、少于 128 字节。"}, {"name": "publisher", "type": "string", "required": true, "description": "单例精确名如 config，或多例精确名 config#17；定义必须存在，不接受裸多例组名。登记不自动创建实例。"}, {"name": "max_bytes", "type": "positive integer", "required": false, "default": "16777216", "description": "该数据集的原生容量预算，字节；包括当前、构建候选、未释放旧树和 lease 等开销。读取创建 lease 也可能因预算不足失败。"}], "returns": [],
+      "errors": [{"code": "INVALID_CONFIG", "description": "缺少发布者、未知定义、发布者不是合法精确实例名或 max_bytes 非正。"}, {"code": "INSTANCE_TARGET_REQUIRED", "description": "将裸多例定义名当作发布者。"}, {"code": "Lua 参数错误 / INVALID_MODULE_NAME", "description": "字段类型不符，或数据名为空、过长、包含 NUL 等。"}, {"code": "SHARED_OUT_OF_MEMORY / SHARED_DATA_CONFLICT / INVALID_SHARED_DEFINITION", "description": "原生数据集登记返回的错误被直接透传，不统一包装为 INVALID_CONFIG。"}], "notes": ["配置表无直接返回值。publisher VM 崩溃不删除最后成功数据；当前不提供 Lua 动态删除数据集 API。"],
+      "examples": [{"title": "登记配置数据", "language": "lua", "code": "-- 配置片段：插入 runtime.lua 的 return { ... } 根表中。\n-- modules 须声明 config 单例和 catalog 多例；登记不自动启动实例。\nshared = {\n    global_config = {publisher = \"config\", max_bytes = 16 * 1024 * 1024},\n    item_catalog = {publisher = \"catalog#17\"},\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "config-start", "name": "StartItem", "signature": "start = { {name, id?}, ... }", "category": "启动配置", "summary": "配置启动时创建的具名实例。",
+      "description": ["定义不等于运行实例；这里只创建列出的实例。单例重复 start 幂等返回现存实例，多例编号在 VM 启动前预留，自动号递增并跳过已预留号码。停止后的记录仍占号。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "name", "type": "string", "required": true, "description": "modules 中的定义名，不填写 name#id；必须存在对应定义。"}, {"name": "id", "type": "positive integer ≤ 2^63-1", "required": false, "default": "单例无编号；多例自动分配", "description": "仅 multiple 允许指定。传 0、负数或给单例指定编号均拒绝。"}], "returns": [],
+      "errors": [{"code": "INVALID_CONFIG", "description": "启动项缺少或引用未知定义名。"}, {"code": "INVALID_INSTANCE_NUMBER", "description": "编号非法或用于单例。"}, {"code": "INSTANCE_ID_CONFLICT", "description": "指定编号已预留，包括停止/失败记录。"}, {"code": "Lua 参数错误", "description": "start 或其中的项不是 table，name/id 字段类型不符等。"}, {"code": "INSTANCE_BUDGET_EXCEEDED", "description": "启动实例记录数超过 max_instances。"}, {"code": "SOURCE_* / IMPORT_NOT_ALLOWED / INVALID_ENTRY / Lua 错误", "description": "创建实例时源码捕获、入口归属、编译/执行或导出检查失败，实际错误透传到配置加载。"}], "notes": ["配置表无直接返回值；本实现不读取 start 项的 args，初始参数使用 ModuleDefinition.startup_args。"],
+      "examples": [{"title": "混合启动单例及多例", "language": "lua", "code": "-- 配置片段：插入 runtime.lua 的 return { ... } 根表中。\n-- modules 须声明 config 单例和 room 多例。\nstart = {\n    {name = \"config\"},\n    {name = \"room\", id = 17},\n    {name = \"room\"}, -- 自动分配，例如 room#1\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "entry-init", "name": "entry.init", "signature": "init(startup_args) → ignored", "category": "业务回调", "summary": "在初次代码装载后执行一次启动任务。",
+      "description": ["业务入口必须返回无 metatable 的导出 table。默认 init 可省略；存在时必须是函数，允许在框架任务中调用 module.call/sleep 或 shared 发布等有副作用操作。启动任务成功结束后才进入 READY。", "同名 VM 重建会重新运行 init；这不是保状态热更新。启动任务已执行的外部效果不由框架回滚。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "startup_args", "type": "plain data", "required": false, "default": "{}", "description": "始终作为一个实参传入，由 definition.startup_args 或 module.spawn 的 options.args 编码复制而来。"}], "returns": [{"name": "所有返回值", "type": "any", "description": "框架忽略启动函数的返回值。"}], "errors": [{"code": "INVALID_ENTRY", "description": "入口不是无元表 table，或指定的启动导出不是函数。"}, {"code": "启动任务错误", "description": "抛错或直接 coroutine.yield 导致实例失败；按 auto_restart 处理。"}], "notes": ["require runtime.module/runtime.shared/runtime.log 可放在文件顶部；module 操作、共享数据访问及日志调用应放到 init/dispatch 等任务内。日志另允许关闭回调诊断。"],
+      "examples": [{"title": "带异步启动的入口", "language": "lua", "code": "local module = require \"runtime.module\"\nreturn {\n    init = function(args)\n        module.sleep(1)\n        print(\"READY soon\", module.self(), args.region)\n    end,\n    dispatch = function(command) return command end,\n}"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "entry-dispatch", "name": "entry.dispatch", "signature": "dispatch(command, ...) → ...", "category": "业务回调", "summary": "处理 lua 协议请求或单向消息；请求正常返回时自动回复。",
+      "description": ["command 是应用常用的第一实参约定，不是框架强制的字符串字段。module.call/send 在 protocol 之后的所有参数都按原实参数量传给处理器，保留 nil。", "处理器等待时该 VM 可处理其他消息；开始顺序不代表完成顺序。pull 模式使用登记的 consume.handler，精确 # 消息仍只能由指定实例消费。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "command", "type": "plain data", "required": false, "description": "通常由应用约定为命令字符串；没有传参时为 nil。"}, {"name": "...", "type": "plain data...", "required": false, "description": "其余已解码参数，拥有本 VM 的对象图，不包含其他 VM 的函数或 userdata。"}],
+      "returns": [{"name": "...", "type": "plain data...", "description": "REQUEST：编码后自动回复调用方；EVENT/send：所有返回值被忽略。"}],
+      "errors": [{"code": "HANDLER_ERROR", "description": "处理器抛错时返回给 RPC 等待者；非字符串 Lua 错误使用固定说明。"}, {"code": "BAD_PAYLOAD", "description": "请求的返回值不可编码或超限时 RPC 失败。"}, {"code": "INVALID_ENTRY", "description": "实际分发时未找到函数类型的分发导出。"}], "notes": ["普通处理器错误不默认触发 VM 重建；需要显式使用 module.fail。已接受的单向消息处理失败会记录框架错误。"],
+      "examples": [{"title": "命令分发并自动回复", "language": "lua", "code": "return {\n    dispatch = function(command, value)\n        if command == \"double\" then return value * 2 end\n        if command == \"notify\" then print(value); return end\n        error(\"unknown command: \" .. tostring(command))\n    end,\n}\n-- 其他模块任务中：module.call(\"worker#17\", \"lua\", \"double\", 21) --> 42"}], "source": "src/runtime.c"
+    },
+    {
+      "id": "loader-require", "name": "require", "signature": "require(import_name) → export", "category": "源码加载", "summary": "从封存源码集合或固定 runtime 库中装载可见脚本。",
+      "description": ["框架替换全局 require，保留 runtime.module、runtime.shared 与 runtime.log 固定入口。普通脚本先解析真实文件与生效 package.lua，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。", "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "import_name", "type": "string", "required": true, "description": "非空、不含 NUL 的导入名；使用点分隔路径，如 shared.money，不接受 /、反斜杠、冒号、空白或空路径段。候选为当前归属声明目录与 source_root 下的 name.lua/name/init.lua；不同真实文件同时命中会拒绝歧义，不读取业务可改的 package.path。"}], "returns": [{"name": "export", "type": "Lua value", "description": "脚本的第一个返回值，或固定 runtime API table；脚本无返回值或返回 nil 时缓存 true。同一 VM 内相同源码使用缓存。普通公共代码在各 VM 分别装载，不能借此共享状态。"}],
+      "errors": [{"code": "IMPORT_NOT_ALLOWED", "description": "目标是其他 module 的私有代码，或 public 代码试图借调用方身份装载私有代码。"}, {"code": "INVALID_IMPORT_NAME", "description": "非法名称或 NUL。"}, {"code": "SOURCE_MISSING", "description": "封存集合中找不到目标。"}, {"code": "AMBIGUOUS_SOURCE_PATH", "description": "多个候选源造成歧义，或当前解析无法唯一选定。"}, {"code": "PACKAGE_METADATA_NOT_SCRIPT", "description": "目标是目录声明 package.lua，不能作为普通脚本 require。"}, {"code": "UNCLASSIFIED_SOURCE", "description": "目标没有有效 module/public 归属声明。"}, {"code": "CIRCULAR_REQUIRE", "description": "同一条加载链递归 require 尚未完成装载的脚本。"}, {"code": "Lua 编译/执行错误", "description": "目标文本源码存在语法错误或顶层执行抛错；不接受二进制 chunk。"}], "notes": ["具体 loader 错误也会包含路径、声明解析、循环装载或 Lua 编译错误；加载时只能执行当前支持的受控文本代码，不支持二进制 chunk。", "全局 package/debug/load/loadfile/dofile 和任意原生动态装载入口不向业务暴露。", "封存集合创建期还可能因 SOURCE_CHANGED、SOURCE_LIMIT、SOURCE_OUTSIDE_ROOT、SOURCE_PATH_CYCLE、SOURCE_PATH_TOO_LONG 或 INVALID_PACKAGE_DECLARATION 失败；这些发生在创建实例/源码快照时，不是在运行期重新读盘。"],
+      "examples": [{"title": "内部代码与公共代码", "language": "lua", "code": "-- 位于 order 归属目录的入口文件\nlocal module = require \"runtime.module\"\nlocal rules = require \"rules\"          -- order/rules.lua\nlocal money = require \"shared.money\"   -- public 目录\nreturn {dispatch=function(command, value) return rules.apply(money.round(value)) end}\n-- require \"inventory.private\" 会拒绝跨 module 私有引用"}], "source": "src/loader/loader.c"
+    },
+    {
+      "id": "loader-package", "name": "package.lua", "signature": "return { module = \"name\" } | return { public = true }", "category": "源码加载", "summary": "给目录及继承该声明的子目录指定代码归属。",
+      "description": ["从真实目标目录向 source_root 查找最近的 package.lua；子目录自己的声明完整覆盖父声明。没有声明不自动公开。module 字段是定义名，不是 room#17 这样的实例名。", "声明是受限 Lua 字面量格式，框架不执行其中的任意 Lua 代码；元数据本身不能作为普通业务脚本 require。源码软链接按真实文件归属判断，不能用别名目录扩大访问。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "module", "type": "string", "required": false, "description": "私有归属定义名；必须与 public=true 恰好选择一个。同定义的多个实例可加载，但对象状态分别独立；运行时定义名遵循 ASCII 命名规则。"}, {"name": "public", "type": "true", "required": false, "description": "必须与 module 恰好选择一个；该声明实际覆盖范围内的脚本均可被其他 module 装载，不会把 Lua 表自动变成共享数据。"}], "returns": [{"name": "declaration", "type": "受限字面量 table", "description": "归属元数据，不是普通可执行 Lua 模块的返回值。"}],
+      "errors": [{"code": "INVALID_PACKAGE_DECLARATION", "description": "module/public 同时存在、两者都无、字段/语法不支持或 public 不为 true 等。"}, {"code": "UNCLASSIFIED_SOURCE", "description": "目标没有有效归属声明。"}], "notes": ["首轮字段名仅支持 module/public 标识符；可使用普通单/双引号字符串、行注释、逗号或分号分隔及末尾分隔符。module 名称不能含空白、#、/、反斜杠或转义；字符串转义、长注释、require、函数和任意执行语句不支持。目录声明变化不会即时改变已运行实例的捕获内容。", "首轮实例创建会扫描并校验整个 source_root 内的声明；其他目录的无效 package.lua 也可能导致本次源码捕获失败。"],
+      "examples": [{"title": "私有目录声明：modules/order/package.lua", "language": "lua", "code": "return { module = \"order\" }"}, {"title": "公共目录声明：modules/shared/package.lua", "language": "lua", "code": "return { public = true }"}], "source": "src/loader/loader.c"
+    },
+    {
+      "id": "message-values", "name": "MessageValues", "signature": "nil | boolean | integer | finite float | byte string | plain table", "category": "通用数据约定", "summary": "跨 VM 消息和启动参数允许传递的数据类型。",
+      "description": ["编码器独立记录实参数量，保留中间及末尾 nil，支持字符串中的二进制 NUL。普通表按值展开，接收者拥有新对象，不保留发送者的对象身份、别名或共享 Cell。", "同 VM 普通函数调用和 module.spawn_child 传参保留本地引用；共享数据应使用 runtime.shared 的专用原生只读视图。"], "status": "implemented", "language": "Lua",
+      "params": [{"name": "value", "type": "MessageValues", "required": true, "description": "标量或嵌套无环、无 metatable 的普通表。表键仅允许整数/字符串；非有限数字、函数、thread、userdata、原生指针不可传递。"}, {"name": "size / depth / nodes", "type": "运行时预算", "required": false, "description": "每次编码最多 65535 个顶层实参；编码大小受模块 max_payload_bytes 与目标接纳预算限制，表递归深度最多 48 层，跨所有参数累计编码值节点最多 100000（包含表键）。"}], "returns": [], "errors": [{"code": "BAD_PAYLOAD", "description": "类型、深度、节点数、大小或编码内存不符合限制；不会用 load 反序列化。"}], "notes": ["这是数据约定，不是可调用函数，没有直接返回值。"],
+      "examples": [{"title": "保留 nil 和二进制字符串", "language": "lua", "code": "local module = require \"runtime.module\"\n-- 前提：已 READY 的 echo 处理器返回 select(\"#\", ...), ...。\nreturn {init=function()\n    local result = table.pack(module.call(\"echo\", \"lua\", \"echo\", nil, false, \"a\\0b\", nil))\n    assert(result.n == 5 and result[1] == 4)\n    assert(result[2] == nil and result[3] == false and result[4] == \"a\\0b\" and result[5] == nil)\nend}"}], "source": "src/message/codec.c"
+    }
+  ]
+}

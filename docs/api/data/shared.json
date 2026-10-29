@@ -1,0 +1,802 @@
+{
+  "system": "共享数据系统",
+  "module": "runtime.shared",
+  "description": "进程原生不可变数据层：单个精确实例发布，所有 VM 通过只读句柄直接查询；加载/prepare 期间禁止 live 读写。以下 Lua 功能已实现，配置、格式、预算和生命周期均按当前源码说明。",
+  "entries": [
+    {
+      "id": "shared-open",
+      "name": "shared.open",
+      "signature": "shared.open(data_name) -> SharedHandle",
+      "category": "数据集访问",
+      "summary": "取得可反复读取最新版本的只读句柄。",
+      "description": [
+        "仅绑定数据集身份，不复制整棵数据树，也不固定某个数据版本。该调用允许数据集尚未首次发布，实际 get/snapshot 时才检查是否就绪。",
+        "所有业务 module 都能读取已配置数据集；句柄不具有写入口，不能经跨 VM 消息 codec 发送。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "data_name",
+          "type": "string",
+          "required": true,
+          "description": "启动配置 shared 中登记的数据集名称；非空且不含 NUL。它是数据名，不是 module 路由名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "SharedHandle userdata",
+          "description": "本 VM 的只读访问句柄；保存它不会阻止旧数据版本回收。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NO_SHARED_DATA",
+          "description": "名称为空、含 NUL 或未由启动配置登记。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "句柄与普通 Lua table 不同；请使用 handle:get 或 handle:snapshot。",
+        "无需 module.call 或 MQ，也不需要每 VM 完整复制数据。"
+      ],
+      "examples": [
+        {
+          "title": "取得句柄并读取",
+          "language": "lua",
+          "code": "-- runtime.lua 需要配置：\n-- shared = {global_config = {publisher = \"config\", max_bytes = 1048576}}\n-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal value, version = config:get(\"limits\", \"online\")\nprint(value, version)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-writer",
+      "name": "shared.writer",
+      "signature": "shared.writer(data_name) -> WriterHandle",
+      "category": "数据集发布",
+      "summary": "取得当前实际发布者的写句柄。",
+      "description": [
+        "只有启动配置 publisher 指定的精确实例能取得句柄，例如单例 config 或多例 config#17。当前实例世代必须处于已 attach 且未 revoke 的状态。",
+        "句柄保存数据集世代、WriterEpoch 和 Incarnation。发布者停止/故障后旧句柄失效；同名新实例必须重新取得句柄。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "data_name",
+          "type": "string",
+          "required": true,
+          "description": "启动配置 shared 中登记的数据集名称；非空且不含 NUL。它是数据名，不是 module 路由名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "writer",
+          "type": "WriterHandle userdata",
+          "description": "只允许该数据集当前发布者使用的写句柄。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NO_SHARED_DATA",
+          "description": "名称为空、含 NUL 或未由启动配置登记。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        },
+        {
+          "code": "NOT_DATA_PUBLISHER",
+          "description": "当前 VM 的实际实例名不是配置发布者。"
+        },
+        {
+          "code": "STALE_WRITER",
+          "description": "实例未获当前写资格，或令牌因重启/撤销而过期。"
+        }
+      ],
+      "notes": [
+        "取得写句柄不会清空已有数据，重启发布者仍可查询当前数据版本。",
+        "不要将当前 module 名称作为参数伪装发布者；实际身份由框架原生绑定。"
+      ],
+      "examples": [
+        {
+          "title": "发布者启动后获取令牌",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal current = writer:version()\nprint(\"current version\", current)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-info",
+      "name": "shared.info",
+      "signature": "shared.info(data_name) -> SharedInfo",
+      "category": "监控与统计",
+      "summary": "查询数据集版本、原生内存和读取租约统计。",
+      "description": [
+        "返回一次加锁采集的本地 Lua table；该 table 是统计值副本，修改它不会修改共享数据。可在首次发布前查询，此时版本、当前字节和当前节点数为 0。",
+        "allocated_bytes 覆盖当前树、构建中候选、仍保留的旧树与原生 Lease；不代表进程 RSS，不包含发布者输入 Lua table 或各 VM 的 Lua userdata/string 全部成本。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "data_name",
+          "type": "string",
+          "required": true,
+          "description": "启动配置 shared 中登记的数据集名称；非空且不含 NUL。它是数据名，不是 module 路由名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "info.dataset_epoch",
+          "type": "integer",
+          "description": "数据集身份世代；与数据版本及代码 PublicationID 分开。"
+        },
+        {
+          "name": "info.current_version",
+          "type": "integer",
+          "description": "最新已发布 DataVersion，未首次发布时为 0。"
+        },
+        {
+          "name": "info.current_bytes",
+          "type": "integer",
+          "description": "当前原生版本的字节，包括版本头和 arena 分配开销。"
+        },
+        {
+          "name": "info.allocated_bytes",
+          "type": "integer",
+          "description": "该数据集当前已预留/尚未实际返还的原生字节总数。"
+        },
+        {
+          "name": "info.live_versions",
+          "type": "integer",
+          "description": "尚未实际释放的已发布版本数量，不包含尚未提交候选。"
+        },
+        {
+          "name": "info.leases",
+          "type": "integer",
+          "description": "尚未释放的原生读取 Lease 数；关闭后但包装对象未 GC 的 Lease 也可暂留。"
+        },
+        {
+          "name": "info.current_nodes",
+          "type": "integer",
+          "description": "当前原生树的节点数，未发布为 0。"
+        },
+        {
+          "name": "info.writer_epoch",
+          "type": "integer",
+          "description": "写资格世代，attach/revoke 等会改变它。"
+        },
+        {
+          "name": "info.publisher_active",
+          "type": "boolean",
+          "description": "是否存在当前有效的发布者资格。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NO_SHARED_DATA",
+          "description": "名称为空、含 NUL 或未由启动配置登记。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "Lua info 不返回 publisher_incarnation；该字段仅在 C WsSharedStats 中提供。",
+        "不要用 allocated_bytes 减少或请求 GC 代替确认所有旧代码/整个进程内存已释放。"
+      ],
+      "examples": [
+        {
+          "title": "查看保留版本",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal info = shared.info(\"global_config\")\nprint(info.current_version, info.live_versions)\nprint(info.current_bytes, info.allocated_bytes, info.leases)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-handle-get",
+      "name": "SharedHandle:get",
+      "signature": "handle:get(key, ...) -> value, data_version",
+      "category": "最新读取",
+      "summary": "一次获取当前根，在同一版本中解析整条路径。",
+      "description": [
+        "每次调用安全 acquire 当前根一次，不会在逐级路径查询中混入另一版本。publish 返回之后才开始的最新读取会取得该版本或之后的版本；与发布重叠的读取可取得完整旧版。",
+        "路径不存在或中途遇到标量时返回 nil；仍会返回本次 acquire 的版本。缺失键不使用默认值参数。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "key, ...",
+          "type": "string | integer（可变参数）",
+          "required": false,
+          "description": "从根逐级查找的键；省略全部键表示整个根。必须是 Lua integer 或字节字符串；1.0 这类 float 不会自动作为整数路径键。",
+          "default": "无参数：根节点"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "nil | boolean | integer | number | string | SharedView",
+          "description": "标量直接返回本地值，子树返回固定该版的只读 SharedView。"
+        },
+        {
+          "name": "data_version",
+          "type": "integer",
+          "description": "本次读取选中的数据版本，缺失路径也返回版本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "SHARED_NOT_READY",
+          "description": "数据集已登记但尚未首次成功 publish。"
+        },
+        {
+          "code": "SHARED_BUDGET_EXCEEDED",
+          "description": "无法为读取租约预留容量；当前树、候选、旧版本及租约共享预算。"
+        },
+        {
+          "code": "SHARED_OUT_OF_MEMORY",
+          "description": "原生内存或 Lua 栈不足。"
+        },
+        {
+          "code": "STALE_DATASET",
+          "description": "句柄的数据集世代已失效。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        },
+        {
+          "code": "INVALID_SHARED_KEY",
+          "description": "路径参数不是 string/integer。"
+        }
+      ],
+      "notes": [
+        "两次独立 get 可以跨版本；跨字段一致性应使用 snapshot。",
+        "返回子树时该视图自行保活旧版本；再次索引它仍读旧版。想刷新请重新从 handle 调用 get。",
+        "返回普通 Lua 字符串时会创建或复用当前 VM 的内部字符串，不承诺字节串零复制。"
+      ],
+      "examples": [
+        {
+          "title": "最新标量与固定子树",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal online, version = config:get(\"limits\", \"online\")\nlocal limits = config:get(\"limits\") -- SharedView，固定本次读取版本\nlocal missing, same_read_version = config:get(\"not_present\")\nassert(missing == nil)\nprint(online, version, limits.online, same_read_version)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-handle-snapshot",
+      "name": "SharedHandle:snapshot",
+      "signature": "handle:snapshot() -> SharedSnapshot",
+      "category": "一致快照",
+      "summary": "固定取得时的数据版本，供多个字段或跨等待保持一致读取。",
+      "description": [
+        "快照保活一个原生不可变版本，不会复制整棵树。该快照的 get/root 与全部子视图均使用同一个 SharedReadLease。",
+        "缓存 SharedHandle 本身不会固定版本；创建 SharedSnapshot 才会持有版本。快照可以保存在本 VM 的局部变量中跨 module.call 或 sleep 使用。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "snapshot",
+          "type": "SharedSnapshot userdata",
+          "description": "固定版本的只读快照，提供 get/root/version/close，并支持 Lua <close>。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "SHARED_NOT_READY",
+          "description": "数据集已登记但尚未首次成功 publish。"
+        },
+        {
+          "code": "SHARED_BUDGET_EXCEEDED",
+          "description": "无法为读取租约预留容量；当前树、候选、旧版本及租约共享预算。"
+        },
+        {
+          "code": "SHARED_OUT_OF_MEMORY",
+          "description": "原生内存或 Lua 栈不足。"
+        },
+        {
+          "code": "STALE_DATASET",
+          "description": "句柄的数据集世代已失效。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "不显式 close 时由 GC 释放各包装对象的引用；仍存活的子视图可继续保活版本。",
+        "显式 close 或作用域 <close> 将关闭整条 Lease，使派生视图一并失效。"
+      ],
+      "examples": [
+        {
+          "title": "一次读取多个字段",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\ndo\n    local snapshot <close> = config:snapshot()\n    local online = snapshot:get(\"limits\", \"online\")\n    local rooms = snapshot:get(\"limits\", \"rooms\")\n    print(snapshot:version(), online, rooms)\nend"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-writer-version",
+      "name": "WriterHandle:version",
+      "signature": "writer:version() -> data_version",
+      "category": "数据集发布",
+      "summary": "读取当前有效写句柄对应数据集的最新版本号。",
+      "description": [
+        "首次成功发布前返回 0，随后每次成功发布递增。它不是代码 PublicationID，也不是 module Incarnation。",
+        "该查询会核验写资格；版本查询与之后 publish 并非一个事务，publish 仍必须传 expected_data_version 并处理冲突。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "data_version",
+          "type": "integer",
+          "description": "当前已发布 DataVersion；未发布为 0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "STALE_WRITER",
+          "description": "写资格失效或实例已重启。"
+        },
+        {
+          "code": "STALE_DATASET",
+          "description": "数据集身份过期。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "不要在冲突时无条件重试旧的整份配置覆盖新版；应重读并决定如何重建候选。"
+      ],
+      "examples": [
+        {
+          "title": "读取基线",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nprint(\"publish baseline\", baseline)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-writer-publish",
+      "name": "WriterHandle:publish",
+      "signature": "writer:publish(plain_table, expected_data_version) -> data_version",
+      "category": "数据集发布",
+      "summary": "验证并构建整棵新树，以版本比较后一次切换当前根。",
+      "description": [
+        "只支持整份发布。先在锁外验证/转换候选，切换处再次核验发布者世代和 expected_data_version；失败不改变当前根。成功返回新的 DataVersion。",
+        "根必须是无元表普通 table。键仅 string/integer；值仅 boolean、integer、有限 float、字节字符串和嵌套无元表 table。nil 表示键不存在；拒绝 function、thread、userdata、循环、非有限数字及其他键类型。",
+        "深度上限 64、值节点上限 1000000；重复出现的同一子表按树展开，不保留别名身份。max_bytes 还须容纳当前版本、候选、仍被持有的旧版本及读 Lease。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "plain_table",
+          "type": "table",
+          "required": true,
+          "description": "本次完整数据。当前实现不会把 SharedView 当输入表；若需要新版本，应由发布者构建普通 Lua table。"
+        },
+        {
+          "name": "expected_data_version",
+          "type": "integer",
+          "required": true,
+          "description": "预期当前版本，必须为非负整数；首次发布用 0，之后通常先 writer:version() 获取基线。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "data_version",
+          "type": "integer",
+          "description": "成功提交的新版本，等于本次核验当前版本 + 1。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "DATA_VERSION_CONFLICT",
+          "description": "预期版本为负数，或发布前/最终切换处当前版本与预期不一致。"
+        },
+        {
+          "code": "INVALID_SHARED_VALUE",
+          "description": "根/键/值/元表/循环/深度/节点数不符合格式。"
+        },
+        {
+          "code": "SHARED_BUDGET_EXCEEDED",
+          "description": "原生候选或共享总预算不足。"
+        },
+        {
+          "code": "SHARED_OUT_OF_MEMORY",
+          "description": "原生分配或 Lua 栈不足。"
+        },
+        {
+          "code": "STALE_WRITER",
+          "description": "写资格已撤销或实例世代过期。"
+        },
+        {
+          "code": "STALE_DATASET",
+          "description": "数据集身份过期。"
+        },
+        {
+          "code": "DATA_VERSION_EXHAUSTED",
+          "description": "版本已达到 LUA_MAXINTEGER，拒绝溢出。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "发布后的原始 Lua 输入表仍归发布者；之后修改它不会改变已发布数据。",
+        "发布操作同步构建整树，可能占用所属 worker；适合读多写少配置，不等于原地可写共享 table。",
+        "共享数据与代码热更是两个事务；旧代码的 latest 读取也可能看到新数据。"
+      ],
+      "examples": [
+        {
+          "title": "发布与显式处理冲突",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nlocal ok, version_or_error = pcall(function()\n    return writer:publish({limits = {online = 12000, rooms = 2400}}, baseline)\nend)\nif not ok then\n    error(\"configuration was not published: \" .. tostring(version_or_error))\nend\nprint(\"published\", version_or_error)"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-snapshot-get",
+      "name": "SharedSnapshot:get",
+      "signature": "snapshot:get(key, ...) -> value",
+      "category": "一致快照",
+      "summary": "在快照固定版本中解析路径。",
+      "description": [
+        "与 SharedHandle:get 的路径解析规则相同，但永远使用本快照选中的版本，并且只返回一个值。路径缺失/中途遇到标量时返回 nil。",
+        "省略全部键返回根 SharedView；固定版本号应另调用 snapshot:version()。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "key, ...",
+          "type": "string | integer（可变参数）",
+          "required": false,
+          "description": "从根逐级查找的键；省略全部键表示整个根。必须是 Lua integer 或字节字符串；1.0 这类 float 不会自动作为整数路径键。",
+          "default": "无参数：根节点"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "nil | boolean | integer | number | string | SharedView",
+          "description": "该固定版本的路径值；子视图与快照共享 Lease。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        },
+        {
+          "code": "INVALID_SHARED_KEY",
+          "description": "路径包含非 string/integer 参数。"
+        }
+      ],
+      "notes": [
+        "方法名存在 Snapshot 对象上；配置字段通过 get/root 访问，不会与 root、close 等方法名冲突。"
+      ],
+      "examples": [
+        {
+          "title": "固定读取与缺失值",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nprint(snapshot:get(\"limits\", \"online\"))\nassert(snapshot:get(\"not_present\") == nil)\nlocal root = snapshot:get() -- 不传路径返回根视图"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-snapshot-root",
+      "name": "SharedSnapshot:root",
+      "signature": "snapshot:root() -> SharedView",
+      "category": "一致快照",
+      "summary": "取得快照的根只读视图。",
+      "description": [
+        "根视图不复制数据，保存同一个 Lease。可通过 root.field 或 root[key] 继续得到标量或子视图。",
+        "普通 GC 释放父快照时，仍存活根/子视图保持有效；显式 snapshot:close() 则连同它们一起失效。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "root",
+          "type": "SharedView userdata",
+          "description": "快照固定版本的整棵根的只读视图。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "root 不是普通 table，不能使用 rawget/next/table.insert 等普通 table 操作；遍历使用 pairs。"
+      ],
+      "examples": [
+        {
+          "title": "访问与方法同名的数据键",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal root = snapshot:root()\nprint(root.limits.online)\nprint(root[\"close\"]) -- 若配置包含 close 字段，可正常读取该数据键"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-snapshot-version",
+      "name": "SharedSnapshot:version",
+      "signature": "snapshot:version() -> data_version",
+      "category": "一致快照",
+      "summary": "返回快照已固定的数据版本。",
+      "description": [
+        "该值不会因之后 publish 而更新。快照关闭后不能再查询版本；如需长期诊断可在关闭前把数字保存为普通 Lua 值。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "data_version",
+          "type": "integer",
+          "description": "快照 acquire 时选中的 DataVersion。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "在日志中记录一致版本",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal version = snapshot:version()\nprint(\"configuration version\", version, snapshot:get(\"limits\", \"online\"))"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-snapshot-close",
+      "name": "SharedSnapshot:close",
+      "signature": "snapshot:close() -> ()",
+      "category": "资源释放",
+      "summary": "幂等关闭整个读取租约及其派生视图。",
+      "description": [
+        "立即把对应 SharedReadLease 标为关闭并释放它对原生版本的 pin；若已不是当前版且无其他 Lease 持有，原生版本可实际释放。",
+        "关闭影响从该快照取得的所有根视图、子视图和迭代器。已经返回的普通数字、布尔、Lua 字符串不受影响。重复 close 不报错。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "关闭后在普通任务中再次读取该快照、派生视图或迭代器会报 CLOSED_VIEW；需要新数据时从 SharedHandle 重新获取 snapshot。",
+        "Lua <close> 会调用同一关闭操作，推荐用于有明确作用域的快照。",
+        "close 本身允许在清理/准备禁止访问期间执行，不调用业务回调。",
+        "close 不是 GC：包装对象/Lease 小结构在全部包装引用释放后才最终归还，shared.info().leases 不一定当场减少。"
+      ],
+      "examples": [
+        {
+          "title": "手动关闭与派生视图失效",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nlocal online = limits.online\nsnapshot:close()\nsnapshot:close() -- 幂等\nassert(not pcall(function() return limits.online end))\nprint(online) -- 普通本地值仍可用"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-view-index",
+      "name": "SharedView 索引",
+      "signature": "view[key] / view.field -> value",
+      "category": "只读视图",
+      "summary": "在视图固定版本中读取一个字段。",
+      "description": [
+        "string/integer 键按不可变树查询。缺失返回 nil；子表返回同一 Lease 的 SharedView。索引不会刷新到最新根。",
+        "所有层级只读；赋值触发 SHARED_READ_ONLY。rawset 和 table.insert 等要求普通 table 的函数不支持该 userdata。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "view",
+          "type": "SharedView",
+          "required": true,
+          "description": "由 handle:get、snapshot:get/root 或其他 SharedView 取得。"
+        },
+        {
+          "name": "key",
+          "type": "string | integer",
+          "required": true,
+          "description": "字段键；点语法等价于字符串键。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "nil | boolean | integer | number | string | SharedView",
+          "description": "该固定版本字段的本地标量或只读子视图。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        },
+        {
+          "code": "INVALID_SHARED_KEY",
+          "description": "键不是 string/integer。"
+        },
+        {
+          "code": "SHARED_READ_ONLY",
+          "description": "尝试赋值或其他经 __newindex 的写操作。"
+        }
+      ],
+      "notes": [
+        "不同索引产生的 userdata 不承诺按数据内容相等；不要用 Lua table/对象身份比较代替版本和值判断。"
+      ],
+      "examples": [
+        {
+          "title": "只读嵌套字段",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nprint(limits.online)\nassert(limits[\"missing\"] == nil)\nassert(not pcall(function() limits.online = 1 end))"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-view-pairs",
+      "name": "pairs(SharedView)",
+      "signature": "pairs(view) -> iterator, nil, nil",
+      "category": "只读视图",
+      "summary": "遍历该固定视图的键和值。",
+      "description": [
+        "迭代器自行保有同一 Lease。父包装对象被 GC 后仍可迭代；显式关闭快照后，下次迭代抛 CLOSED_VIEW。",
+        "当前实现先按整数键升序，再按字符串键的字节序遍历。值为嵌套表时仍返回只读视图，不生成整棵 Lua table 副本。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "view",
+          "type": "SharedView",
+          "required": true,
+          "description": "待遍历的固定版本只读视图。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "iterator",
+          "type": "function",
+          "description": "C 迭代闭包；每次返回 key,value，结束时无返回值。"
+        },
+        {
+          "name": "state",
+          "type": "nil",
+          "description": "内部迭代状态由闭包持有。"
+        },
+        {
+          "name": "initial_key",
+          "type": "nil",
+          "description": "标准 pairs 协议初值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        }
+      ],
+      "notes": [
+        "使用 pairs 而非 next(view)；后者要求普通 Lua table。",
+        "迭代器不会自动切换到后来发布的版本。"
+      ],
+      "examples": [
+        {
+          "title": "遍历固定根",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nfor key, value in pairs(snapshot:root()) do\n    print(key, value)\nend"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "shared-view-length",
+      "name": "#SharedView",
+      "signature": "#view -> integer",
+      "category": "只读视图",
+      "summary": "取得连续数组视图的元素数。",
+      "description": [
+        "仅当该表所有键恰为连续正整数 1..n 时可用。空表是长度 0 的连续数组；包含字符串键、空洞、0 或负整数键的映射会拒绝 #。",
+        "该长度属于视图固定版本，不会随后续发布自动更新。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "view",
+          "type": "SharedView",
+          "required": true,
+          "description": "根或子树中的连续数组视图。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "length",
+          "type": "integer",
+          "description": "连续数组的元素数量。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLOSED_VIEW",
+          "description": "该快照/视图的 SharedReadLease 已显式关闭。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在源码加载/准备阶段或运行环境禁止访问时抛出；请在 init、dispatch 或其他普通任务中使用。"
+        },
+        {
+          "code": "SHARED_NOT_ARRAY",
+          "description": "视图是映射或非连续数组，不能使用 #。"
+        }
+      ],
+      "notes": [
+        "不要用 # 统计一般映射；可通过 pairs 自行计数。"
+      ],
+      "examples": [
+        {
+          "title": "读取数组长度",
+          "language": "lua",
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\n-- 假设发布内容含 {servers = {\"a\", \"b\"}}\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal servers = snapshot:get(\"servers\")\nprint(#servers)\nfor key, value in pairs(servers) do print(key, value) end"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    }
+  ]
+}

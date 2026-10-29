@@ -1,0 +1,1260 @@
+{
+  "system": "Module 运行系统",
+  "module": "runtime.module",
+  "description": "当前 C 运行框架实际注册的 17 个 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。",
+  "entries": [
+    {
+      "id": "module-self",
+      "name": "module.self",
+      "signature": "module.self() → instance_name",
+      "category": "实例身份与诊断",
+      "summary": "取得当前实际 module 实例的完整名称。",
+      "description": [
+        "返回绑定当前 VM 的实际实例名称，不根据负载均衡策略选择实例。单例返回定义名，例如 config；多例返回带编号的名称，例如 room#17。",
+        "不产生消息、不挂起当前任务，也不创建新的 VM。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "当前实例的完整名称；可用作精确业务路由或实例管理参数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有参数。实例名称是公开地址，不能用它判断某次旧 RPC 是否属于重启后的世代；RPC 世代校验由框架处理。"
+      ],
+      "examples": [
+        {
+          "title": "在启动任务中打印当前身份",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        print(\"current instance:\", module.self())\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-call",
+      "name": "module.call",
+      "signature": "module.call(target, protocol, ...) → ...",
+      "category": "消息与 RPC",
+      "summary": "投递一个请求并挂起当前框架任务，等待目标处理器的自动回复。",
+      "description": [
+        "先登记等待与 Session，再尝试接纳请求；接纳失败抛错且不会遗留等待。成功接纳后当前 coroutine 让出，worker 可执行其他任务。",
+        "请求处理器正常返回时，框架把返回值按数据编码传回调用方；响应恢复原来的调用栈，不重新进入 dispatch。返回值数量及 nil 位置保持。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "target",
+          "type": "string",
+          "required": true,
+          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+        },
+        {
+          "name": "protocol",
+          "type": "string",
+          "required": true,
+          "description": "消息协议；当前仅支持 \"lua\"。"
+        },
+        {
+          "name": "...",
+          "type": "CodecValue...",
+          "required": false,
+          "description": "传给目标处理器的参数。lua 协议通常把第一个参数用作 command，框架不强制命令名称。允许 nil、boolean、整数、有限浮点、二进制字符串及无环普通 table；table 键限字符串/整数。实参数量和中间、末尾 nil 保留。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "CodecValue...",
+          "description": "目标 dispatch/consumer handler 的返回值；处理或传输格式失败时抛错误，没有成功/失败布尔前缀。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_MANAGED_TASK",
+          "description": "调用发生在普通用户 coroutine 等非框架任务中。"
+        },
+        {
+          "code": "NOT_YIELDABLE",
+          "description": "当前跨越不允许 yield 的 C 调用边界，例如 table.sort 比较器；请求在投递前被拒绝。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "目标/协议不是字符串、目标为空、过长或含 NUL，或参数类型不符合当前函数要求。"
+        },
+        {
+          "code": "UNSUPPORTED_PROTOCOL",
+          "description": "protocol 不是 \"lua\"。"
+        },
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "参数或响应含不可跨 VM 的值、循环/metatable、非有限数字，或编码深度/节点数/大小超过限制。"
+        },
+        {
+          "code": "BACKPRESSURE",
+          "description": "调用方 Session 额度耗尽，或精确实例/组 MQ 容量不足；目标的 payload 容量限制也可能产生接纳拒绝。"
+        },
+        {
+          "code": "NO_INSTANCE / INVALID_INSTANCE_NUMBER",
+          "description": "精确目标不存在，或 #编号不是合法规范正整数。"
+        },
+        {
+          "code": "MODULE_NOT_READY",
+          "description": "精确目标还在启动、停止或重建，尚不能接纳新的业务请求。"
+        },
+        {
+          "code": "NO_AVAILABLE_INSTANCE",
+          "description": "push 组当前没有 READY 且可接纳该请求的实例。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "本地等待超时；不表示对方业务没有执行，也不自动重试或撤销已执行效果。"
+        },
+        {
+          "code": "HANDLER_ERROR",
+          "description": "目标处理器抛出错误；非字符串错误对象会报告为框架可传递的错误。"
+        },
+        {
+          "code": "MODULE_RESTARTED / MODULE_STOPPED / RUNTIME_CLOSED",
+          "description": "已绑定的目标世代退出，或运行时关闭，请求由框架以终态错误结算。"
+        },
+        {
+          "code": "OUT_OF_MEMORY / SESSION_EXHAUSTED",
+          "description": "原生请求/任务资源不足，或 Session 标识空间耗尽。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "当前默认超时来自启动配置 call_timeout_ms，默认 5000 ms；单次覆盖使用 module.call_timeout。",
+        "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
+        "pull 组请求在领取前尚未绑定消费者；没有就绪消费者时仍可能成功排队，最终由领取或超时决定结果。",
+        "对同一实例的 call 也走 MQ，并在当前处理器让出后执行新请求；同步内部函数调用直接写普通 Lua 函数调用。",
+        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。"
+      ],
+      "examples": [
+        {
+          "title": "客户端在启动任务中查询已就绪的 room#17",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\n-- 前提：room#17 已启动并进入 READY。\nreturn {\n    init = function()\n        local ok, result = pcall(module.call, \"room#17\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"query failed:\", result)\n            return\n        end\n        print(\"query result:\", result)\n    end,\n}"
+        },
+        {
+          "title": "对应目标的处理器",
+          "language": "lua",
+          "code": "return {\n    dispatch = function(command, id)\n        assert(command == \"query\", \"unknown command\")\n        return { id = id, online = true }\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-call-timeout",
+      "name": "module.call_timeout",
+      "signature": "module.call_timeout(timeout_ms, target, protocol, ...) → ...",
+      "category": "消息与 RPC",
+      "summary": "使用本次指定的毫秒超时发起 RPC。",
+      "description": [
+        "请求、路由、编码和自动回复规则与 module.call 相同；仅以 timeout_ms 替代启动配置的默认超时。",
+        "超时以单调时钟计量。未领取的排队请求可被移除；已开始/已领取的任务仍可能继续执行，其迟到结果不再唤醒已经结束的等待。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "integer",
+          "required": true,
+          "description": "正整数，单位毫秒。0、负值或非整数会在投递前以 Lua 参数错误拒绝。"
+        },
+        {
+          "name": "target",
+          "type": "string",
+          "required": true,
+          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+        },
+        {
+          "name": "protocol",
+          "type": "string",
+          "required": true,
+          "description": "消息协议；当前仅支持 \"lua\"。"
+        },
+        {
+          "name": "...",
+          "type": "CodecValue...",
+          "required": false,
+          "description": "传给目标处理器的参数。lua 协议通常把第一个参数用作 command，框架不强制命令名称。允许 nil、boolean、整数、有限浮点、二进制字符串及无环普通 table；table 键限字符串/整数。实参数量和中间、末尾 nil 保留。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "CodecValue...",
+          "description": "成功时为目标返回值；失败/超时通过 Lua error 抛出。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_MANAGED_TASK",
+          "description": "调用发生在普通用户 coroutine 等非框架任务中。"
+        },
+        {
+          "code": "NOT_YIELDABLE",
+          "description": "当前跨越不允许 yield 的 C 调用边界，例如 table.sort 比较器；请求在投递前被拒绝。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "目标/协议不是字符串、目标为空、过长或含 NUL，或参数类型不符合当前函数要求。"
+        },
+        {
+          "code": "UNSUPPORTED_PROTOCOL",
+          "description": "protocol 不是 \"lua\"。"
+        },
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "参数或响应含不可跨 VM 的值、循环/metatable、非有限数字，或编码深度/节点数/大小超过限制。"
+        },
+        {
+          "code": "BACKPRESSURE",
+          "description": "调用方 Session 额度耗尽，或精确实例/组 MQ 容量不足；目标的 payload 容量限制也可能产生接纳拒绝。"
+        },
+        {
+          "code": "NO_INSTANCE / INVALID_INSTANCE_NUMBER",
+          "description": "精确目标不存在，或 #编号不是合法规范正整数。"
+        },
+        {
+          "code": "MODULE_NOT_READY",
+          "description": "精确目标还在启动、停止或重建，尚不能接纳新的业务请求。"
+        },
+        {
+          "code": "NO_AVAILABLE_INSTANCE",
+          "description": "push 组当前没有 READY 且可接纳该请求的实例。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "本地等待超时；不表示对方业务没有执行，也不自动重试或撤销已执行效果。"
+        },
+        {
+          "code": "HANDLER_ERROR",
+          "description": "目标处理器抛出错误；非字符串错误对象会报告为框架可传递的错误。"
+        },
+        {
+          "code": "MODULE_RESTARTED / MODULE_STOPPED / RUNTIME_CLOSED",
+          "description": "已绑定的目标世代退出，或运行时关闭，请求由框架以终态错误结算。"
+        },
+        {
+          "code": "OUT_OF_MEMORY / SESSION_EXHAUSTED",
+          "description": "原生请求/任务资源不足，或 Session 标识空间耗尽。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "本次超时不修改全局 call_timeout_ms。",
+        "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
+        "pull 组请求在领取前尚未绑定消费者；没有就绪消费者时仍可能成功排队，最终由领取或超时决定结果。",
+        "对同一实例的 call 也走 MQ，并在当前处理器让出后执行新请求；同步内部函数调用直接写普通 Lua 函数调用。",
+        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。"
+      ],
+      "examples": [
+        {
+          "title": "为一次组查询设置 100 ms 上限",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local ok, value = pcall(module.call_timeout, 100, \"room\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"request failed or timed out:\", value)\n            return\n        end\n        print(value)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-send",
+      "name": "module.send",
+      "signature": "module.send(target, protocol, ...) → true | nil, error",
+      "category": "消息与 RPC",
+      "summary": "投递单向事件，只确认框架是否接纳。",
+      "description": [
+        "成功接纳后立即返回 true，不等待目标执行，不创建 RPC Session，也不接收目标返回值。成功接纳后 payload 归框架所有。",
+        "精确目标和 push/pull 组的选择规则与 module.call 相同。输入格式错误仍然抛 Lua 错误；路由和容量接纳拒绝返回 nil, error 字符串。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "target",
+          "type": "string",
+          "required": true,
+          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+        },
+        {
+          "name": "protocol",
+          "type": "string",
+          "required": true,
+          "description": "消息协议；当前仅支持 \"lua\"。"
+        },
+        {
+          "name": "...",
+          "type": "CodecValue...",
+          "required": false,
+          "description": "传给目标处理器的参数。lua 协议通常把第一个参数用作 command，框架不强制命令名称。允许 nil、boolean、整数、有限浮点、二进制字符串及无环普通 table；table 键限字符串/整数。实参数量和中间、末尾 nil 保留。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted",
+          "type": "true | nil",
+          "description": "true 表示已经接纳；nil 表示尚未接纳，可查看第二个返回值。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "仅接纳失败时提供，例如 BACKPRESSURE、NO_INSTANCE、MODULE_NOT_READY、NO_AVAILABLE_INSTANCE。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "目标/协议类型或名称格式错误，直接抛错。"
+        },
+        {
+          "code": "UNSUPPORTED_PROTOCOL",
+          "description": "协议不是 lua，直接抛错。"
+        },
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "输入值不符合跨 VM 数据格式，直接抛错。"
+        },
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "无法创建原生消息，直接抛错。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "不需要等待当前处理器，因此本函数本身不 yield；仍受加载期和关闭期限制。",
+        "true 不是业务成功确认；目标的 EVENT 处理器异常不会通过返回值发给发送者。",
+        "被接纳的单向事件不会仅因发送者退出而自动取消。",
+        "对已接纳事件进行应用重试可能重复业务效果；框架不承诺恰好一次。"
+      ],
+      "examples": [
+        {
+          "title": "检查接纳结果",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local accepted, err = module.send(\"room#17\", \"lua\", \"notify\", {text = \"hello\"})\n        if not accepted then\n            print(\"not accepted:\", err)\n        end\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-sleep",
+      "name": "module.sleep",
+      "signature": "module.sleep(delay_ms)",
+      "category": "协程与调度",
+      "summary": "挂起当前框架任务至指定毫秒延迟到期。",
+      "description": [
+        "使用单调时钟记录唤醒期限，不阻塞 worker 线程等待；同一 VM 的其他任务也可在这段时间执行。",
+        "唤醒后从原调用栈继续。sleep(0) 也会让出当前任务，在后续调度中恢复。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "delay_ms",
+          "type": "integer",
+          "required": true,
+          "description": "非负整数，单位毫秒。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_MANAGED_TASK",
+          "description": "只能从框架调度的任务调用。"
+        },
+        {
+          "code": "NOT_YIELDABLE",
+          "description": "当前 C 调用边界不允许让出，且在改变任务等待状态前拒绝。"
+        },
+        {
+          "code": "Lua 参数错误",
+          "description": "delay_ms 为负数或不是可接受的整数。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有正常返回值。延迟是最早可恢复时间，不是硬实时定时保证；长 Lua 循环或阻塞 C 调用仍会拖住 worker。"
+      ],
+      "examples": [
+        {
+          "title": "等待 10 ms 后继续同一任务",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        print(\"before\")\n        module.sleep(10)\n        print(\"after\")\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-spawn-child",
+      "name": "module.spawn_child",
+      "signature": "module.spawn_child(fn, ...) → task_id",
+      "category": "协程与调度",
+      "summary": "在当前 VM 中创建一个独立调度的子任务。",
+      "description": [
+        "创建新的框架 coroutine，但不创建 module、实例编号或 VM；子任务计入当前实例的 max_active 额度。",
+        "函数及参数保留本 VM 中的真实 Lua 引用，不经过跨 VM codec；table 别名、函数和 userdata 身份保持，中间及末尾 nil 保留。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "fn",
+          "type": "function",
+          "required": true,
+          "description": "子任务入口函数；可捕获当前 VM 的 upvalue。"
+        },
+        {
+          "name": "...",
+          "type": "LuaValue...",
+          "required": false,
+          "description": "原样传给 fn 的本地 Lua 参数，最多 65535 个；允许同 VM 函数、userdata 等无需跨 VM 传输的值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "框架内部任务标识，用于诊断；不是 module 地址，不提供 join/cancel 能力。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "BACKPRESSURE: tasks",
+          "description": "当前实例已达到 max_active 任务预算。"
+        },
+        {
+          "code": "TOO_MANY_ARGUMENTS",
+          "description": "除函数外的参数个数超过 65535。"
+        },
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "无法构建任务/协程或增长参数栈。"
+        },
+        {
+          "code": "Lua 参数错误",
+          "description": "fn 不是函数。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "本函数返回后，子任务由调度器执行，不 inline 调用 fn。父任务需要 yield/返回，worker 才能继续执行新任务。",
+        "当前没有 join API，子任务的正常返回值会被丢弃；可用共享的本 VM table 或业务消息显式协调。",
+        "子任务未处理错误会被运行时报告；不是自动重启整个 module 的默认条件。"
+      ],
+      "examples": [
+        {
+          "title": "子任务保留本地 table 身份",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local state = {done = false}\n        local id = module.spawn_child(function(s)\n            s.answer = 42\n            s.done = true\n        end, state)\n        while not state.done do module.sleep(0) end\n        print(id, state.answer)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-start",
+      "name": "module.start",
+      "signature": "module.start(definition_name) → instance_name",
+      "category": "实例生命周期",
+      "summary": "启动已配置的单例 module。",
+      "description": [
+        "只接受启动配置 modules 中声明的 singleton 定义名。构建源码捕获与 VM，入口加载成功后运行可选 init；没有 init 时直接进入 READY。",
+        "返回名称不表示 init 已执行结束。若已存在未 CLOSED/FAILED 的同名单例，直接返回该实例名称，不创建第二个 VM。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "definition_name",
+          "type": "string",
+          "required": true,
+          "description": "已配置的单例定义名，例如 config。不能传裸多例定义替代 spawn。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "单例完整名称，等于定义名；可能仍处于 STARTING 或已有实例的其他存活状态。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_MODULE",
+          "description": "没有对应的 module 定义。"
+        },
+        {
+          "code": "INSTANCE_TARGET_REQUIRED",
+          "description": "定义是 multiple，应使用 module.spawn。"
+        },
+        {
+          "code": "INSTANCE_RESERVED",
+          "description": "同名记录已 CLOSED/FAILED，名称保留；需要 module.restart。"
+        },
+        {
+          "code": "INSTANCE_BUDGET_EXCEEDED",
+          "description": "达到进程 max_instances 上限。"
+        },
+        {
+          "code": "OUT_OF_MEMORY / INCARNATION_EXHAUSTED",
+          "description": "创建资源不足，或运行世代空间耗尽。"
+        },
+        {
+          "code": "源码加载/启动错误",
+          "description": "源码捕获、归属、编译或入口导出校验失败时透传错误字符串。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "本函数不 yield 等待 READY；可用 module.status 查询并在当前任务内 sleep 让启动任务运行。",
+        "对 QUIESCING 的现有单例调用 start 仍返回该记录，不撤销已请求的停止。",
+        "进入 VM 启动后失败可能保留 FAILED 名称记录；不会把失败当作未发生。"
+      ],
+      "examples": [
+        {
+          "title": "启动并等待单例就绪",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local name = module.start(\"config\")\n        while true do\n            local info = module.status(name)\n            if info.state == \"READY\" then break end\n            assert(info.state ~= \"FAILED\" and info.state ~= \"CLOSED\", info.state)\n            module.sleep(1)\n        end\n        print(\"ready:\", name)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-spawn",
+      "name": "module.spawn",
+      "signature": "module.spawn(definition_name [, options]) → instance_name",
+      "category": "实例生命周期",
+      "summary": "为多例定义创建一个独立 VM 的具名实例。",
+      "description": [
+        "定义必须配置为 multiple。编号可由 options.id 指定，或由定义内递增游标自动分配；已存在或保留的编号不会被悄悄替换。",
+        "options.args 以数据编码复制到新 VM，作为 init(args) 的一个参数；省略或为 nil 时使用定义的 startup_args。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "definition_name",
+          "type": "string",
+          "required": true,
+          "description": "已配置的 multiple 定义名，例如 room。"
+        },
+        {
+          "name": "options",
+          "type": "table | nil",
+          "required": false,
+          "description": "实例启动选项；省略时自动编号并使用定义默认启动参数。",
+          "default": "nil"
+        },
+        {
+          "name": "options.id",
+          "type": "integer | nil",
+          "required": false,
+          "description": "指定正整数编号，最大 2^63-1；不能为 0/负数。省略时自动分配。",
+          "default": "自动分配"
+        },
+        {
+          "name": "options.args",
+          "type": "CodecValue | nil",
+          "required": false,
+          "description": "init 接收的一个启动参数；必须满足跨 VM 数据格式。nil 与省略均使用默认 startup_args。",
+          "default": "定义 startup_args；其默认值为 {}"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "新实例完整名称，例如 room#17；有 init 时返回后实例可仍为 STARTING。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_MODULE",
+          "description": "定义不存在。"
+        },
+        {
+          "code": "SINGLETON_REQUIRES_START",
+          "description": "定义是 singleton，应使用 module.start。"
+        },
+        {
+          "code": "INVALID_INSTANCE_NUMBER / Lua 参数错误",
+          "description": "指定编号非正数、非整数或超出 Lua 整数范围。"
+        },
+        {
+          "code": "INSTANCE_ID_CONFLICT",
+          "description": "指定编号已被实例记录占用，包括已停止但保留的实例。"
+        },
+        {
+          "code": "INSTANCE_ID_EXHAUSTED",
+          "description": "自动编号空间耗尽。"
+        },
+        {
+          "code": "INSTANCE_BUDGET_EXCEEDED",
+          "description": "达到 max_instances 上限。"
+        },
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "options.args 不符合启动参数编码限制。"
+        },
+        {
+          "code": "OUT_OF_MEMORY / INCARNATION_EXHAUSTED",
+          "description": "创建 VM、任务或原生数据失败，或世代空间耗尽。"
+        },
+        {
+          "code": "源码加载/启动错误",
+          "description": "源码捕获、目录归属、编译或入口校验失败。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "自动游标跳过已保留编号，默认不回填旧空洞；当前没有 remove API。",
+        "返回完整字符串地址，不能以公开编号替代内部 Incarnation；框架自行拒绝迟到旧世代响应。",
+        "创建新实例会捕获当前磁盘源码；已有实例不会因此更新。"
+      ],
+      "examples": [
+        {
+          "title": "创建指定编号及自动编号的 room",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local exact = module.spawn(\"room\", {id = 17, args = {region = \"east\"}})\n        local automatic = module.spawn(\"room\", {args = {region = \"west\"}})\n        print(exact, automatic)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-status",
+      "name": "module.status",
+      "signature": "module.status([instance_name]) → info | nil",
+      "category": "实例身份与诊断",
+      "summary": "查询一个精确实例的当前状态和计数。",
+      "description": [
+        "省略名称或传 nil 时查询当前实例。该查询直接读取框架元数据，不通过 MQ，也不会挂起。",
+        "参数被作为精确名称查找；它不会对裸多例定义名执行负载选择。不存在的名称返回 nil，包括通常没有精确记录的裸多例名。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string | nil",
+          "required": false,
+          "description": "精确实例名，如 config 或 room#17；省略时为当前实例。",
+          "default": "当前 module.self()"
+        }
+      ],
+      "returns": [
+        {
+          "name": "info",
+          "type": "table | nil",
+          "description": "不存在时 nil；存在时返回一次查询生成的本地普通 table。"
+        },
+        {
+          "name": "info.name",
+          "type": "string",
+          "description": "精确实例完整名称。"
+        },
+        {
+          "name": "info.state",
+          "type": "string",
+          "description": "CREATED、LOADING、STARTING、READY、QUIESCING、CLOSED 或 FAILED。"
+        },
+        {
+          "name": "info.incarnation",
+          "type": "integer",
+          "description": "该名称最近一次 VM 运行世代；重建后变化，仅作诊断，不作业务路由地址。"
+        },
+        {
+          "name": "info.active",
+          "type": "integer",
+          "description": "该实例仍存活的框架任务数，包含启动、消息、子任务和已挂起任务。"
+        },
+        {
+          "name": "info.queued",
+          "type": "integer",
+          "description": "实例 MQ 待处理消息数，不包含定义级组 MQ 或已领取任务。"
+        },
+        {
+          "name": "info.sessions",
+          "type": "integer",
+          "description": "该实例作为请求方仍在等待响应的 RPC 数量；不等于所有尚未释放的 Call 对象数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "显式名称格式或类型不合法。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "返回表是本次查询结果，之后不会自动刷新；再次查询才能得到最新数据。",
+        "本接口没有把 FAILED 自动转换为重启成功；结合 state 与 incarnation 判断监督状态。"
+      ],
+      "examples": [
+        {
+          "title": "查看当前实例与精确 room 状态",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local own = module.status()\n        print(own.name, own.state, own.incarnation)\n        local room = module.status(\"room#17\")\n        if room then print(room.state, room.active, room.queued) end\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-list",
+      "name": "module.list",
+      "signature": "module.list(definition_name) → instance_names",
+      "category": "实例身份与诊断",
+      "summary": "列出定义下保留的全部实例名称。",
+      "description": [
+        "返回当前框架进程中该定义的完整实例名称数组。包括 READY、启动中、停止中以及保留的 CLOSED/FAILED 记录，不仅是可接纳业务的实例。",
+        "定义名不存在时返回空数组，不创建定义或实例。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "definition_name",
+          "type": "string",
+          "required": true,
+          "description": "定义名，例如 room；不是某个 room#17 实例名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_names",
+          "type": "string[]",
+          "description": "本地普通数组，按当前实例记录的创建顺序列出完整名称；不存在则为空。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "定义名类型或字符串格式错误。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "这是一次查询副本；之后 spawn/stop/restart 不会修改已返回的数组。",
+        "列表不提供集群范围枚举，当前仅限一个框架进程。"
+      ],
+      "examples": [
+        {
+          "title": "逐个查询 room 实例",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        for _, name in ipairs(module.list(\"room\")) do\n            local info = module.status(name)\n            print(name, info.state)\n        end\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-stop",
+      "name": "module.stop",
+      "signature": "module.stop(instance_name) → true",
+      "category": "实例生命周期",
+      "summary": "请求精确实例排空并停止，同时取消其自动重启意图。",
+      "description": [
+        "立即停止该实例接纳新的精确/组业务请求，把运行中的实例置为 QUIESCING；已有实例 MQ 和活动任务继续排空，满足关闭条件后销毁 VM。",
+        "清除 desired/restart_pending，并立即撤销该世代的共享数据发布资格。停止不会清除已发布的共享数据。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "需要停止的精确实例名，如 config 或 room#17；裸多例组名不会被负载选择。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted",
+          "type": "true",
+          "description": "停止请求已登记；不表示 VM 已经关闭。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_INSTANCE",
+          "description": "没有对应精确实例记录。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "实例名称格式或类型错误。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "调用本身不等待排空，也不 yield；通过 status 观察 CLOSED。",
+        "活动任务可能仍在等待 RPC/sleep，非 yield 长循环会延迟停止；当前不提供强制杀死任务的停止策略。",
+        "对已无 VM 的 FAILED/CLOSED 记录调用会保留名称并将状态置为 CLOSED；不会重新启动它。",
+        "pull 模式已领取任务继续处理；未领取的定义级组工作不属于该实例，不因它停止而转成已领取或丢失。"
+      ],
+      "examples": [
+        {
+          "title": "停止 room#17 并等待排空",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        assert(module.stop(\"room#17\"))\n        while module.status(\"room#17\").state ~= \"CLOSED\" do\n            module.sleep(1)\n        end\n        print(\"stopped\")\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-restart",
+      "name": "module.restart",
+      "signature": "module.restart(instance_name) → instance_name",
+      "category": "实例生命周期",
+      "summary": "为已停止/失败的保留实例重建 VM。",
+      "description": [
+        "仅接受 CLOSED 或 FAILED 记录。保留公开名称和编号，分配新的 Incarnation，重新编译该实例最初捕获的源码字节并执行 init。",
+        "清零该实例累计自动重启次数，恢复 desired 状态；返回后可能仍处于 STARTING，不等待初始化完成。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "已存在且 CLOSED/FAILED 的精确实例名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "同一个精确公开名称；内部 VM/运行世代已经重建。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "NO_INSTANCE",
+          "description": "没有保留的对应实例记录。"
+        },
+        {
+          "code": "MODULE_BUSY",
+          "description": "实例仍在启动、运行或排空；需先 stop 并等 CLOSED。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua 参数错误",
+          "description": "名称格式或类型错误。"
+        },
+        {
+          "code": "重建/启动错误",
+          "description": "重建 Lua state、加载捕获源码、入口校验或启动任务创建失败时抛出错误。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "这不是热更新：不保留旧 VM 的 Lua 堆、Cell、闭包或活动调用栈，也不重放旧 RPC。",
+        "当前重建使用该实例已捕获的源码，磁盘上的后续编辑不会因此混入；没有提供替换捕获源码的生产热更 API。",
+        "共享数据 Registry 独立于 VM，最后成功发布值保持。"
+      ],
+      "examples": [
+        {
+          "title": "从管理 module 重建已停止的实例",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.stop(\"room#17\")\n        while module.status(\"room#17\").state ~= \"CLOSED\" do module.sleep(1) end\n        local old = module.status(\"room#17\").incarnation\n        local name = module.restart(\"room#17\")\n        assert(module.status(name).incarnation ~= old)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-fail",
+      "name": "module.fail",
+      "signature": "module.fail([reason])",
+      "category": "实例生命周期",
+      "summary": "标记当前实例发生致命业务故障，交由监督流程关闭/重建。",
+      "description": [
+        "设置当前实例 fatal 标记并撤销共享写令牌，然后抛出 MODULE_FAILED 错误。单例配置 auto_restart=true 且仍 desired 时，监督者按退避/次数预算重建。",
+        "没有自动重启策略或预算耗尽时，实例保留为失败/停止状态；普通处理器 error 默认只结束该任务，和显式 module.fail 的含义不同。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "reason",
+          "type": "string",
+          "required": false,
+          "description": "故障原因，用于框架错误和诊断；保存的原生原因字段有长度限制。",
+          "default": "\"module.fail\""
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "MODULE_FAILED",
+          "description": "此函数故意抛出的致命故障错误；监督状态已经被设置。"
+        },
+        {
+          "code": "Lua 参数错误",
+          "description": "显式 reason 不能转换为当前接口接受的字符串。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有正常返回值。pcall 捕获错误不会撤销已经设置的 fatal 标记。",
+        "监督动作需要当前 Lua 执行片段让出/结束后才能处理，不能在非 yield 长循环中保证即时关闭或重建。",
+        "该 API 不处理 native 段错误、进程终止或任意内存破坏；当前运行的是同一个框架进程。"
+      ],
+      "examples": [
+        {
+          "title": "由命令显式触发监督重建",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    dispatch = function(command)\n        if command == \"fatal\" then\n            module.fail(\"configuration loader cannot continue\")\n        end\n        return \"ok\"\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-consume",
+      "name": "module.consume",
+      "signature": "module.consume(options)",
+      "category": "队列消费",
+      "summary": "为当前实例登记 pull 消费处理器及并发领取额度。",
+      "description": [
+        "在 routing.mode=\"pull\" 的定义下，实例 READY 且未暂停、有 credit 时主动领取定义级组 MQ 工作。精确 # 请求仍留在实例 MQ，也通过本实例的消费 handler 处理并受暂停/credit 限制。",
+        "重复登记替换后续领取使用的 handler 和额度，并清除暂停标记；已领取任务拥有自己的 handler 引用，不因重注册而换成新函数。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "options",
+          "type": "table",
+          "required": true,
+          "description": "消费者登记选项。"
+        },
+        {
+          "name": "options.protocol",
+          "type": "string",
+          "required": false,
+          "description": "消费协议；当前仅支持 \"lua\"。",
+          "default": "\"lua\""
+        },
+        {
+          "name": "options.handler",
+          "type": "function",
+          "required": true,
+          "description": "处理函数 handler(command, ...)；参数来自消息 payload，返回值用于 REQUEST 自动回复，EVENT 返回值被丢弃。"
+        },
+        {
+          "name": "options.max_inflight",
+          "type": "integer",
+          "required": false,
+          "description": "该实例同时存活的消费者任务上限，包含已挂起任务；合法范围 1..当前定义 max_active。",
+          "default": "1"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        },
+        {
+          "code": "UNSUPPORTED_PROTOCOL",
+          "description": "消费协议不是 lua。"
+        },
+        {
+          "code": "INVALID_CONSUMER_CREDIT",
+          "description": "max_inflight 小于1或大于定义 max_active。"
+        },
+        {
+          "code": "Lua 参数错误",
+          "description": "options/handler 或字段类型不符合要求。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有正常返回值。通常在 init 中登记，init 成功后框架开始领取；登记操作不会在 STARTING 状态提前执行业务。",
+        "只有 pull 模式的分发路径使用该登记；push 模式仍按入口 dispatch 处理消息。",
+        "max_inflight 不是新 worker 数量；同一 VM 仍串行进入，任务通过协作等待交错执行。",
+        "已领取工作不因超时/失败自动重投；组容量在已领任务真正结束后才返还。",
+        "当前没有 batch_size、ack、lease 或持久队列 API。"
+      ],
+      "examples": [
+        {
+          "title": "登记一个最多4个在途任务的消费者",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\n-- 启动配置中，该定义需设置 routing = {mode = \"pull\"}。\nlocal function handle(command, value)\n    assert(command == \"double\")\n    return value * 2\nend\nreturn {\n    init = function()\n        module.consume {protocol = \"lua\", handler = handle, max_inflight = 4}\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-pause-consumer",
+      "name": "module.pause_consumer",
+      "signature": "module.pause_consumer()",
+      "category": "队列消费",
+      "summary": "暂停当前实例开始新的消费者任务。",
+      "description": [
+        "设置当前实例 paused 标记。pull 组队列和精确实例 MQ 中尚未开始的消费消息暂不由该实例处理。",
+        "已经领取/开始的 handler 继续运行，允许完成或从已有 RPC/sleep 恢复；暂停不撤销业务效果，也不归还它仍占用的 credit。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有参数和正常返回值。不暂停整个 VM，也不阻止普通框架子任务或在途完成处理。",
+        "暂停后新消息仍可在容量允许时被队列接纳；暂停不是关闭接纳入口，排队 RPC 仍可能超时。",
+        "如果所有消费者都暂停且没有任何可运行任务/期限，本轮执行器可能报告无法推进；请明确安排恢复或停机流程。"
+      ],
+      "examples": [
+        {
+          "title": "暂停领取，并用本 VM 子任务恢复",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.spawn_child(function()\n            module.sleep(10)\n            module.resume_consumer()\n        end)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-resume-consumer",
+      "name": "module.resume_consumer",
+      "signature": "module.resume_consumer()",
+      "category": "队列消费",
+      "summary": "恢复当前实例领取/执行新的消费消息。",
+      "description": [
+        "清除当前实例 paused 标记。恢复后仍须满足 READY、已登记 handler、可用 credit 和实例任务预算，才能由调度器领取。",
+        "本函数不 inline 执行 handler；它不创建消费者登记，也不重试已经结束/失败的请求。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有参数和正常返回值。未登记 consume 时，仅清除暂停标记不会产生可用 handler。",
+        "调用仅作用于当前实例；不会恢复同定义下的其他编号实例。"
+      ],
+      "examples": [
+        {
+          "title": "在当前实例任务中结束维护暂停",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.sleep(10)\n        module.resume_consumer()\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-stats",
+      "name": "module.stats",
+      "signature": "module.stats() → statistics",
+      "category": "实例身份与诊断",
+      "summary": "取得当前框架进程的消息、实例和 Call 对象统计。",
+      "description": [
+        "直接生成一张本地普通 table，不经过 MQ、不挂起。所有字段都是进程范围，不仅是当前 module。",
+        "这是诊断快照，不保持后续实时更新；不会清零累计计数或触发 GC。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics",
+          "type": "table",
+          "description": "本次查询的进程统计副本。"
+        },
+        {
+          "name": "statistics.messages_accepted",
+          "type": "integer",
+          "description": "累计成功接纳的业务消息数，包括 send 事件和 call 请求；接纳失败不计入，共享数据直接读取不产生该计数。"
+        },
+        {
+          "name": "statistics.rpcs_started",
+          "type": "integer",
+          "description": "累计成功接纳并进入等待的 RPC 次数；失败于投递前的调用不计入。"
+        },
+        {
+          "name": "statistics.instances",
+          "type": "integer",
+          "description": "保留的 module 实例记录总数，包括停止/失败记录；不是仅活动 VM 数。"
+        },
+        {
+          "name": "statistics.live_calls",
+          "type": "integer",
+          "description": "仍未实际释放的原生 Call 记录数量，可能包含已结算但处理器/调用方尚持有的对象；不等于待响应 Session 数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+        },
+        {
+          "code": "MODULE_STOPPING",
+          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+        }
+      ],
+      "notes": [
+        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
+        "没有参数。统计不是内存完整持有图；当前 API 不提供逐 Task、共享数据 Lease 关联链或跨进程统计。"
+      ],
+      "examples": [
+        {
+          "title": "查看进程级计数",
+          "language": "lua",
+          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local s = module.stats()\n        print(\"accepted\", s.messages_accepted, \"RPCs\", s.rpcs_started)\n        print(\"instances\", s.instances, \"live calls\", s.live_calls)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    }
+  ]
+}

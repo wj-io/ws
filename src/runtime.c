@@ -1,0 +1,1450 @@
+#include "runtime.h"
+#include "loader/loader.h"
+#include "message/codec.h"
+#include "shared/shared.h"
+#include "log/log.h"
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+#include "ws_build.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+typedef struct Runtime Runtime;
+typedef struct Definition Definition;
+typedef struct Module Module;
+typedef struct Task Task;
+typedef struct Call Call;
+typedef struct Message Message;
+
+enum ModuleState { M_CREATED, M_LOADING, M_STARTING, M_READY, M_QUIESCING, M_CLOSED, M_FAILED };
+enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_DONE };
+enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD };
+enum Strategy { ROUND_ROBIN, LEAST_TRAFFIC, LEAST_LOAD };
+
+struct Message {
+    WsPayload payload;
+    Call *call;
+    Message *next;
+};
+
+typedef struct Queue {
+    Message *head, *tail;
+    size_t count, bytes;
+} Queue;
+
+struct Definition {
+    char *name, *entry, *startup, *dispatch;
+    bool multiple, auto_restart, pull;
+    enum Strategy strategy;
+    size_t mq_capacity, mq_bytes, max_active, max_sessions, max_payload;
+    uint64_t next_number, last_serial, restart_delay, restart_max_delay;
+    unsigned restart_limit;
+    WsPayload startup_args;
+    Queue group;
+    size_t group_inflight, group_inflight_bytes;
+    Definition *next;
+};
+
+struct Module {
+    Runtime *rt;
+    Definition *def;
+    char *name;
+    uint64_t number, incarnation, serial;
+    enum ModuleState state;
+    bool loading, closing, desired, fatal, restart_pending, paused, has_startup, prefer_group;
+    char failure[256];
+    uint64_t restart_at;
+    unsigned restart_attempts;
+    lua_State *L;
+    WsLoader *loader;
+    int exports_ref, consumer_ref;
+    size_t active, sessions, credit, consumer_active;
+    double traffic;
+    uint64_t traffic_at;
+    Queue mq;
+    WsPayload startup_args;
+    Module *next;
+};
+
+struct Call {
+    uint64_t id;
+    Module *source, *destination;
+    uint64_t source_incarnation, destination_incarnation;
+    Task *waiter;
+    unsigned refs;
+    bool settled;
+    WsPayload response;
+    char error[256];
+    Call *next;
+};
+
+struct Task {
+    Runtime *rt;
+    Module *module;
+    uint64_t id;
+    enum TaskKind kind;
+    enum TaskState state;
+    lua_State *co;
+    int co_ref, fn_ref, source_fn_ref, bundle_ref, source_bundle_ref, local_arg_count;
+    bool consumer, co_closed;
+    Definition *group_owner;
+    size_t group_bytes;
+    uint64_t deadline;
+    WsPayload args;
+    Call *reply, *waiting, *completed;
+    Task *next;
+};
+
+struct Runtime {
+    char source_root[PATH_MAX];
+    Definition *definitions;
+    Module *modules, *modules_tail;
+    Task *tasks, *tasks_tail;
+    Call *calls;
+    WsSharedRegistry *shared;
+    WsLogger *logger;
+    uint64_t next_incarnation, next_serial, next_task, next_call;
+    uint64_t now, default_timeout, accepted, rpc_started;
+    size_t instance_count, max_instances;
+    bool shutting_down;
+    unsigned errors;
+};
+
+static const char *state_name(enum ModuleState state) {
+    static const char *names[] = {"CREATED", "LOADING", "STARTING", "READY", "QUIESCING", "CLOSED", "FAILED"};
+    return names[state];
+}
+
+static uint64_t clock_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+static uint64_t deadline_after(uint64_t now, uint64_t delay) {
+    return delay > UINT64_MAX - now ? UINT64_MAX : now + delay;
+}
+
+static void report(Runtime *rt, const char *where, const char *error) {
+    fprintf(stderr, "[%s] %s\n", where, error);
+    ++rt->errors;
+}
+
+static void copy_error(char *out, size_t cap, const char *text) {
+    snprintf(out, cap, "%s", text ? text : "unknown error");
+}
+
+static const char *lua_error_text(lua_State *L) {
+    return lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "non-string Lua error";
+}
+
+static int payload_copy(WsPayload *out, const WsPayload *input) {
+    memset(out, 0, sizeof *out);
+    if (input->size) {
+        out->data = malloc(input->size);
+        if (!out->data) return 0;
+        memcpy(out->data, input->data, input->size);
+    }
+    out->size = out->capacity = input->size;
+    out->count = input->count;
+    return 1;
+}
+
+static void queue_push(Queue *q, Message *msg) {
+    msg->next = NULL;
+    if (q->tail) q->tail->next = msg;
+    else q->head = msg;
+    q->tail = msg;
+    ++q->count;
+    q->bytes += msg->payload.size;
+}
+
+static Message *queue_pop(Queue *q) {
+    Message *msg = q->head;
+    if (!msg) return NULL;
+    q->head = msg->next;
+    if (!q->head) q->tail = NULL;
+    --q->count;
+    q->bytes -= msg->payload.size;
+    msg->next = NULL;
+    return msg;
+}
+
+static Definition *find_definition(Runtime *rt, const char *name) {
+    for (Definition *d = rt->definitions; d; d = d->next)
+        if (!strcmp(d->name, name)) return d;
+    return NULL;
+}
+
+static Module *find_module(Runtime *rt, const char *name) {
+    for (Module *m = rt->modules; m; m = m->next)
+        if (!strcmp(m->name, name)) return m;
+    return NULL;
+}
+
+static bool valid_definition_name(const char *s) {
+    if (!*s || strlen(s) > 80) return false;
+    for (; *s; ++s)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+              (*s >= '0' && *s <= '9') || *s == '_' || *s == '-' || *s == '.')) return false;
+    return true;
+}
+
+static int number_from_name(const char *s, char *base, size_t cap, uint64_t *number) {
+    const char *hash = strchr(s, '#');
+    if (!hash || hash == s || (size_t)(hash - s) >= cap || hash[1] < '1' || hash[1] > '9') return 0;
+    uint64_t n = 0;
+    for (const char *p = hash + 1; *p; ++p) {
+        if (*p < '0' || *p > '9' || n > (uint64_t)INT64_MAX / 10) return 0;
+        n = n * 10 + (uint64_t)(*p - '0');
+        if (n > INT64_MAX) return 0;
+    }
+    memcpy(base, s, (size_t)(hash - s));
+    base[hash - s] = 0;
+    *number = n;
+    return 1;
+}
+
+static void call_release(Runtime *rt, Call *call) {
+    if (!call || --call->refs) return;
+    Call **slot = &rt->calls;
+    while (*slot && *slot != call) slot = &(*slot)->next;
+    if (*slot) *slot = call->next;
+    ws_payload_clear(&call->response);
+    free(call);
+}
+
+static void message_destroy(Runtime *rt, Message *msg) {
+    ws_payload_clear(&msg->payload);
+    call_release(rt, msg->call);
+    free(msg);
+}
+
+/* A queued unassigned RPC can be removed without inventing a consumer reply. */
+static void remove_call_from_queue(Runtime *rt, Queue *q, Call *call) {
+    Message **slot = &q->head;
+    Message *previous = NULL;
+    while (*slot) {
+        Message *msg = *slot;
+        if (msg->call == call) {
+            *slot = msg->next;
+            if (q->tail == msg) q->tail = previous;
+            --q->count;
+            q->bytes -= msg->payload.size;
+            message_destroy(rt, msg);
+        } else { previous = msg; slot = &msg->next; }
+    }
+}
+
+static void call_settle(Call *call, const char *error) {
+    if (!call || call->settled) return;
+    call->settled = true;
+    if (error) copy_error(call->error, sizeof call->error, error);
+    Task *waiter = call->waiter;
+    call->waiter = NULL;
+    if (waiter && waiter->module->incarnation == call->source_incarnation &&
+        waiter->state == T_RPC && waiter->waiting == call) {
+        waiter->waiting = NULL;
+        waiter->completed = call;
+        waiter->state = T_READY;
+        if (waiter->module->sessions) --waiter->module->sessions;
+    }
+}
+
+static Module *api_module(lua_State *L) {
+    Module *m = lua_touserdata(L, lua_upvalueindex(1));
+    if (!m || m->loading) luaL_error(L, "PREPARE_EFFECT_FORBIDDEN");
+    if (m->closing || m->state == M_CLOSED || m->state == M_FAILED || m->rt->shutting_down)
+        luaL_error(L, "MODULE_STOPPING");
+    return m;
+}
+
+static Task *api_task(lua_State *L, Module *m) {
+    Task *task = *(Task **)lua_getextraspace(L);
+    if (!task || task->module != m || task->co != L || task->state != T_RUNNING)
+        luaL_error(L, "NO_MANAGED_TASK: use a framework task for waiting operations");
+    return task;
+}
+
+static const char *checked_name(lua_State *L, int index) {
+    luaL_checktype(L, index, LUA_TSTRING);
+    size_t length;
+    const char *name = lua_tolstring(L, index, &length);
+    luaL_argcheck(L, length > 0 && length < 128 && !memchr(name, 0, length), index,
+                  "INVALID_MODULE_NAME: expected a short nonempty name without NUL");
+    return name;
+}
+
+static int shared_guard(void *context) {
+    Module *m = context;
+    return !m->loading && !m->closing && !m->rt->shutting_down &&
+           (m->state == M_STARTING || m->state == M_READY || m->state == M_QUIESCING);
+}
+
+static int log_guard(void *context) {
+    /* Closing callbacks can still report diagnostics while their VM lives. */
+    return !((Module *)context)->loading;
+}
+
+static int log_context(lua_State *L, void *context, WsLogContext *out) {
+    Module *m = context;
+    out->moduleid = m->name;
+    out->incarnation = m->incarnation;
+    Task *task = *(Task **)lua_getextraspace(L);
+    out->task_id = task && task->module == m && task->co == L ? task->id : 0;
+    out->file = "<unknown>";
+    out->line = 0;
+    lua_Debug frame;
+    for (int level = 0; lua_getstack(L, level, &frame); ++level) {
+        if (!lua_getinfo(L, "Sl", &frame)) break;
+        if (!strcmp(frame.what, "C")) continue;
+        const char *path = ws_loader_source_path(m->loader, frame.source);
+        if (path) out->file = path;
+        out->line = frame.currentline > 0 ? frame.currentline : 0;
+        break;
+    }
+    return 1;
+}
+
+static bool queue_accepts(const Queue *q, const Definition *d, size_t bytes) {
+    return q->count < d->mq_capacity && bytes <= d->max_payload &&
+           bytes <= d->mq_bytes && q->bytes <= d->mq_bytes - bytes;
+}
+
+static void update_traffic(Module *m) {
+    uint64_t now = m->rt->now;
+    if (m->traffic_at) m->traffic *= exp(-(double)(now - m->traffic_at) / 5000.0);
+    m->traffic_at = now;
+}
+
+static Module *route_push(Runtime *rt, Definition *d, size_t bytes) {
+    Module *best = NULL, *wrap = NULL;
+    double best_score = INFINITY;
+    for (Module *m = rt->modules; m; m = m->next) {
+        if (m->def != d || m->state != M_READY || !queue_accepts(&m->mq, d, bytes)) continue;
+        if (d->strategy == ROUND_ROBIN) {
+            if (!wrap || m->serial < wrap->serial) wrap = m;
+            if (m->serial > d->last_serial && (!best || m->serial < best->serial)) best = m;
+        } else {
+            double score;
+            if (d->strategy == LEAST_TRAFFIC) {
+                update_traffic(m);
+                score = m->traffic + (double)bytes;
+            } else {
+                double handlers = (double)(m->active + m->mq.count + 1) / (double)d->max_active;
+                double queued = (double)(m->mq.bytes + bytes) / (double)d->mq_bytes;
+                double waits = (double)m->sessions / (double)d->max_sessions;
+                score = fmax(handlers, fmax(queued, waits));
+            }
+            if (!best || score < best_score || (score == best_score && m->serial < best->serial)) {
+                best = m;
+                best_score = score;
+            }
+        }
+    }
+    return best ? best : wrap;
+}
+
+static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
+    Definition *d = find_definition(rt, target);
+    Module *m = NULL;
+    if (d && (d->multiple || d->pull)) {
+        if (d->pull) {
+            if (!queue_accepts(&d->group, d, msg->payload.size) ||
+                d->group.count + d->group_inflight >= d->mq_capacity ||
+                d->group_inflight_bytes > d->mq_bytes - msg->payload.size ||
+                d->group.bytes > d->mq_bytes - msg->payload.size - d->group_inflight_bytes)
+                return "BACKPRESSURE";
+            queue_push(&d->group, msg);
+            ++rt->accepted;
+            return NULL;
+        }
+        m = route_push(rt, d, msg->payload.size);
+        if (!m) return "NO_AVAILABLE_INSTANCE";
+    } else {
+        m = find_module(rt, target);
+        if (!m) {
+            char base[96]; uint64_t number;
+            if (strchr(target, '#') && !number_from_name(target, base, sizeof base, &number))
+                return "INVALID_INSTANCE_NUMBER";
+            return "NO_INSTANCE";
+        }
+        if (m->def->multiple && !strchr(target, '#')) return "INSTANCE_TARGET_REQUIRED";
+        if (m->state != M_READY) return "MODULE_NOT_READY";
+        if (!queue_accepts(&m->mq, m->def, msg->payload.size)) return "BACKPRESSURE";
+        d = m->def;
+    }
+    if (msg->call) {
+        msg->call->destination = m;
+        msg->call->destination_incarnation = m->incarnation;
+    }
+    queue_push(&m->mq, msg);
+    d->last_serial = m->serial;
+    update_traffic(m);
+    m->traffic += (double)msg->payload.size;
+    ++rt->accepted;
+    return NULL;
+}
+
+static int task_entry_continue(lua_State *L, int status, lua_KContext context) {
+    (void)status; (void)context;
+    return lua_gettop(L);
+}
+
+static int task_entry(lua_State *L) {
+    Task *task = *(Task **)lua_getextraspace(L);
+    Module *m = task->module;
+    int count;
+    if (task->bundle_ref != LUA_NOREF) {
+        if (!lua_checkstack(L, task->local_arg_count + 4)) return luaL_error(L, "OUT_OF_MEMORY: child argument stack");
+        lua_rawgeti(L, LUA_REGISTRYINDEX, task->bundle_ref);
+        lua_rawgeti(L, -1, 1);
+        for (int i = 0; i < task->local_arg_count; ++i) lua_rawgeti(L, 1, i + 2);
+        lua_remove(L, 1);
+        count = task->local_arg_count;
+    } else {
+        if (task->fn_ref != LUA_NOREF) lua_rawgeti(L, LUA_REGISTRYINDEX, task->fn_ref);
+        else {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, m->exports_ref);
+            lua_getfield(L, -1, task->kind == K_STARTUP ? m->def->startup : m->def->dispatch);
+            lua_remove(L, -2);
+        }
+        if (!lua_isfunction(L, -1)) return luaL_error(L, "INVALID_ENTRY: handler is not a function");
+        count = ws_payload_decode(L, &task->args);
+        ws_payload_clear(&task->args);
+    }
+    lua_callk(L, count, LUA_MULTRET, 0, task_entry_continue);
+    return lua_gettop(L);
+}
+
+static int initialize_thread(lua_State *L) {
+    Task *task = lua_touserdata(L, 1);
+    if (task->source_fn_ref != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, task->source_fn_ref);
+        task->fn_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    if (task->source_bundle_ref != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, task->source_bundle_ref);
+        task->bundle_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    task->co = lua_newthread(L);
+    *(Task **)lua_getextraspace(task->co) = task;
+    task->co_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_pushcfunction(task->co, task_entry);
+    return 0;
+}
+
+static Task *new_task(Module *m, enum TaskKind kind, WsPayload *args, Call *reply,
+                      int function_ref, bool consumer, int bundle_ref, int local_arg_count) {
+    Runtime *rt = m->rt;
+    if (rt->next_task == UINT64_MAX) return NULL;
+    Task *task = calloc(1, sizeof *task);
+    if (!task) return NULL;
+    task->rt = rt;
+    task->module = m;
+    task->id = ++rt->next_task;
+    task->kind = kind;
+    task->state = T_READY;
+    task->co_ref = LUA_NOREF;
+    task->fn_ref = LUA_NOREF;
+    task->source_fn_ref = function_ref;
+    task->bundle_ref = LUA_NOREF;
+    task->source_bundle_ref = bundle_ref;
+    task->local_arg_count = local_arg_count;
+    task->consumer = consumer;
+    /* All ownership transfers only after the protected thread construction. */
+    lua_pushcfunction(m->L, initialize_thread);
+    lua_pushlightuserdata(m->L, task);
+    int status = lua_pcall(m->L, 1, 0, 0);
+    if (status != LUA_OK) {
+        lua_pop(m->L, 1);
+        if (task->co_ref != LUA_NOREF) luaL_unref(m->L, LUA_REGISTRYINDEX, task->co_ref);
+        if (task->fn_ref != LUA_NOREF) luaL_unref(m->L, LUA_REGISTRYINDEX, task->fn_ref);
+        if (task->bundle_ref != LUA_NOREF) luaL_unref(m->L, LUA_REGISTRYINDEX, task->bundle_ref);
+        free(task);
+        return NULL;
+    }
+    if (args) {
+        task->args = *args;
+        memset(args, 0, sizeof *args);
+    }
+    task->reply = reply;
+    if (rt->tasks_tail) rt->tasks_tail->next = task;
+    else rt->tasks = task;
+    rt->tasks_tail = task;
+    ++m->active;
+    if (consumer) ++m->consumer_active;
+    return task;
+}
+
+static void task_free(Task *task, bool close_thread) {
+    Module *m = task->module;
+    if (task->waiting) {
+        Call *call = task->waiting;
+        call->waiter = NULL;
+        call->settled = true;
+        for (Definition *d = task->rt->definitions; d; d = d->next)
+            remove_call_from_queue(task->rt, &d->group, call);
+        for (Module *target = task->rt->modules; target; target = target->next)
+            remove_call_from_queue(task->rt, &target->mq, call);
+        task->waiting = NULL;
+        if (m->sessions) --m->sessions;
+        call_release(task->rt, call);
+    }
+    if (close_thread && !task->co_closed && task->co && m->L) (void)lua_closethread(task->co, m->L);
+    if (task->co) *(Task **)lua_getextraspace(task->co) = NULL;
+    if (task->co_ref != LUA_NOREF && m->L) luaL_unref(m->L, LUA_REGISTRYINDEX, task->co_ref);
+    if (task->fn_ref != LUA_NOREF && m->L)
+        luaL_unref(m->L, LUA_REGISTRYINDEX, task->fn_ref);
+    if (task->bundle_ref != LUA_NOREF && m->L)
+        luaL_unref(m->L, LUA_REGISTRYINDEX, task->bundle_ref);
+    ws_payload_clear(&task->args);
+    call_release(task->rt, task->reply);
+    call_release(task->rt, task->completed);
+    if (m->active) --m->active;
+    if (task->consumer && m->consumer_active) --m->consumer_active;
+    if (task->group_owner) {
+        --task->group_owner->group_inflight;
+        task->group_owner->group_inflight_bytes -= task->group_bytes;
+    }
+    free(task);
+}
+
+static int decode_call_response(lua_State *L) {
+    Call *call = lua_touserdata(L, 1);
+    return ws_payload_decode(L, &call->response);
+}
+
+static int api_call_continue(lua_State *L, int status, lua_KContext context) {
+    (void)status; (void)context;
+    Task *task = *(Task **)lua_getextraspace(L);
+    Call *call = task->completed;
+    if (!call) return luaL_error(L, "INVALID_SESSION");
+    if (call->error[0]) {
+        char error[sizeof call->error];
+        copy_error(error, sizeof error, call->error);
+        task->completed = NULL;
+        call_release(task->rt, call);
+        return luaL_error(L, "%s", error);
+    }
+    /* Decode under its own boundary: business pcall may catch an allocation
+       error and keep this task alive. The Call must be released in that case. */
+    lua_pushcfunction(L, decode_call_response);
+    lua_pushlightuserdata(L, call);
+    int decoded = lua_pcall(L, 1, LUA_MULTRET, 0);
+    task->completed = NULL;
+    call_release(task->rt, call);
+    if (decoded != LUA_OK) return lua_error(L);
+    return lua_gettop(L);
+}
+
+static int call_impl(lua_State *L, bool explicit_timeout) {
+    Module *m = api_module(L);
+    Task *task = api_task(L, m);
+    if (!lua_isyieldable(L)) return luaL_error(L, "NOT_YIELDABLE: module.call");
+    int offset = explicit_timeout ? 1 : 0;
+    uint64_t timeout = m->rt->default_timeout;
+    if (explicit_timeout) {
+        lua_Integer n = luaL_checkinteger(L, 1);
+        luaL_argcheck(L, n > 0, 1, "timeout must be positive milliseconds");
+        timeout = (uint64_t)n;
+    }
+    const char *target = checked_name(L, 1 + offset);
+    const char *protocol = checked_name(L, 2 + offset);
+    if (strcmp(protocol, "lua")) return luaL_error(L, "UNSUPPORTED_PROTOCOL");
+    if (m->sessions >= m->def->max_sessions) return luaL_error(L, "BACKPRESSURE: sessions");
+    if (m->rt->next_call == UINT64_MAX) return luaL_error(L, "SESSION_EXHAUSTED");
+    Message *msg = calloc(1, sizeof *msg);
+    Call *call = calloc(1, sizeof *call);
+    if (!msg || !call) { free(msg); free(call); return luaL_error(L, "OUT_OF_MEMORY"); }
+    char error[256];
+    if (!ws_payload_encode(L, 3 + offset, lua_gettop(L) - 2 - offset,
+                           m->def->max_payload, &msg->payload, error, sizeof error)) {
+        free(msg); free(call);
+        return luaL_error(L, "%s", error);
+    }
+    call->id = ++m->rt->next_call;
+    call->source = m;
+    call->source_incarnation = m->incarnation;
+    call->waiter = task;
+    call->refs = 2; /* waiting task + accepted message/server task */
+    call->next = m->rt->calls;
+    m->rt->calls = call;
+    msg->call = call;
+    const char *rejected = enqueue(m->rt, target, msg);
+    if (rejected) {
+        message_destroy(m->rt, msg);
+        call_release(m->rt, call);
+        return luaL_error(L, "%s", rejected);
+    }
+    ++m->sessions;
+    ++m->rt->rpc_started;
+    task->waiting = call;
+    task->deadline = deadline_after(clock_ms(), timeout);
+    task->state = T_RPC;
+    lua_settop(L, 0);
+    return lua_yieldk(L, 0, 0, api_call_continue);
+}
+
+static int api_call(lua_State *L) { return call_impl(L, false); }
+static int api_call_timeout(lua_State *L) { return call_impl(L, true); }
+
+static int api_send(lua_State *L) {
+    Module *m = api_module(L);
+    const char *target = checked_name(L, 1);
+    const char *protocol = checked_name(L, 2);
+    if (strcmp(protocol, "lua")) return luaL_error(L, "UNSUPPORTED_PROTOCOL");
+    Message *msg = calloc(1, sizeof *msg);
+    if (!msg) return luaL_error(L, "OUT_OF_MEMORY");
+    char error[256];
+    if (!ws_payload_encode(L, 3, lua_gettop(L) - 2, m->def->max_payload,
+                           &msg->payload, error, sizeof error)) {
+        free(msg);
+        return luaL_error(L, "%s", error);
+    }
+    const char *rejected = enqueue(m->rt, target, msg);
+    if (rejected) {
+        message_destroy(m->rt, msg);
+        lua_pushnil(L);
+        lua_pushstring(L, rejected);
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int api_sleep_continue(lua_State *L, int status, lua_KContext context) {
+    (void)L; (void)status; (void)context;
+    return 0;
+}
+
+static int api_sleep(lua_State *L) {
+    Module *m = api_module(L);
+    Task *task = api_task(L, m);
+    if (!lua_isyieldable(L)) return luaL_error(L, "NOT_YIELDABLE: module.sleep");
+    lua_Integer n = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, n >= 0, 1, "sleep must be nonnegative milliseconds");
+    task->state = T_SLEEP;
+    task->deadline = deadline_after(clock_ms(), (uint64_t)n);
+    lua_settop(L, 0);
+    return lua_yieldk(L, 0, 0, api_sleep_continue);
+}
+
+static int api_self(lua_State *L) {
+    Module *m = api_module(L);
+    lua_pushstring(L, m->name);
+    return 1;
+}
+
+static int api_status(lua_State *L) {
+    Module *m = api_module(L);
+    const char *name = lua_isnoneornil(L, 1) ? m->name : checked_name(L, 1);
+    Module *target = find_module(m->rt, name);
+    if (!target) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 8);
+    lua_pushstring(L, target->name); lua_setfield(L, -2, "name");
+    lua_pushstring(L, state_name(target->state)); lua_setfield(L, -2, "state");
+    lua_pushinteger(L, (lua_Integer)target->incarnation); lua_setfield(L, -2, "incarnation");
+    lua_pushinteger(L, (lua_Integer)target->active); lua_setfield(L, -2, "active");
+    lua_pushinteger(L, (lua_Integer)target->mq.count); lua_setfield(L, -2, "queued");
+    lua_pushinteger(L, (lua_Integer)target->sessions); lua_setfield(L, -2, "sessions");
+    return 1;
+}
+
+static int api_list(lua_State *L) {
+    Module *m = api_module(L);
+    const char *name = checked_name(L, 1);
+    lua_newtable(L);
+    int i = 0;
+    for (Module *target = m->rt->modules; target; target = target->next)
+        if (!strcmp(target->def->name, name)) {
+            lua_pushstring(L, target->name);
+            lua_rawseti(L, -2, ++i);
+        }
+    return 1;
+}
+
+static int api_stop(lua_State *L) {
+    Module *m = api_module(L);
+    Module *target = find_module(m->rt, checked_name(L, 1));
+    if (!target) return luaL_error(L, "NO_INSTANCE");
+    target->desired = false;
+    target->restart_pending = false;
+    ws_shared_revoke(m->rt->shared, target->name, target->incarnation);
+    if (target->state == M_READY || target->state == M_STARTING) target->state = M_QUIESCING;
+    else if (!target->L) target->state = M_CLOSED;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int api_fail(lua_State *L) {
+    Module *m = api_module(L);
+    const char *reason = luaL_optstring(L, 1, "module.fail");
+    m->fatal = true;
+    copy_error(m->failure, sizeof m->failure, reason);
+    ws_shared_revoke(m->rt->shared, m->name, m->incarnation);
+    return luaL_error(L, "MODULE_FAILED: %s", reason);
+}
+
+static int api_consume(lua_State *L) {
+    Module *m = api_module(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_getfield(L, 1, "protocol");
+    const char *protocol = luaL_optstring(L, -1, "lua");
+    if (strcmp(protocol, "lua")) return luaL_error(L, "UNSUPPORTED_PROTOCOL");
+    lua_pop(L, 1);
+    lua_getfield(L, 1, "max_inflight");
+    lua_Integer credit = luaL_optinteger(L, -1, 1);
+    lua_pop(L, 1);
+    if (credit <= 0 || (size_t)credit > m->def->max_active) return luaL_error(L, "INVALID_CONSUMER_CREDIT");
+    lua_getfield(L, 1, "handler");
+    luaL_checktype(L, -1, LUA_TFUNCTION);
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    if (m->consumer_ref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, m->consumer_ref);
+    m->consumer_ref = ref;
+    m->credit = (size_t)credit;
+    m->paused = false;
+    return 0;
+}
+
+static int api_pause_consumer(lua_State *L) { api_module(L)->paused = true; return 0; }
+static int api_resume_consumer(lua_State *L) { api_module(L)->paused = false; return 0; }
+
+static int api_stats(lua_State *L) {
+    Runtime *rt = api_module(L)->rt;
+    size_t live_calls = 0;
+    for (Call *call = rt->calls; call; call = call->next) ++live_calls;
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, (lua_Integer)rt->accepted); lua_setfield(L, -2, "messages_accepted");
+    lua_pushinteger(L, (lua_Integer)rt->rpc_started); lua_setfield(L, -2, "rpcs_started");
+    lua_pushinteger(L, (lua_Integer)rt->instance_count); lua_setfield(L, -2, "instances");
+    lua_pushinteger(L, (lua_Integer)live_calls); lua_setfield(L, -2, "live_calls");
+    return 1;
+}
+
+static int module_boot(Module *m);
+static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, const WsPayload *args,
+                               char *error, size_t error_cap);
+
+static int api_start(lua_State *L) {
+    Module *caller = api_module(L);
+    Definition *d = find_definition(caller->rt, checked_name(L, 1));
+    if (!d) return luaL_error(L, "NO_MODULE");
+    if (d->multiple) return luaL_error(L, "INSTANCE_TARGET_REQUIRED: use module.spawn");
+    char error[256];
+    Module *m = create_instance(caller->rt, d, 0, &d->startup_args, error, sizeof error);
+    if (!m) return luaL_error(L, "%s", error);
+    lua_pushstring(L, m->name);
+    return 1;
+}
+
+static int api_spawn(lua_State *L) {
+    Module *caller = api_module(L);
+    Definition *d = find_definition(caller->rt, checked_name(L, 1));
+    if (!d) return luaL_error(L, "NO_MODULE");
+    if (!d->multiple) return luaL_error(L, "SINGLETON_REQUIRES_START");
+    uint64_t requested = 0;
+    WsPayload args = {0};
+    char error[256];
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        lua_getfield(L, 2, "id");
+        if (!lua_isnil(L, -1)) {
+            lua_Integer n = luaL_checkinteger(L, -1);
+            if (n <= 0) return luaL_error(L, "INVALID_INSTANCE_NUMBER");
+            requested = (uint64_t)n;
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "args");
+        if (!lua_isnil(L, -1)) {
+            if (!ws_payload_encode(L, -1, 1, d->max_payload, &args, error, sizeof error))
+                return luaL_error(L, "%s", error);
+        } else if (!payload_copy(&args, &d->startup_args)) return luaL_error(L, "OUT_OF_MEMORY");
+        lua_pop(L, 1);
+    } else if (!payload_copy(&args, &d->startup_args)) return luaL_error(L, "OUT_OF_MEMORY");
+    Module *m = create_instance(caller->rt, d, requested, &args, error, sizeof error);
+    ws_payload_clear(&args);
+    if (!m) return luaL_error(L, "%s", error);
+    lua_pushstring(L, m->name);
+    return 1;
+}
+
+static int api_spawn_child(lua_State *L) {
+    Module *m = api_module(L);
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    if (m->active >= m->def->max_active) return luaL_error(L, "BACKPRESSURE: tasks");
+    int count = lua_gettop(L) - 1;
+    if (count > 65535) return luaL_error(L, "TOO_MANY_ARGUMENTS");
+    /* Same-VM child arguments keep ordinary Lua object identity, including
+       userdata and functions. Only cross-VM messages use the data codec. */
+    lua_createtable(L, count + 1, 0);
+    for (int i = 1; i <= count + 1; ++i) {
+        lua_pushvalue(L, i);
+        lua_rawseti(L, -2, i);
+    }
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    Task *task = new_task(m, K_CHILD, NULL, NULL, LUA_NOREF, false, ref, count);
+    luaL_unref(L, LUA_REGISTRYINDEX, ref);
+    if (!task) {
+        return luaL_error(L, "OUT_OF_MEMORY");
+    }
+    lua_pushinteger(L, (lua_Integer)task->id);
+    return 1;
+}
+
+static int api_restart(lua_State *L) {
+    Module *caller = api_module(L);
+    Module *m = find_module(caller->rt, checked_name(L, 1));
+    if (!m) return luaL_error(L, "NO_INSTANCE");
+    if (m->state != M_CLOSED && m->state != M_FAILED) return luaL_error(L, "MODULE_BUSY: stop and drain before restart");
+    m->desired = true;
+    m->restart_pending = false;
+    m->restart_attempts = 0;
+    if (!module_boot(m)) return luaL_error(L, "%s", m->failure);
+    lua_pushstring(L, m->name);
+    return 1;
+}
+
+static int push_module_api(lua_State *L, Module *m) {
+    static const luaL_Reg methods[] = {
+        {"self", api_self}, {"call", api_call}, {"call_timeout", api_call_timeout},
+        {"send", api_send}, {"sleep", api_sleep}, {"start", api_start}, {"spawn", api_spawn},
+        {"spawn_child", api_spawn_child}, {"status", api_status}, {"list", api_list},
+        {"stop", api_stop}, {"restart", api_restart}, {"fail", api_fail},
+        {"consume", api_consume}, {"pause_consumer", api_pause_consumer},
+        {"resume_consumer", api_resume_consumer}, {"stats", api_stats}, {NULL, NULL}
+    };
+    lua_newtable(L);
+    lua_pushlightuserdata(L, m);
+    luaL_setfuncs(L, methods, 1);
+    return 1;
+}
+
+static int native_require(lua_State *L, const char *name, void *context) {
+    Module *m = context;
+    if (!strcmp(name, "runtime.module")) return push_module_api(L, m);
+    if (!strcmp(name, "runtime.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
+    if (!strcmp(name, "runtime.log"))
+        return ws_log_push_api(L, m->rt->logger, log_guard, log_context, m);
+    return 0;
+}
+
+static int coroutine_control_continue(lua_State *L, int status, lua_KContext context) {
+    (void)status; (void)context;
+    return lua_gettop(L);
+}
+
+static int coroutine_control(lua_State *L) {
+    bool closing = lua_toboolean(L, lua_upvalueindex(2));
+    lua_State *target = closing && lua_isnoneornil(L, 1) ? L : lua_tothread(L, 1);
+    if (target && *(Task **)lua_getextraspace(target))
+        return luaL_error(L, "MANAGED_COROUTINE: framework tasks are owned by the scheduler");
+    int nargs = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_callk(L, nargs, LUA_MULTRET, 0, coroutine_control_continue);
+    return lua_gettop(L);
+}
+
+static int bootstrap(lua_State *L) {
+    Module *m = lua_touserdata(L, 1);
+    luaL_openlibs(L);
+    const char *blocked[] = {"package", "debug", "io", "os", "load", "loadfile", "dofile", "require", NULL};
+    for (const char **name = blocked; *name; ++name) { lua_pushnil(L); lua_setglobal(L, *name); }
+    lua_getglobal(L, "string"); lua_pushnil(L); lua_setfield(L, -2, "dump"); lua_pop(L, 1);
+    lua_getglobal(L, "coroutine");
+    lua_getfield(L, -1, "resume");
+    lua_pushboolean(L, 0);
+    lua_pushcclosure(L, coroutine_control, 2);
+    lua_setfield(L, -2, "resume");
+    lua_getfield(L, -1, "close");
+    lua_pushboolean(L, 1);
+    lua_pushcclosure(L, coroutine_control, 2);
+    lua_setfield(L, -2, "close");
+    lua_pop(L, 1);
+    ws_shared_set_guard(L, shared_guard, m);
+    ws_loader_set_native(m->loader, native_require, m);
+    ws_loader_install(L, m->loader);
+    int status = ws_loader_load_entry(L, m->loader, m->def->entry);
+    if (status != LUA_OK) return lua_error(L);
+    if (!lua_istable(L, -1)) return luaL_error(L, "INVALID_ENTRY: entry must return an export table");
+    if (lua_getmetatable(L, -1)) return luaL_error(L, "INVALID_ENTRY: exports must be a plain table");
+    lua_getfield(L, -1, m->def->startup);
+    m->has_startup = !lua_isnil(L, -1);
+    if (m->has_startup && !lua_isfunction(L, -1))
+        return luaL_error(L, "INVALID_ENTRY: startup must be a function");
+    lua_pop(L, 1);
+    m->exports_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    return 0;
+}
+
+static int module_boot(Module *m) {
+    Runtime *rt = m->rt;
+    m->state = M_LOADING;
+    m->loading = true;
+    m->closing = false;
+    m->fatal = false;
+    m->paused = false;
+    m->failure[0] = 0;
+    m->consumer_ref = m->exports_ref = LUA_NOREF;
+    if (rt->next_incarnation == INT64_MAX) {
+        copy_error(m->failure, sizeof m->failure, "INCARNATION_EXHAUSTED");
+        goto failed;
+    }
+    m->incarnation = ++rt->next_incarnation;
+    ws_shared_attach(rt->shared, m->name, m->incarnation);
+    m->L = luaL_newstate();
+    if (!m->L) { copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY"); goto failed; }
+    *(Task **)lua_getextraspace(m->L) = NULL;
+    lua_pushcfunction(m->L, bootstrap);
+    lua_pushlightuserdata(m->L, m);
+    if (lua_pcall(m->L, 1, 0, 0) != LUA_OK) {
+        copy_error(m->failure, sizeof m->failure, lua_error_text(m->L));
+        goto failed;
+    }
+    m->loading = false;
+    m->state = M_STARTING;
+    if (m->has_startup) {
+        WsPayload args;
+        if (!payload_copy(&args, &m->startup_args)) { copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY"); goto failed; }
+        if (!new_task(m, K_STARTUP, &args, NULL, LUA_NOREF, false, LUA_NOREF, 0)) {
+            ws_payload_clear(&args);
+            copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY");
+            goto failed;
+        }
+    } else m->state = M_READY;
+    return 1;
+failed:
+    m->loading = false;
+    m->closing = true;
+    ws_shared_revoke(rt->shared, m->name, m->incarnation);
+    if (m->L) { lua_close(m->L); m->L = NULL; }
+    m->closing = false;
+    m->state = M_FAILED;
+    return 0;
+}
+
+static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, const WsPayload *args,
+                               char *error, size_t error_cap) {
+    char name[128];
+    uint64_t number = requested;
+    if (!d->multiple) {
+        Module *existing = find_module(rt, d->name);
+        if (existing) {
+            if (existing->state != M_CLOSED && existing->state != M_FAILED) return existing;
+            copy_error(error, error_cap, "INSTANCE_RESERVED: use module.restart");
+            return NULL;
+        }
+        snprintf(name, sizeof name, "%s", d->name);
+    } else {
+        if (!number) {
+            if (!d->next_number || d->next_number > INT64_MAX) {
+                copy_error(error, error_cap, "INSTANCE_ID_EXHAUSTED"); return NULL;
+            }
+            do {
+                number = d->next_number++;
+                snprintf(name, sizeof name, "%s#%" PRIu64, d->name, number);
+            } while (find_module(rt, name) && d->next_number <= INT64_MAX);
+        } else snprintf(name, sizeof name, "%s#%" PRIu64, d->name, number);
+        if (find_module(rt, name)) { copy_error(error, error_cap, "INSTANCE_ID_CONFLICT"); return NULL; }
+    }
+    if (rt->instance_count >= rt->max_instances) { copy_error(error, error_cap, "INSTANCE_BUDGET_EXCEEDED"); return NULL; }
+    Module *m = calloc(1, sizeof *m);
+    if (!m) { copy_error(error, error_cap, "OUT_OF_MEMORY"); return NULL; }
+    m->rt = rt;
+    m->def = d;
+    m->name = strdup(name);
+    m->number = number;
+    m->serial = ++rt->next_serial;
+    m->desired = true;
+    m->exports_ref = m->consumer_ref = LUA_NOREF;
+    if (!m->name || !payload_copy(&m->startup_args, args)) {
+        free(m->name); free(m); copy_error(error, error_cap, "OUT_OF_MEMORY"); return NULL;
+    }
+    m->loader = ws_loader_create(rt->source_root, d->name, error, error_cap);
+    if (!m->loader) { ws_payload_clear(&m->startup_args); free(m->name); free(m); return NULL; }
+    /* Reserve the exact name before VM startup, including all failure paths. */
+    if (rt->modules_tail) rt->modules_tail->next = m;
+    else rt->modules = m;
+    rt->modules_tail = m;
+    ++rt->instance_count;
+    if (!module_boot(m)) { copy_error(error, error_cap, m->failure); return NULL; }
+    return m;
+}
+
+static void finish_task(Task *task, int status, int nresults) {
+    Module *m = task->module;
+    const char *failure = status == LUA_OK ? NULL : lua_error_text(task->co);
+    if (task->reply && !task->reply->settled) {
+        if (failure) {
+            char error[256];
+            snprintf(error, sizeof error, "HANDLER_ERROR: %.220s", failure);
+            call_settle(task->reply, error);
+        } else {
+            char error[256];
+            if (!ws_payload_encode(task->co, lua_gettop(task->co) - nresults + 1, nresults,
+                                   task->reply->source->def->max_payload,
+                                   &task->reply->response, error, sizeof error))
+                call_settle(task->reply, error);
+            else call_settle(task->reply, NULL);
+        }
+    } else if (failure && !m->fatal && task->kind != K_STARTUP) report(task->rt, m->name, failure);
+    if (task->kind == K_STARTUP) {
+        if (failure) {
+            m->fatal = true;
+            copy_error(m->failure, sizeof m->failure, failure);
+        } else if (m->state == M_STARTING) m->state = M_READY;
+    }
+    task->state = T_DONE;
+}
+
+static bool dispatch_one(Module *m, Queue *q, bool group) {
+    Definition *d = m->def;
+    if (!q->head || m->active >= d->max_active) return false;
+    bool consumer = group || d->pull;
+    if (consumer && (m->paused || m->consumer_ref == LUA_NOREF || m->consumer_active >= m->credit))
+        return false;
+    if (group && m->state != M_READY)
+        return false;
+    if (!group && m->state != M_READY && m->state != M_QUIESCING) return false;
+    Message *msg = queue_pop(q);
+    if (msg->call && msg->call->settled) { message_destroy(m->rt, msg); return true; }
+    if (group && msg->call) {
+        msg->call->destination = m;
+        msg->call->destination_incarnation = m->incarnation;
+    }
+    int handler = consumer ? m->consumer_ref : LUA_NOREF;
+    size_t bytes = msg->payload.size;
+    Task *task = new_task(m, msg->call ? K_REQUEST : K_EVENT, &msg->payload, msg->call, handler, consumer, LUA_NOREF, 0);
+    if (!task) {
+        if (msg->call) call_settle(msg->call, "OUT_OF_MEMORY");
+        else report(m->rt, m->name, "OUT_OF_MEMORY: cannot create accepted event task");
+        message_destroy(m->rt, msg);
+    } else {
+        if (group) {
+            task->group_owner = d;
+            task->group_bytes = bytes;
+            ++d->group_inflight;
+            d->group_inflight_bytes += bytes;
+        }
+        msg->call = NULL; /* the task owns the message's reply reference */
+        free(msg);
+    }
+    return true;
+}
+
+static void close_module(Module *m, const char *reason) {
+    Runtime *rt = m->rt;
+    m->closing = true;
+    ws_shared_revoke(rt->shared, m->name, m->incarnation);
+    /* First detach waits owned by this VM, then fail calls bound to this VM. */
+    for (Task *t = rt->tasks; t; t = t->next) if (t->module == m && t->waiting) {
+        Call *call = t->waiting;
+        call->waiter = NULL;
+        call->settled = true;
+        for (Definition *d = rt->definitions; d; d = d->next) remove_call_from_queue(rt, &d->group, call);
+        for (Module *other = rt->modules; other; other = other->next) remove_call_from_queue(rt, &other->mq, call);
+        t->waiting = NULL;
+        call_release(rt, call);
+    }
+    for (Call *call = rt->calls; call; call = call->next)
+        if (!call->settled && call->destination == m && call->destination_incarnation == m->incarnation)
+            call_settle(call, reason);
+    while (m->mq.head) message_destroy(rt, queue_pop(&m->mq));
+    Task **slot = &rt->tasks;
+    rt->tasks_tail = NULL;
+    while (*slot) {
+        Task *t = *slot;
+        if (t->module == m) {
+            *slot = t->next;
+            if (t->reply) call_settle(t->reply, reason);
+            task_free(t, true);
+        } else { rt->tasks_tail = t; slot = &t->next; }
+    }
+    if (m->L) { lua_close(m->L); m->L = NULL; }
+    m->consumer_ref = m->exports_ref = LUA_NOREF;
+    m->active = m->consumer_active = m->sessions = 0;
+    m->closing = false;
+    m->state = m->fatal ? M_FAILED : M_CLOSED;
+}
+
+static void schedule_restart(Module *m) {
+    if (!m->desired || !m->def->auto_restart || m->rt->shutting_down) return;
+    if (m->restart_attempts >= m->def->restart_limit) {
+        report(m->rt, m->name, "RESTART_LIMIT");
+        m->desired = false;
+        return;
+    }
+    uint64_t delay = m->def->restart_delay;
+    for (unsigned i = 0; i < m->restart_attempts && delay < m->def->restart_max_delay; ++i)
+        delay = delay > m->def->restart_max_delay / 2 ? m->def->restart_max_delay : delay * 2;
+    ++m->restart_attempts;
+    m->restart_at = deadline_after(clock_ms(), delay);
+    m->restart_pending = true;
+}
+
+static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
+    bool progressed = false;
+    rt->now = clock_ms();
+    *next_deadline = UINT64_MAX;
+    for (Task *t = rt->tasks; t; t = t->next) {
+        if ((t->state == T_SLEEP || t->state == T_RPC) && t->deadline <= rt->now) {
+            if (t->state == T_RPC) {
+                Call *call = t->waiting;
+                call_settle(call, "TIMEOUT");
+                for (Definition *d = rt->definitions; d; d = d->next) remove_call_from_queue(rt, &d->group, call);
+                for (Module *m = rt->modules; m; m = m->next) remove_call_from_queue(rt, &m->mq, call);
+            } else t->state = T_READY;
+            progressed = true;
+        } else if ((t->state == T_SLEEP || t->state == T_RPC) && t->deadline < *next_deadline)
+            *next_deadline = t->deadline;
+        if (t->state == T_READY && !t->module->fatal) {
+            t->state = T_RUNNING;
+            int nresults = 0;
+            int status = lua_resume(t->co, NULL, 0, &nresults);
+            if (status == LUA_YIELD) {
+                if (t->state == T_RUNNING) {
+                    lua_settop(t->co, 0);
+                    const char *error = "UNMANAGED_YIELD: use module.sleep/call";
+                    if (t->reply) call_settle(t->reply, error);
+                    else report(rt, t->module->name, error);
+                    if (t->kind == K_STARTUP) {
+                        t->module->fatal = true;
+                        copy_error(t->module->failure, sizeof t->module->failure, error);
+                    }
+                    t->state = T_DONE;
+                }
+            } else finish_task(t, status, nresults);
+            progressed = true;
+        }
+    }
+    /* __close may enqueue/spawn. Run it while the intrusive list and its tail
+       are intact, then unlink DONE tasks without executing user code. */
+    for (Task *t = rt->tasks; t; t = t->next) {
+        if (t->state == T_DONE && !t->co_closed) {
+            (void)lua_closethread(t->co, t->module->L);
+            t->co_closed = true;
+        }
+    }
+    Task **slot = &rt->tasks;
+    rt->tasks_tail = NULL;
+    while (*slot) {
+        Task *t = *slot;
+        if (t->state == T_DONE) { *slot = t->next; task_free(t, false); }
+        else { rt->tasks_tail = t; slot = &t->next; }
+    }
+    for (Module *m = rt->modules; m; m = m->next) {
+        if (m->fatal && m->L) {
+            close_module(m, "MODULE_RESTARTED");
+            if (m->def->auto_restart && m->desired) schedule_restart(m);
+            else report(rt, m->name, m->failure);
+            progressed = true;
+        }
+        if (m->restart_pending) {
+            if (m->restart_at <= rt->now) {
+                m->restart_pending = false;
+                if (m->desired && !module_boot(m)) {
+                    report(rt, m->name, m->failure);
+                    schedule_restart(m);
+                }
+                progressed = true;
+            } else if (m->restart_at < *next_deadline) *next_deadline = m->restart_at;
+        }
+        if (m->L && !m->fatal) {
+            if (m->def->pull && m->prefer_group) {
+                progressed |= dispatch_one(m, &m->def->group, true);
+                progressed |= dispatch_one(m, &m->mq, false);
+            } else {
+                progressed |= dispatch_one(m, &m->mq, false);
+                if (m->def->pull) progressed |= dispatch_one(m, &m->def->group, true);
+            }
+            m->prefer_group = !m->prefer_group;
+            if (m->state == M_QUIESCING && !m->active && !m->mq.count) {
+                close_module(m, "MODULE_STOPPED");
+                progressed = true;
+            }
+        }
+    }
+    return progressed;
+}
+
+static char *field_string(lua_State *L, int table, const char *field, const char *fallback) {
+    lua_getfield(L, table, field);
+    const char *s;
+    if (lua_isnil(L, -1)) s = fallback;
+    else {
+        luaL_checktype(L, -1, LUA_TSTRING);
+        size_t length;
+        s = lua_tolstring(L, -1, &length);
+        if (memchr(s, 0, length)) luaL_error(L, "INVALID_CONFIG: %s contains NUL", field);
+    }
+    char *copy = s ? strdup(s) : NULL;
+    lua_pop(L, 1);
+    if (s && !copy) luaL_error(L, "OUT_OF_MEMORY");
+    return copy;
+}
+
+static uint64_t field_positive(lua_State *L, int table, const char *field, uint64_t fallback) {
+    lua_getfield(L, table, field);
+    lua_Integer n = lua_isnil(L, -1) ? (lua_Integer)fallback : luaL_checkinteger(L, -1);
+    lua_pop(L, 1);
+    if (n <= 0) luaL_error(L, "INVALID_CONFIG: %s must be positive", field);
+    return (uint64_t)n;
+}
+
+static bool field_boolean(lua_State *L, int table, const char *field, bool fallback) {
+    lua_getfield(L, table, field);
+    if (!lua_isnil(L, -1) && !lua_isboolean(L, -1)) luaL_error(L, "INVALID_CONFIG: %s must be boolean", field);
+    bool value = lua_isnil(L, -1) ? fallback : lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return value;
+}
+
+static int configure(lua_State *L) {
+    Runtime *rt = lua_touserdata(L, 1);
+    const char *path = luaL_checkstring(L, 2);
+    if (luaL_loadfilex(L, path, "t") != LUA_OK) return lua_error(L);
+    lua_call(L, 0, 1);
+    luaL_checktype(L, -1, LUA_TTABLE);
+    int config = lua_gettop(L);
+    char *root_spec = field_string(L, config, "source_root", ".");
+    char config_path[PATH_MAX], root_path[PATH_MAX];
+    if (!realpath(path, config_path)) { free(root_spec); return luaL_error(L, "INVALID_CONFIG: %s", strerror(errno)); }
+    char *slash = strrchr(config_path, '/');
+    if (slash) *slash = 0;
+    if (root_spec[0] == '/') snprintf(root_path, sizeof root_path, "%s", root_spec);
+    else if (snprintf(root_path, sizeof root_path, "%s/%s", config_path, root_spec) >= (int)sizeof root_path) {
+        free(root_spec); return luaL_error(L, "INVALID_CONFIG: source_root path too long");
+    }
+    free(root_spec);
+    if (!realpath(root_path, rt->source_root)) return luaL_error(L, "INVALID_CONFIG: source_root: %s", strerror(errno));
+    rt->default_timeout = field_positive(L, config, "call_timeout_ms", 5000);
+    rt->max_instances = (size_t)field_positive(L, config, "max_instances", 256);
+    lua_getfield(L, config, "modules");
+    luaL_checktype(L, -1, LUA_TTABLE);
+    int modules = lua_gettop(L);
+    lua_pushnil(L);
+    while (lua_next(L, modules)) {
+        const char *name = checked_name(L, -2);
+        if (!valid_definition_name(name)) return luaL_error(L, "INVALID_MODULE_NAME: %s", name);
+        luaL_checktype(L, -1, LUA_TTABLE);
+        int item = lua_gettop(L);
+        Definition *d = calloc(1, sizeof *d);
+        if (!d) return luaL_error(L, "OUT_OF_MEMORY");
+        d->next = rt->definitions;
+        rt->definitions = d;
+        d->name = strdup(name);
+        char *mode = field_string(L, item, "instance_mode", "singleton");
+        if (strcmp(mode, "singleton") && strcmp(mode, "multiple")) {
+            free(mode); return luaL_error(L, "INVALID_CONFIG: instance_mode");
+        }
+        d->multiple = !strcmp(mode, "multiple");
+        free(mode);
+        d->entry = field_string(L, item, "entry_script", NULL);
+        d->startup = field_string(L, item, "startup_export", "init");
+        d->dispatch = field_string(L, item, "dispatch_export", "dispatch");
+        if (!d->name || !d->entry) return luaL_error(L, "INVALID_CONFIG: entry_script required");
+        d->mq_capacity = (size_t)field_positive(L, item, "mq_capacity", 128);
+        d->mq_bytes = (size_t)field_positive(L, item, "mq_bytes", 1024 * 1024);
+        d->max_active = (size_t)field_positive(L, item, "max_active", 64);
+        d->max_sessions = (size_t)field_positive(L, item, "max_sessions", 128);
+        d->max_payload = (size_t)field_positive(L, item, "max_payload_bytes", 64 * 1024);
+        d->auto_restart = field_boolean(L, item, "auto_restart", false);
+        if (d->auto_restart && d->multiple) return luaL_error(L, "INVALID_CONFIG: auto_restart currently requires singleton");
+        d->restart_delay = 20;
+        d->restart_max_delay = 1000;
+        d->restart_limit = 5;
+        lua_getfield(L, item, "restart");
+        if (!lua_isnil(L, -1)) {
+            luaL_checktype(L, -1, LUA_TTABLE);
+            d->restart_delay = field_positive(L, lua_gettop(L), "min_delay_ms", 20);
+            d->restart_max_delay = field_positive(L, lua_gettop(L), "max_delay_ms", 1000);
+            uint64_t attempts = field_positive(L, lua_gettop(L), "max_attempts", 5);
+            if (attempts > 100000 || d->restart_delay > d->restart_max_delay)
+                return luaL_error(L, "INVALID_CONFIG: restart limits");
+            d->restart_limit = (unsigned)attempts;
+        }
+        lua_pop(L, 1);
+        d->next_number = 1;
+        lua_getfield(L, item, "routing");
+        if (!lua_isnil(L, -1)) {
+            luaL_checktype(L, -1, LUA_TTABLE);
+            int routing = lua_gettop(L);
+            char *mode_value = field_string(L, routing, "mode", "push");
+            if (strcmp(mode_value, "push") && strcmp(mode_value, "pull")) {
+                free(mode_value); return luaL_error(L, "INVALID_CONFIG: routing mode");
+            }
+            d->pull = !strcmp(mode_value, "pull");
+            free(mode_value);
+            char *strategy = field_string(L, routing, "strategy", "round_robin");
+            if (!strcmp(strategy, "least_traffic")) d->strategy = LEAST_TRAFFIC;
+            else if (!strcmp(strategy, "least_load")) d->strategy = LEAST_LOAD;
+            else if (strcmp(strategy, "round_robin")) { free(strategy); return luaL_error(L, "INVALID_CONFIG: routing strategy"); }
+            free(strategy);
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, item, "startup_args");
+        if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_newtable(L); }
+        char error[256];
+        if (!ws_payload_encode(L, -1, 1, d->max_payload, &d->startup_args, error, sizeof error))
+            return luaL_error(L, "%s", error);
+        lua_pop(L, 2);
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, config, "shared");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        int shared = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, shared)) {
+            const char *name = checked_name(L, -2);
+            luaL_checktype(L, -1, LUA_TTABLE);
+            int item = lua_gettop(L);
+            size_t bytes = (size_t)field_positive(L, item, "max_bytes", 16 * 1024 * 1024);
+            char *publisher = field_string(L, item, "publisher", NULL);
+            if (!publisher) return luaL_error(L, "INVALID_CONFIG: shared publisher required");
+            if (!find_definition(rt, publisher)) {
+                char base[96]; uint64_t number;
+                if (!number_from_name(publisher, base, sizeof base, &number) || !find_definition(rt, base) ||
+                    !find_definition(rt, base)->multiple) {
+                    free(publisher); return luaL_error(L, "INVALID_CONFIG: unknown data publisher");
+                }
+            } else if (find_definition(rt, publisher)->multiple) {
+                free(publisher); return luaL_error(L, "INSTANCE_TARGET_REQUIRED: data publisher");
+            }
+            char error[256];
+            int ok = ws_shared_define(rt->shared, name, publisher, bytes, error, sizeof error);
+            free(publisher);
+            if (!ok) return luaL_error(L, "%s", error);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, config, "start");
+    luaL_checktype(L, -1, LUA_TTABLE);
+    int starts = lua_gettop(L);
+    for (lua_Integer i = 1; i <= (lua_Integer)lua_rawlen(L, starts); ++i) {
+        lua_rawgeti(L, starts, i);
+        luaL_checktype(L, -1, LUA_TTABLE);
+        int item = lua_gettop(L);
+        char *name = field_string(L, item, "name", NULL);
+        Definition *d = name ? find_definition(rt, name) : NULL;
+        free(name);
+        if (!d) return luaL_error(L, "INVALID_CONFIG: unknown startup module");
+        uint64_t id = 0;
+        lua_getfield(L, item, "id");
+        if (!lua_isnil(L, -1)) {
+            lua_Integer value = luaL_checkinteger(L, -1);
+            if (value <= 0 || !d->multiple) return luaL_error(L, "INVALID_INSTANCE_NUMBER");
+            id = (uint64_t)value;
+        }
+        lua_pop(L, 1);
+        char error[256];
+        Module *m = create_instance(rt, d, id, &d->startup_args, error, sizeof error);
+        if (!m) return luaL_error(L, "%s", error);
+        lua_pop(L, 1);
+    }
+    return 0;
+}
+
+static void runtime_destroy(Runtime *rt) {
+    rt->shutting_down = true;
+    for (Module *m = rt->modules; m; m = m->next) {
+        m->desired = false;
+        m->restart_pending = false;
+        if (m->L) close_module(m, "RUNTIME_CLOSED");
+    }
+    for (Definition *d = rt->definitions; d; d = d->next)
+        while (d->group.head) message_destroy(rt, queue_pop(&d->group));
+    while (rt->calls) { /* only possible after a rejected initialization */
+        Call *call = rt->calls;
+        rt->calls = call->next;
+        ws_payload_clear(&call->response);
+        free(call);
+    }
+    while (rt->modules) {
+        Module *m = rt->modules;
+        rt->modules = m->next;
+        ws_loader_destroy(m->loader);
+        ws_payload_clear(&m->startup_args);
+        free(m->name);
+        free(m);
+    }
+    while (rt->definitions) {
+        Definition *d = rt->definitions;
+        rt->definitions = d->next;
+        free(d->name); free(d->entry); free(d->startup); free(d->dispatch);
+        ws_payload_clear(&d->startup_args);
+        free(d);
+    }
+    ws_shared_destroy(rt->shared);
+    ws_log_destroy(rt->logger);
+}
+
+int ws_runtime_run(const char *configuration_path, unsigned long long max_steps) {
+    Runtime rt = {0};
+    rt.now = clock_ms();
+    rt.shared = ws_shared_create();
+    rt.logger = ws_log_create();
+    lua_State *control = luaL_newstate();
+    if (!rt.shared || !rt.logger || !control) {
+        if (control) lua_close(control);
+        if (rt.shared) ws_shared_destroy(rt.shared);
+        if (rt.logger) ws_log_destroy(rt.logger);
+        fputs("OUT_OF_MEMORY\n", stderr);
+        return 1;
+    }
+    /* Configuration is trusted startup code, separate from business VM globals. */
+    luaL_openlibs(control);
+    lua_pushcfunction(control, configure);
+    lua_pushlightuserdata(control, &rt);
+    lua_pushstring(control, configuration_path);
+    int status = lua_pcall(control, 2, 0, 0);
+    if (status != LUA_OK) report(&rt, "configuration", lua_error_text(control));
+    lua_close(control);
+    if (status == LUA_OK) {
+        unsigned long long steps = 0;
+        for (; steps < max_steps; ++steps) {
+            uint64_t next_deadline;
+            bool progressed = run_iteration(&rt, &next_deadline);
+            if (!progressed) {
+                if (next_deadline == UINT64_MAX) {
+                    bool pending = rt.tasks != NULL;
+                    for (Definition *d = rt.definitions; d; d = d->next) pending |= d->group.count != 0;
+                    for (Module *m = rt.modules; m; m = m->next) pending |= m->mq.count != 0;
+                    if (pending) report(&rt, "scheduler", "NO_PROGRESS: pending work has no runnable consumer");
+                    break;
+                }
+                uint64_t now = clock_ms();
+                uint64_t wait = next_deadline > now ? next_deadline - now : 0;
+                if (wait > 10) wait = 10;
+                struct timespec ts = {.tv_sec = 0, .tv_nsec = (long)(wait * 1000000)};
+                (void)nanosleep(&ts, NULL);
+            }
+        }
+        if (steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");
+    }
+    runtime_destroy(&rt);
+    return rt.errors ? 1 : 0;
+}
+
+void ws_runtime_print_version(void) {
+    printf("ws %s\nLuaBase=%s\nPatchSetID=%s\nVMBuildID=%s\nVM_ABI=%s\n"
+           "HostABI=%s\nCompilerABI=%s\nManagedVM=false\nHotReload=experimental-model-only\n",
+           WS_RUNTIME_VERSION, WS_LUA_BASE, WS_PATCH_SET_ID, WS_VM_BUILD_ID,
+           WS_VM_ABI, WS_HOST_ABI, WS_COMPILER_ABI);
+}

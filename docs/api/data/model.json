@@ -1,0 +1,1411 @@
+{
+  "system": "热更新实验系统",
+  "module": "runtime.hot_model（实验）",
+  "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。",
+  "entries": [
+    {
+      "id": "model-new",
+      "name": "hot_model.new",
+      "signature": "hot_model.new() -> Realm",
+      "category": "模型与环境",
+      "summary": "创建一个独立的实验 Realm。",
+      "description": [
+        "创建空函数目录、空脚本目录、默认环境和按 coroutine 隔离的执行段栈；初始 PublicationID 为 0。",
+        "Realm 是普通 Lua 模型对象，不创建独立 lua_State、worker 或业务 module。多个模型 Realm 可在同一个测试解释器中并存。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "realm",
+          "type": "Realm",
+          "description": "模型实例。后续 prepared、plan、reference、environment 和 callback 都归属该 Realm。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "别名 hot 来自 local hot = require \"runtime.hot_model\"；模块名在代码文件中为 runtime.hot_model。",
+        "此函数没有业务初始化参数，也不会自动加载任何业务源码。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "创建空 Realm",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nassert(realm:publication() == 0)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "hot.new"
+      ]
+    },
+    {
+      "id": "model-publication",
+      "name": "Realm:publication",
+      "signature": "realm:publication() -> integer",
+      "category": "模型与环境",
+      "summary": "读取当前模型发布号。",
+      "description": [
+        "新 Realm 的发布号为 0；每次成功 commit 都将其加 1，包括没有实现变化的空批次。",
+        "prepare、plan、abort、业务 Cell 写入和调用本身均不推进此发布号。它与 ws 中尚待实现的正式 PublicationID 接口分开。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "publication",
+          "type": "integer",
+          "description": "当前发布序号，用于 prepare/commit 的预期基线。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_REALM",
+          "description": "接收者不是模型创建的有效 Realm。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "读取提交后的版本",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nassert(realm:publication() == 1)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:publication"
+      ]
+    },
+    {
+      "id": "model-new-environment",
+      "name": "Realm:new_environment",
+      "signature": "realm:new_environment(initializers) -> Environment",
+      "category": "模型与环境",
+      "summary": "为一个工厂实例创建独立的 Cell 环境。",
+      "description": [
+        "initializers 的每个字符串键成为该环境的 CellID，值经纯字面量复制后放入真实的 Cell.value 存储。",
+        "不同环境中即使 CellID 和当前值相同，Cell 对象也不会合并；同一环境下多个引用可共享同一个 Cell。",
+        "创建环境会改变引用集合世代，已经生成的计划随后提交会因 STALE_PLAN 被拒绝。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "initializers",
+          "type": "table<string, literal>",
+          "required": true,
+          "description": "无 metatable 的表。键为非空 CellID；值限 nil/布尔/字符串/有限数值及无环普通表，嵌套键限字符串或整数。空表合法。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "environment",
+          "type": "Environment",
+          "description": "不透明模型环境；传给 realm:ref(id, environment) 或 realm:cell(id, environment)。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_MODEL_INPUT",
+          "description": "初始化表、CellID、数值、键或循环不合法。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "初始化中出现函数、userdata、thread 或带元表的对象。"
+        }
+      ],
+      "notes": [
+        "此环境不会自动继承默认环境的 Cells；工厂需要的全部捕获应在 initializers 中提供。",
+        "捕获名仍须在 prepare 的 batch.cells 中声明过，才能编译成该模型函数描述。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "两个工厂计数器互不混合",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal first = realm:new_environment({count = 100})\nlocal second = realm:new_environment({count = 100})\nlocal a = realm:ref(\"increment\", first)\nlocal b = realm:ref(\"increment\", second)\nassert(a(1) == 101 and a(1) == 102 and b(1) == 101)\nassert(realm:cell(\"count\", first) ~= realm:cell(\"count\", second))"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:new_environment"
+      ]
+    },
+    {
+      "id": "model-cell",
+      "name": "Realm:cell",
+      "signature": "realm:cell(cell_id [, environment]) -> Cell",
+      "category": "模型与环境",
+      "summary": "取得指定环境中的真实 Cell 存储对象。",
+      "description": [
+        "返回已存在的 Cell 包装表，业务状态存放于其 value 字段；多次查找同一环境同一 CellID 返回相同对象。",
+        "此方法不创建缺失的 Cell，也不要求调用方正处在模型 body 内。它适合实验宿主设置状态或断言对象身份。",
+        "模型业务 body 应使用 ctx:cell，额外遵守 captures 声明；Realm:cell 本身不是权限安全边界。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "cell_id",
+          "type": "string",
+          "required": true,
+          "description": "非空 CellID。默认环境中的 Cells 来自已成功提交的 batch.cells。"
+        },
+        {
+          "name": "environment",
+          "type": "Environment",
+          "required": false,
+          "default": "默认环境",
+          "description": "本 Realm 的环境；不提供时使用默认环境。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "cell",
+          "type": "Cell",
+          "description": "普通模型表，包含可读写 value 字段。取得的是存储对象，不是当前值的副本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "UNKNOWN_CELL",
+          "description": "该环境没有对应 CellID。"
+        },
+        {
+          "code": "FOREIGN_ENVIRONMENT",
+          "description": "环境无效或来自其他 Realm。"
+        },
+        {
+          "code": "INVALID_MODEL_INPUT",
+          "description": "CellID 不是非空字符串。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "状态保持同一个 Cell",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal cell = realm:cell(\"count\")\ncell.value = 40\nassert(realm:ref(\"increment\")(2) == 42)\nassert(rawequal(cell, realm:cell(\"count\")))"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:cell"
+      ]
+    },
+    {
+      "id": "model-cell-value",
+      "name": "Cell.value",
+      "signature": "cell.value = value; value = cell.value",
+      "category": "模型对象操作",
+      "summary": "读取或修改 Cell 当前保存的业务值。",
+      "description": [
+        "Cell 是包含 value 字段的普通 Lua 表。业务赋值保留 Cell 自身身份，并可使所有共享它的函数看到新值。",
+        "运行期间 value 可保存任意普通 Lua 值，包括模型函数引用；仅初始化输入受纯字面量限制。更新某个函数的默认实现，不会覆盖业务主动把 Cell 从引用 H 改成引用 G 的赋值。",
+        "已有状态导出槽捕获的是导出时的 value；随后重新赋值 Cell.value 不会把该导出槽改为实时 getter。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "cell",
+          "type": "Cell",
+          "required": true,
+          "description": "由 realm:cell 或 ctx:cell 返回的模型存储对象。"
+        },
+        {
+          "name": "value",
+          "type": "any",
+          "required": true,
+          "description": "赋给 value 的业务值；写入 nil 表示当前值为 nil。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any",
+          "description": "读取时返回当前保存的值，不自动克隆表或模型引用。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "这是实验模型的普通表字段，不是受管理 VM UpVal 的原生 API。不要依赖 rawset 或修改 Cell 的其他字段来模拟正式运行时能力。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "共享对象内容与重新赋值分开",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({cells = {state = {count = 1}}})\nlocal cell = realm:cell(\"state\")\nlocal original = cell.value\ncell.value.count = 2\nassert(original.count == 2)\ncell.value = {count = 3}\nassert(cell.value ~= original and original.count == 2)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua"
+    },
+    {
+      "id": "model-ref",
+      "name": "Realm:ref",
+      "signature": "realm:ref(function_id [, environment]) -> ModelFunctionRef",
+      "category": "函数与脚本引用",
+      "summary": "取得可调用的稳定函数引用。",
+      "description": [
+        "同一 Realm、FunctionID、环境的仍存活引用会复用身份。可在更新后继续使用先前保存的引用，让新的独立调用选择当前实现。",
+        "创建新引用会增加引用集合世代，可能使既有 plan 过期；已缓存引用的重复获取不增加世代。",
+        "获取引用只登记身份，不保证当前已有这个 FunctionID 的实现；缺失实现会在调用或固定捕获时被拒绝。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "function_id",
+          "type": "string",
+          "required": true,
+          "description": "非空的模型 FunctionID，对应 batch.functions 的键。"
+        },
+        {
+          "name": "environment",
+          "type": "Environment",
+          "required": false,
+          "default": "默认环境",
+          "description": "该 Realm 的环境；不同环境形成不同函数实例。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "reference",
+          "type": "ModelFunctionRef",
+          "description": "带 __call 的模型包装表；可 reference(...)，也可传给 realm:call/entry/callback。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_MODEL_INPUT",
+          "description": "FunctionID 不是非空字符串。"
+        },
+        {
+          "code": "FOREIGN_ENVIRONMENT",
+          "description": "环境无效或属于其他 Realm。"
+        }
+      ],
+      "notes": [
+        "包装表不是原生 Lua function；type、C API、debug 和 table-key 兼容性尚未由此模型实现。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "缓存引用在下一次独立调用时选择新版",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal cached = realm:ref(\"f\")\nassert(cached(2) == 3)\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\nassert(cached(2) == 12)\nassert(cached == realm:ref(\"f\"))"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:ref"
+      ]
+    },
+    {
+      "id": "model-reference-call",
+      "name": "ModelFunctionRef(...)",
+      "signature": "reference(...) -> ...",
+      "category": "模型对象操作",
+      "summary": "以普通调用语法执行模型函数引用。",
+      "description": [
+        "该 __call 操作转发到所属 Realm:call；当前 coroutine 没有执行段时创建新段，有段时沿用该段固定的依赖组合。",
+        "真实 coroutine.yield 保留已有帧和段，恢复后仍调用其原来固定的旧依赖；它不会自动成为迁移检查点。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "reference",
+          "type": "ModelFunctionRef",
+          "required": true,
+          "description": "由 realm:ref 或脚本函数导出获得的引用。"
+        },
+        {
+          "name": "...",
+          "type": "any",
+          "required": false,
+          "default": "无参数",
+          "description": "原样传给 body(ctx, ...)，保留 Lua 多返回值和 nil 位置。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "any",
+          "description": "body 的多返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "缺少当前实现或调用了本段没有声明并捕获的函数依赖。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "所选实现要求的捕获 Cell 不存在。"
+        },
+        {
+          "code": "业务错误",
+          "description": "body 抛出的错误原样传播。"
+        }
+      ],
+      "notes": [
+        "使用 realm:entry(reference, ...) 可明确建立独立新段，不沿用外层旧段。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "普通调用语法",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nassert(f(41) == 42)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua"
+    },
+    {
+      "id": "model-script",
+      "name": "Realm:script",
+      "signature": "realm:script(script_id) -> ModelScriptRef",
+      "category": "函数与脚本引用",
+      "summary": "取得稳定的模型脚本导出引用。",
+      "description": [
+        "引用创建本身不加载文件，也不要求当前脚本存在；读取字段时才按当前执行段或当前已发布脚本目录解析。",
+        "同一 Realm、ScriptID 的仍存活引用复用身份。段内读取必须事先在函数描述 imports 中声明该脚本。",
+        "脚本函数导出通过 FunctionID 取得默认环境的稳定引用；需要工厂环境传播时，应在 body 中使用 ctx:call(FunctionID, ...)。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "script_id",
+          "type": "string",
+          "required": true,
+          "description": "非空 ScriptID，对应 batch.scripts 的键，不是文件路径或业务 module 地址。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "script",
+          "type": "ModelScriptRef",
+          "description": "通过 script.field 或 script[key] 读取导出；普通赋值被拒绝。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_MODEL_INPUT",
+          "description": "ScriptID 不是非空字符串。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "缓存脚本引用",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\npublish({scripts = {main = {handle = \"f\"}}})\nlocal script = realm:script(\"main\")\nassert(script.handle(41) == 42)\nassert(script == realm:script(\"main\"))"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:script"
+      ]
+    },
+    {
+      "id": "model-script-index",
+      "name": "ModelScriptRef[field]",
+      "signature": "value = script[export_name]",
+      "category": "模型对象操作",
+      "summary": "按执行上下文读取脚本导出槽。",
+      "description": [
+        "无活动段时使用当前已发布导出；有活动段时只使用该段固定的旧脚本导出，因此新版删除导出后，旧帧第一次访问原导出仍可成立。",
+        "函数槽返回 ModelFunctionRef，状态槽返回该槽保存的值。存在脚本但没有该字段时返回 nil。",
+        "状态导出 {cell = \"id\"} 在新槽首次成功提交时捕获默认环境该 Cell 的当前值；后续同名同 Cell 的状态槽沿用原值。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "script",
+          "type": "ModelScriptRef",
+          "required": true,
+          "description": "realm:script 或 ctx:script 返回的脚本引用。"
+        },
+        {
+          "name": "export_name",
+          "type": "any",
+          "required": true,
+          "description": "通常为非空字符串导出名；不存在的字段得到 nil。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "ModelFunctionRef | any | nil",
+          "description": "导出函数引用、已捕获的状态值或缺失时的 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NO_SCRIPT",
+          "description": "当前所选目录没有该 ScriptID。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "活动段未捕获这个脚本。"
+        },
+        {
+          "code": "READ_ONLY_SCRIPT_REF",
+          "description": "通过普通字段赋值修改脚本引用。"
+        }
+      ],
+      "notes": [
+        "只读由普通表元方法实现；这是语义模型，不是可防止 rawset 绕过的安全容器。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "状态导出保存的是当时的值",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({cells = {state = {version = 1}}, scripts = {cfg = {value = {cell = \"state\"}}}})\nlocal script = realm:script(\"cfg\")\nlocal original = script.value\nrealm:cell(\"state\").value = {version = 2}\nassert(script.value == original and script.value.version == 1)\nassert(script.missing == nil)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua"
+    },
+    {
+      "id": "model-call",
+      "name": "Realm:call",
+      "signature": "realm:call(reference, ...) -> ...",
+      "category": "调用与执行段",
+      "summary": "执行引用，普通嵌套调用沿用当前段。",
+      "description": [
+        "当前 coroutine 已有模型段时直接沿用其 Lease；没有段时先捕获入口的显式依赖传递闭包，再进入一个新段。",
+        "不同 coroutine 的模型上下文独立。传递闭包涵盖 deps、imports 及导出函数，即使某依赖在 yield 前没有真正执行，也会为旧段保留。",
+        "正常返回、异常和关闭挂起 coroutine 的清理路径都会解除本次帧/段持有。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "reference",
+          "type": "ModelFunctionRef",
+          "required": true,
+          "description": "必须属于本 Realm。"
+        },
+        {
+          "name": "...",
+          "type": "any",
+          "required": false,
+          "default": "无参数",
+          "description": "传给函数 body 的可变参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "any",
+          "description": "body 原样返回的多个 Lua 值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_REFERENCE",
+          "description": "传入值不是本 Realm 的有效模型函数引用。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "当前目录缺实现，或活动段缺少已声明的可调用依赖。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "所需 Cell 在环境中不存在。"
+        },
+        {
+          "code": "业务错误",
+          "description": "body 原始错误继续向调用方抛出。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "显式执行稳定引用",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nassert(realm:call(f, 41) == 42)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:call"
+      ]
+    },
+    {
+      "id": "model-entry",
+      "name": "Realm:entry",
+      "signature": "realm:entry(reference, ...) -> ...",
+      "category": "调用与执行段",
+      "summary": "无条件建立当前版本的独立入口段。",
+      "description": [
+        "即使调用方正处在旧段中，也重新从当前已发布目录捕获该入口依赖，作为独立事件执行。",
+        "入口返回或抛错后恢复原来的外层段；独立事件和真实旧栈 continuation 因此可以同时拥有不同的代码组合。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "reference",
+          "type": "ModelFunctionRef",
+          "required": true,
+          "description": "本 Realm 的入口引用。"
+        },
+        {
+          "name": "...",
+          "type": "any",
+          "required": false,
+          "default": "无参数",
+          "description": "原样转交 body 的参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "any",
+          "description": "独立入口 body 的多返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_REFERENCE",
+          "description": "引用不属于本 Realm。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "入口当前实现或其依赖缺失。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "入口环境缺少捕获。"
+        },
+        {
+          "code": "业务错误",
+          "description": "body 原始错误传播。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "独立事件与旧 continuation 分开",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\nlocal f\npublish({functions = {\n    run = {deps = {\"f\"}, body = function(ctx)\n        coroutine.yield(\"waiting\")\n        return realm:entry(f), ctx:call(\"f\")\n    end},\n    f = {body = function() return \"old\" end},\n}})\nf = realm:ref(\"f\")\nlocal old = coroutine.create(function() return realm:ref(\"run\")() end)\nassert(select(2, coroutine.resume(old)) == \"waiting\")\npublish({functions = {f = {body = function() return \"new\" end}}})\nlocal ok, independent, continued = coroutine.resume(old)\nassert(ok and independent == \"new\" and continued == \"old\")"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:entry"
+      ]
+    },
+    {
+      "id": "model-context-call",
+      "name": "Context:call",
+      "signature": "ctx:call(function_id_or_reference, ...) -> ...",
+      "category": "body 上下文",
+      "summary": "在当前固定段内调用函数，字符串形式沿用当前环境。",
+      "description": [
+        "ctx 由模型传给 body 的第一个参数，不可由业务自行构造。",
+        "传 FunctionID 字符串时，模型在当前 body 的环境中取得对应引用；传 ModelFunctionRef 时保留该引用自己所属的环境。",
+        "目标必须存在于当前段捕获的依赖闭包。函数的 deps 字段用于声明这种直接依赖。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "function_id_or_reference",
+          "type": "string | ModelFunctionRef",
+          "required": true,
+          "description": "FunctionID 或本 Realm 的函数引用。"
+        },
+        {
+          "name": "...",
+          "type": "any",
+          "required": false,
+          "default": "无参数",
+          "description": "转交被调用 body 的参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "any",
+          "description": "目标 body 的多返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "STALE_CONTEXT",
+          "description": "ctx 已经离开其 body，或不在它所属的当前执行段使用。"
+        },
+        {
+          "code": "FOREIGN_REFERENCE",
+          "description": "引用来自其他 Realm。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "依赖没有被当前段捕获。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "目标环境缺少捕获 Cell。"
+        }
+      ],
+      "notes": [
+        "ctx 可跨同一 body 的真实 yield 保持有效；不能保存给无关的独立事件或另一个 coroutine 使用。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "显式声明并调用依赖",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    twice = {body = function(_, x) return x * 2 end},\n    run = {deps = {\"twice\"}, body = function(ctx, x)\n        return ctx:call(\"twice\", x) + 1\n    end},\n}})\nassert(realm:ref(\"run\")(20) == 41)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "ctx:call"
+      ]
+    },
+    {
+      "id": "model-context-script",
+      "name": "Context:script",
+      "signature": "ctx:script(script_id) -> ModelScriptRef",
+      "category": "body 上下文",
+      "summary": "读取本段已捕获的脚本导出。",
+      "description": [
+        "函数描述的 imports 需要列出该 ScriptID；模型在入口捕获其导出和必要函数依赖。",
+        "返回的是稳定脚本引用。其字段在当前旧段解析为原来的导出，而不会临时从最新脚本目录重新取值。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "script_id",
+          "type": "string",
+          "required": true,
+          "description": "已在 imports 中声明并由本段捕获的 ScriptID。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "script",
+          "type": "ModelScriptRef",
+          "description": "段内可用的模型脚本引用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "STALE_CONTEXT",
+          "description": "ctx 不再属于当前有效 body/段。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "本段未声明或未捕获该脚本。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "通过 imports 使用脚本函数",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    functions = {\n        value = {body = function() return 42 end},\n        run = {imports = {\"lib\"}, body = function(ctx)\n            return ctx:script(\"lib\").answer()\n        end},\n    },\n    scripts = {lib = {answer = \"value\"}},\n})\nassert(realm:ref(\"run\")() == 42)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "ctx:script"
+      ]
+    },
+    {
+      "id": "model-context-cell",
+      "name": "Context:cell",
+      "signature": "ctx:cell(cell_id) -> Cell",
+      "category": "body 上下文",
+      "summary": "访问当前函数明确声明的捕获 Cell。",
+      "description": [
+        "只允许读取当前实现 captures 中列出的 CellID，并从当前引用绑定的环境取得真实 Cell。",
+        "同一环境的多个函数得到同一个 Cell 对象，修改 value 对共享该存储的函数可见；本方法不复制业务状态。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "cell_id",
+          "type": "string",
+          "required": true,
+          "description": "在当前实现 captures 数组中声明的 CellID。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "cell",
+          "type": "Cell",
+          "description": "真实模型 Cell 包装表，使用 cell.value 读取或写入状态。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "STALE_CONTEXT",
+          "description": "ctx 已离开当前活动 body/段。"
+        },
+        {
+          "code": "UNDECLARED_CAPTURE",
+          "description": "当前实现未声明该 CellID。"
+        },
+        {
+          "code": "UNKNOWN_CELL",
+          "description": "环境缺少该 Cell。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "修改共享捕获状态",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal run = realm:ref(\"increment\")\nassert(run(2) == 2 and run(3) == 5)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "ctx:cell"
+      ]
+    },
+    {
+      "id": "model-prepare",
+      "name": "Realm:prepare",
+      "signature": "realm:prepare(batch, expected_publication) -> PreparedBatch",
+      "category": "批次发布",
+      "summary": "验证并封存一个模型批次，不执行候选 body。",
+      "description": [
+        "从当前函数/脚本目录复制索引，应用本批变更，验证所有目标依赖、导入和导出，成功后返回 PREPARED 句柄；任一验证失败时线上目录和 Cell 不变。",
+        "已有 Cell 的初始化值不会覆盖业务状态；仅新 Cell 在 commit 成功时加入默认环境。输入字面量和描述数组在 prepare 时复制，事后改输入不会混入候选。",
+        "脚本更新是完整导出表替换；function_id=false 删除函数，script_id=false 删除脚本。删除后目标目录仍必须通过所有依赖检查。",
+        "body 仅保存为宿主给定的函数值，不在 prepare 中调用。隐式 Lua upvalue 不由此模型迁移，业务依赖和状态应通过 ctx 明确访问。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "batch",
+          "type": "table",
+          "required": true,
+          "description": "无 metatable 的批次，只允许 functions、scripts、cells 三个字段。"
+        },
+        {
+          "name": "batch.cells",
+          "type": "table<string, literal>",
+          "required": false,
+          "default": "{}",
+          "description": "CellID 到初始化纯数据。新 Cell 进入默认环境；已存在 Cell 的初始值仍验证但不覆盖状态。"
+        },
+        {
+          "name": "batch.functions",
+          "type": "table<string, descriptor | false>",
+          "required": false,
+          "default": "{}",
+          "description": "FunctionID 到函数描述；false 表示删除该 FunctionID。"
+        },
+        {
+          "name": "batch.functions[id].body",
+          "type": "function(ctx, ...)",
+          "required": true,
+          "description": "每个非删除函数描述必填的宿主 Lua 函数。prepare 不执行它。"
+        },
+        {
+          "name": "batch.functions[id].deps",
+          "type": "string[]",
+          "required": false,
+          "default": "{}",
+          "description": "密集、无重复 FunctionID 数组，声明本函数可能直接调用的模型函数。"
+        },
+        {
+          "name": "batch.functions[id].imports",
+          "type": "string[]",
+          "required": false,
+          "default": "{}",
+          "description": "密集、无重复 ScriptID 数组，声明可能访问的脚本导出。"
+        },
+        {
+          "name": "batch.functions[id].captures",
+          "type": "string[]",
+          "required": false,
+          "default": "{}",
+          "description": "密集、无重复 CellID 数组；CellID 必须已有或由本批 cells 声明。"
+        },
+        {
+          "name": "batch.scripts",
+          "type": "table<string, exports | false>",
+          "required": false,
+          "default": "{}",
+          "description": "ScriptID 到完整导出表，false 表示删除脚本。导出名必须为非空字符串。"
+        },
+        {
+          "name": "batch.scripts[name][export]",
+          "type": "string | {cell=string}",
+          "required": true,
+          "description": "字符串表示函数导出 FunctionID；{cell=CellID} 表示在新槽提交时捕获默认环境 Cell.value。"
+        },
+        {
+          "name": "expected_publication",
+          "type": "integer",
+          "required": true,
+          "description": "必须等于当前 realm:publication()，初始值为 0。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "prepared",
+          "type": "PreparedBatch",
+          "description": "归属本 Realm 的不透明准备句柄，可传给 plan 或 abort。尚未提交时持有候选图。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "预期 prepare 基线不是当前发布号。"
+        },
+        {
+          "code": "INVALID_MODEL_INPUT",
+          "description": "结构、ID、数组、字段或字面量不合法。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "初始化值含不可接受的非纯数据对象。"
+        },
+        {
+          "code": "UNKNOWN_CELL",
+          "description": "捕获或状态导出引用未知 CellID。"
+        },
+        {
+          "code": "UNRESOLVED_DEPENDENCY",
+          "description": "目标目录缺少声明的函数依赖。"
+        },
+        {
+          "code": "UNRESOLVED_IMPORT",
+          "description": "目标目录缺少声明的脚本。"
+        },
+        {
+          "code": "UNRESOLVED_EXPORT",
+          "description": "脚本函数导出指向不存在的函数。"
+        }
+      ],
+      "notes": [
+        "这里的 batch 不是正式 hot.prepare 的源码 change_set；没有磁盘快照、编译器、自动身份 sidecar 或原生 VM 短提交。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "准备、计划、提交一个计数器",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal batch = {\n    cells = {count = 0},\n    functions = {run = {\n        captures = {\"count\"},\n        body = function(ctx)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + 1\n            return cell.value\n        end,\n    }},\n    scripts = {main = {run = \"run\"}},\n}\nlocal prepared = realm:prepare(batch, 0)\nassert(realm:publication() == 0)\nlocal plan = realm:plan(prepared)\nassert(realm:commit(plan, 0) == 1)\nassert(realm:script(\"main\").run() == 1)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:prepare"
+      ]
+    },
+    {
+      "id": "model-plan",
+      "name": "Realm:plan",
+      "signature": "realm:plan(prepared) -> Plan",
+      "category": "批次发布",
+      "summary": "检查活引用环境并产生带世代的提交计划。",
+      "description": [
+        "要求准备项属于本 Realm、状态仍为 PREPARED，且准备基线仍是当前发布号。",
+        "检查仍存活函数引用对应环境能否提供候选实现需要的捕获；新 Cell 仅可自动补入默认环境，不能凭空补入工厂私有环境。",
+        "计划记录当前 reference_generation。生成计划后创建新环境或新的函数引用，会使此计划过期，必须重新 plan。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "prepared",
+          "type": "PreparedBatch",
+          "required": true,
+          "description": "由本 Realm prepare 返回且尚未 abort/commit 的准备项。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "plan",
+          "type": "Plan",
+          "description": "不透明的 PLANNED 提交句柄；同一 PreparedBatch 可重新 plan 以更新前置世代。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_PREPARED",
+          "description": "准备句柄无效或来自其他 Realm。"
+        },
+        {
+          "code": "PREPARED_CONSUMED",
+          "description": "准备项已提交或已中止。"
+        },
+        {
+          "code": "STALE_PLAN",
+          "description": "准备项的发布基线已经变化。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "活引用环境无法提供新实现所需捕获。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "在创建引用后重新生成计划",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal p = realm:prepare({functions = {f = {body = function(_, x) return x + 2 end}}}, 1)\nlocal f = realm:ref(\"f\")\nlocal plan = realm:plan(p) -- 引用已创建，再记录本次世代\nassert(realm:commit(plan, 1) == 2)\nassert(f(40) == 42)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:plan"
+      ]
+    },
+    {
+      "id": "model-commit",
+      "name": "Realm:commit",
+      "signature": "realm:commit(plan, expected_publication) -> integer",
+      "category": "批次发布",
+      "summary": "核验基线、引用世代和环境后发布整个模型批次。",
+      "description": [
+        "所有前置条件检查通过后，加入新 Cells，生成状态导出槽，替换目标函数/脚本目录并递增发布号。",
+        "同一函数 body 对象及 deps/imports/captures 均未变化时重用实现描述；更新函数默认实现不改写已有段捕获的旧实现。",
+        "新状态槽在 commit 时读取其保存 Cell 的当时 value；已有同名同 Cell 状态槽继续保持原来捕获的值。",
+        "成功消费 Plan 与 PreparedBatch 并解除其候选图引用；重复提交被拒绝，不能通过 abort 撤销已提交结果。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "plan",
+          "type": "Plan",
+          "required": true,
+          "description": "本 Realm 的未消费 PLANNED 计划。"
+        },
+        {
+          "name": "expected_publication",
+          "type": "integer",
+          "required": true,
+          "description": "当前预期发布号，须同时与当前 Realm 和计划基线一致。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "publication",
+          "type": "integer",
+          "description": "成功后新的发布号。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_PLAN",
+          "description": "计划无效或来自其他 Realm。"
+        },
+        {
+          "code": "PLAN_CONSUMED",
+          "description": "计划已经被成功消费。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "当前发布号与 expected_publication 或计划基线不一致。"
+        },
+        {
+          "code": "STALE_PLAN",
+          "description": "引用集合已变化，或关联准备项基线已变化。"
+        },
+        {
+          "code": "PREPARED_CONSUMED",
+          "description": "关联准备项已被中止/消费。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "环境重验失败。"
+        }
+      ],
+      "notes": [
+        "模型提交是普通 Lua 数据结构操作，不证明正式 VM commit 的无分配、异常/finalizer 安全或跨 VM 原子性。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "提交后保留已有 Cell 身份",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal cell = realm:cell(\"count\")\ncell.value = 10\nlocal p = realm:prepare({cells = {count = 999}}, 1)\nlocal version = realm:commit(realm:plan(p), 1)\nassert(version == 2 and realm:cell(\"count\") == cell and cell.value == 10)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:commit"
+      ]
+    },
+    {
+      "id": "model-abort",
+      "name": "Realm:abort",
+      "signature": "realm:abort(prepared) -> boolean",
+      "category": "批次发布",
+      "summary": "中止未提交的候选并释放准备图。",
+      "description": [
+        "将 PREPARED 项标记为 ABORTED，清除候选函数、脚本、Cells 和新实现等引用。",
+        "同一已中止句柄重复 abort 返回 false；已经成功提交的准备项不能中止，也不会回退当前发布。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "prepared",
+          "type": "PreparedBatch",
+          "required": true,
+          "description": "本 Realm 的准备句柄。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "changed",
+          "type": "boolean",
+          "description": "首次中止为 true；之前已经 ABORTED 为 false。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_PREPARED",
+          "description": "句柄无效或来自其他 Realm。"
+        },
+        {
+          "code": "PREPARED_CONSUMED",
+          "description": "准备项已经 COMMITTED，不能撤销。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "幂等中止不改变当前版本",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal p = realm:prepare({cells = {unused = 1}}, 0)\nassert(realm:abort(p) == true)\nassert(realm:abort(p) == false)\nassert(realm:publication() == 0)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:abort"
+      ]
+    },
+    {
+      "id": "model-callback",
+      "name": "Realm:callback",
+      "signature": "realm:callback(reference [, mode]) -> Callback",
+      "category": "回调与迁移",
+      "summary": "登记独立入口或显式固定版本回调。",
+      "description": [
+        "independent 回调每次 fire 都从当前目录捕获入口依赖，不因订阅创建时间永久固定旧代码。",
+        "fixed 回调在登记时捕获一组 Lease。后续 fire 使用固定实现，直到 migrate 重新捕获当前组合或 release 释放订阅。",
+        "回调保存引用及必要的固定 Lease，属于诊断中可见的真实保留原因；它不绑定某个 OS 线程或业务 module 地址。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "reference",
+          "type": "ModelFunctionRef",
+          "required": true,
+          "description": "本 Realm 的入口引用。"
+        },
+        {
+          "name": "mode",
+          "type": "\"independent\" | \"fixed\"",
+          "required": false,
+          "default": "\"independent\"",
+          "description": "回调版本选择策略。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "callback",
+          "type": "Callback",
+          "description": "支持 fire、migrate、release 的模型回调对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FOREIGN_REFERENCE",
+          "description": "引用无效或来自其他 Realm。"
+        },
+        {
+          "code": "INVALID_CALLBACK_MODE",
+          "description": "mode 不是 independent/fixed。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "fixed 登记时当前入口或依赖缺失。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "独立回调使用最新版本，固定回调继续旧版",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nlocal independent = realm:callback(f)\nlocal fixed = realm:callback(f, \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\nassert(independent:fire(1) == 11)\nassert(fixed:fire(1) == 2)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:callback"
+      ]
+    },
+    {
+      "id": "model-callback-fire",
+      "name": "Callback:fire",
+      "signature": "callback:fire(...) -> ...",
+      "category": "回调与迁移",
+      "summary": "将回调作为独立执行段触发。",
+      "description": [
+        "independent 模式重新捕获当前实现；fixed 模式使用登记或上次迁移时保留的 Lease。",
+        "两种模式都会进入独立段，返回后恢复原外层执行段。它们与继续旧 coroutine 栈的 continuation 语义不同。",
+        "回调已经 release 后不能再次 fire。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [
+        {
+          "name": "...",
+          "type": "any",
+          "required": false,
+          "default": "无参数",
+          "description": "原样传给入口 body 的参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "...",
+          "type": "any",
+          "description": "入口 body 的多返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CALLBACK_RELEASED",
+          "description": "回调已经释放或对象无效。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "入口当前实现或固定依赖不可解析。"
+        },
+        {
+          "code": "INCOMPATIBLE_ENVIRONMENT",
+          "description": "入口环境缺捕获。"
+        },
+        {
+          "code": "业务错误",
+          "description": "入口 body 原始异常传播。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "触发并得到多返回值",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"))\nassert(event:fire(41) == 42)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "callback:fire"
+      ]
+    },
+    {
+      "id": "model-callback-migrate",
+      "name": "Callback:migrate",
+      "signature": "callback:migrate()",
+      "category": "回调与迁移",
+      "summary": "让固定回调重新捕获当前入口依赖。",
+      "description": [
+        "fixed 模式用当前目录捕获新的 Lease，后续 fire 随之进入新组合，旧 Lease 不再因该回调被保留。",
+        "independent 模式本来每次选当前版本，调用 migrate 是无返回值的空操作。",
+        "本方法不是任意活动帧/PC 转换；它也不证明业务语义兼容，真实捕获是否存在仍由执行路径核验。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "CALLBACK_RELEASED",
+          "description": "回调已释放或无效。"
+        },
+        {
+          "code": "VERSION_CONFLICT",
+          "description": "当前入口或依赖已经删除，无法重新捕获。"
+        }
+      ],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "迁移后固定回调开始使用新版",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 100 end}}})\nassert(event:fire(1) == 2)\nevent:migrate()\nassert(event:fire(1) == 101)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "callback:migrate"
+      ]
+    },
+    {
+      "id": "model-callback-release",
+      "name": "Callback:release",
+      "signature": "callback:release() -> boolean",
+      "category": "回调与迁移",
+      "summary": "释放回调保存的入口引用和固定依赖。",
+      "description": [
+        "首次释放清除回调 reference 与 Lease，后续 fire/migrate 失败；重复 release 返回 false。",
+        "释放只是解除本订阅的持有关系。如果仍有活动旧段、其他固定回调或未消费准备项，相关实现仍不能回收。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "changed",
+          "type": "boolean",
+          "description": "首次释放为 true；已经释放或无效回调为 false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "释放后拒绝触发",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\nassert(event:release() == true)\nassert(event:release() == false)\nlocal ok, err = pcall(function() return event:fire(1) end)\nassert(not ok and tostring(err):find(\"CALLBACK_RELEASED\", 1, true))"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "callback:release"
+      ]
+    },
+    {
+      "id": "model-diagnostics",
+      "name": "Realm:diagnostics",
+      "signature": "realm:diagnostics() -> Diagnostics",
+      "category": "诊断",
+      "summary": "查询模型当前目录及真实模型持有摘要。",
+      "description": [
+        "返回按需创建的普通摘要表，不返回模型内部实现对象。当前 implementations 按 serial 排序，其余数组不承诺稳定顺序。",
+        "实现索引使用弱值；GC 后不再存活的模型实现会从查询中消失。段、固定回调和未消费准备项反映不同持有来源。",
+        "此处的可回收对象仅为模型实现描述表，不能推导为原始 Proto、原生 VM GC 事件、代码内存或 RSS 已经释放。"
+      ],
+      "status": "experimental",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "result.publication",
+          "type": "integer",
+          "description": "当前 Realm 发布号。"
+        },
+        {
+          "name": "result.implementations[]",
+          "type": "table[]",
+          "description": "每项含 serial、function_id、created_at、current，表示目前仍存活的模型实现。"
+        },
+        {
+          "name": "result.segments[]",
+          "type": "table[]",
+          "description": "每项含 id、owner（coroutine 字符串标识）、publication、retained；retained 含 {id, serial}。"
+        },
+        {
+          "name": "result.callbacks[]",
+          "type": "table[]",
+          "description": "每项含 mode、publication、retained；independent 的 publication 为 nil，retained 为空。"
+        },
+        {
+          "name": "result.prepared[]",
+          "type": "table[]",
+          "description": "尚处 PREPARED 的准备项摘要，包含 baseline 与其目标 functions ID 数组。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_REALM",
+          "description": "接收者不是有效模型 Realm。"
+        }
+      ],
+      "notes": [
+        "诊断不会主动执行 GC。需要验证实际模型对象回收时，先释放业务持有，再 collectgarbage(\"collect\") 后重新查询。",
+        "长期保存返回摘要本身不会保存内部模型 CodeImpl 对象，但不能代替完整 VM 引用图与逐宿主持有诊断。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
+      ],
+      "examples": [
+        {
+          "title": "观察固定回调保留的旧实现",
+          "language": "lua",
+          "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"runtime.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\ncollectgarbage(\"collect\")\nlocal before = realm:diagnostics()\nassert(#before.implementations == 2)\nevent:release()\ncollectgarbage(\"collect\")\nassert(#realm:diagnostics().implementations == 1)"
+        }
+      ],
+      "source": "lualib/runtime/hot_model.lua",
+      "aliases": [
+        "realm:diagnostics"
+      ]
+    }
+  ]
+}

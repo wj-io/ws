@@ -1,0 +1,1802 @@
+{
+  "system": "原生扩展系统",
+  "module": "C 内部接口",
+  "description": "当前源码头文件中的内部 C 函数、回调与数据类型。状态均为 internal：供框架实现和测试使用，尚未承诺稳定的外部 HostABI。所有 Lua state 只能由其 owner 线程访问，涉及 Lua API 的函数应在正确的保护与所有权边界中调用。",
+  "entries": [
+    {
+      "id": "c-runtime-run",
+      "name": "ws_runtime_run",
+      "signature": "int ws_runtime_run(const char *configuration_path, unsigned long long max_steps)",
+      "category": "Runtime",
+      "summary": "阻塞运行一个配置驱动的单 worker 框架。",
+      "description": [
+        "创建独立受信任配置 state、共享 Registry 与 module VM，读取配置并运行调度循环。任务/MQ/等待耗尽时退出；退出前关闭 VM 并销毁原生资源。",
+        "这是当前可执行入口使用的内部函数，不是完整的可嵌入 Runtime handle/step/post 宿主 ABI。配置会执行 Lua 启动代码，必须来自受信任来源。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "configuration_path",
+          "type": "const char *",
+          "required": true,
+          "description": "启动配置文件路径，按调用进程当前目录解析；配置内 source_root 另相对配置文件所在目录解释。"
+        },
+        {
+          "name": "max_steps",
+          "type": "unsigned long long",
+          "required": true,
+          "description": "最大调度轮次，调用方应提供正数。0 会立即触发调度预算失败；轮次预算不抢占正在运行的长 Lua/C 调用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "0 表示本轮运行未记录错误；1 表示配置、启动、任务、调度或资源初始化失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "初始化状态或共享 Registry 失败。"
+        },
+        {
+          "code": "STEP_BUDGET_EXCEEDED",
+          "description": "调度轮数耗尽。"
+        },
+        {
+          "code": "NO_PROGRESS",
+          "description": "有待处理工作但没有可运行处理器/消费者。"
+        },
+        {
+          "code": "运行诊断",
+          "description": "其他配置/任务错误写入 stderr，并影响返回状态。"
+        }
+      ],
+      "notes": [
+        "在调用线程上阻塞运行；当前没有多 worker 或常驻 NIO listener。",
+        "CLI 自身的参数错误退出码 2 由 main.c 处理，不是此函数的返回值。"
+      ],
+      "examples": [
+        {
+          "title": "内部启动器",
+          "language": "c",
+          "code": "int main(void) {\n    return ws_runtime_run(\"examples/demo/runtime.lua\", 1000000ULL);\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "c-runtime-print-version",
+      "name": "ws_runtime_print_version",
+      "signature": "void ws_runtime_print_version(void)",
+      "category": "Runtime",
+      "summary": "向 stdout 输出运行时与 Lua 构建标识。",
+      "description": [
+        "输出 ws 版本、LuaBase、PatchSetID、VMBuildID、VM_ABI、HostABI、CompilerABI 与实现能力标记。当前明确输出 ManagedVM=false、HotReload=experimental-model-only。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "无 Lua 栈操作；返回 void，不解析配置也不启动 VM。"
+      ],
+      "examples": [
+        {
+          "title": "版本查询",
+          "language": "c",
+          "code": "ws_runtime_print_version();"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "c-type-shared-registry",
+      "name": "WsSharedRegistry",
+      "signature": "typedef struct WsSharedRegistry WsSharedRegistry;",
+      "category": "类型 / Shared",
+      "summary": "不透明的进程原生共享数据容器。",
+      "description": [
+        "类型内部维护命名数据集、互斥同步、当前不可变树、版本引用和容量。业务 VM 只保存本地 userdata，不拥有底层数据集内存。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "WsSharedRegistry *",
+          "description": "由 ws_shared_create 返回；必须通过 ws_shared_destroy 释放。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "不能按值复制、读取内部字段或与另一进程共享裸指针。",
+        "原生共享树与 Lua state 的 GC 对象分开；先关闭所有使用它的 state，再销毁 Registry。"
+      ],
+      "examples": [
+        {
+          "title": "寿命顺序",
+          "language": "c",
+          "code": "WsSharedRegistry *registry = ws_shared_create();\nif (!registry) return 1;\n/* create/bind/run Lua states here */\n/* lua_close(each_state); */\nws_shared_destroy(registry);"
+        }
+      ],
+      "source": "src/shared/shared.h"
+    },
+    {
+      "id": "c-type-shared-guard",
+      "name": "WsSharedGuardFn",
+      "signature": "typedef int (*WsSharedGuardFn)(void *context);",
+      "category": "类型 / Shared",
+      "summary": "宿主提供的共享数据访问阶段检查回调。",
+      "description": [
+        "每次受保护的共享公开操作会同步调用该回调。非 0 允许访问，0 拒绝为 PREPARE_EFFECT_FORBIDDEN；close/GC 清理不受阻。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "由 ws_shared_set_guard 保存并原样传回的宿主上下文，可为 NULL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "allowed",
+          "type": "int",
+          "description": "非 0 允许；0 拒绝当前共享读写/视图操作。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "回调不能调用 Lua、分配内存、yield 或执行用户回调；只能读取宿主已维护的阶段状态。",
+        "context 不能先于 state 或 guard 替换而失效。"
+      ],
+      "examples": [
+        {
+          "title": "加载阶段禁止访问",
+          "language": "c",
+          "code": "typedef struct { int loading; int closing; } Owner;\nstatic int allow_shared(void *context) {\n    const Owner *owner = context;\n    return !owner->loading && !owner->closing;\n}\n/* inside a protected Lua C function: */\nws_shared_set_guard(L, allow_shared, owner);"
+        }
+      ],
+      "source": "src/shared/shared.h"
+    },
+    {
+      "id": "c-type-shared-stats",
+      "name": "WsSharedStats",
+      "signature": "typedef struct WsSharedStats { ... } WsSharedStats;",
+      "category": "类型 / Shared",
+      "summary": "共享数据集的原生统计值结构。",
+      "description": [
+        "ws_shared_stats 在 Registry mutex 下填充一次一致的统计快照；结构本身不持有版本引用，也不使数据保活。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "dataset_epoch",
+          "type": "uint64_t",
+          "required": true,
+          "description": "数据集身份世代。"
+        },
+        {
+          "name": "current_version",
+          "type": "uint64_t",
+          "required": true,
+          "description": "当前 DataVersion；未发布为 0。"
+        },
+        {
+          "name": "writer_epoch",
+          "type": "uint64_t",
+          "required": true,
+          "description": "写资格世代。"
+        },
+        {
+          "name": "publisher_incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "最近 attach 的发布者运行世代；Lua shared.info 不暴露此字段。"
+        },
+        {
+          "name": "current_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "当前版本原生字节，含版本头/arena 开销。"
+        },
+        {
+          "name": "allocated_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "当前、候选、保留旧版本与 Lease 已计费字节；不等于进程 RSS 或所有 Lua 堆成本。"
+        },
+        {
+          "name": "live_versions",
+          "type": "size_t",
+          "required": true,
+          "description": "尚未实际释放的已发布版本数，不含未提交候选。"
+        },
+        {
+          "name": "leases",
+          "type": "size_t",
+          "required": true,
+          "description": "尚未释放的原生读取 Lease 数。"
+        },
+        {
+          "name": "current_nodes",
+          "type": "size_t",
+          "required": true,
+          "description": "当前树值节点数，未发布为 0。"
+        },
+        {
+          "name": "publisher_active",
+          "type": "int",
+          "required": true,
+          "description": "1 表示当前发布资格有效，0 表示未激活/已撤销。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "字段应只在 ws_shared_stats 返回 1 后读取；不要直接修改后期待反映到 Registry。"
+      ],
+      "examples": [
+        {
+          "title": "读取统计",
+          "language": "c",
+          "code": "WsSharedStats stats;\nif (ws_shared_stats(registry, \"global_config\", &stats)) {\n    printf(\"version=%llu bytes=%zu\\n\",\n           (unsigned long long)stats.current_version, stats.allocated_bytes);\n}"
+        }
+      ],
+      "source": "src/shared/shared.h"
+    },
+    {
+      "id": "c-shared-create",
+      "name": "ws_shared_create",
+      "signature": "WsSharedRegistry *ws_shared_create(void)",
+      "category": "Shared / 生命周期",
+      "summary": "创建空共享数据 Registry 并初始化 mutex。",
+      "description": [
+        "尚不登记数据集或发布者；随后由 ws_shared_define 定义命名数据，再按实例生命周期 attach/revoke。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [],
+      "returns": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry * | NULL",
+          "description": "成功返回新对象；malloc 或 pthread_mutex_init 失败返回 NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL",
+          "description": "内存或 mutex 初始化失败；此函数不提供错误文本。"
+        }
+      ],
+      "notes": [
+        "无 Lua 栈操作；调用方必须检查 NULL。"
+      ],
+      "examples": [
+        {
+          "title": "创建并清理",
+          "language": "c",
+          "code": "WsSharedRegistry *registry = ws_shared_create();\nif (!registry) return 1;\nws_shared_destroy(registry);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-destroy",
+      "name": "ws_shared_destroy",
+      "signature": "void ws_shared_destroy(WsSharedRegistry *registry)",
+      "category": "Shared / 生命周期",
+      "summary": "释放 Registry、当前版本、数据集名称和同步资源。",
+      "description": [
+        "必须在全部使用 Registry 的 Lua state 已关闭、租约及构建候选已经释放后调用。函数会断言不存在残留 Lease 和未释放字节；它不是可返回 BUSY 的安全停机请求。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry * | NULL",
+          "required": true,
+          "description": "欲销毁对象；NULL 是无操作。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "销毁期间不能再有并发读者/发布者。",
+        "不得仅凭 Incarnation/epoch 失效就先释放仍被 userdata 指向的对象。"
+      ],
+      "examples": [
+        {
+          "title": "先关 VM 再关共享存储",
+          "language": "c",
+          "code": "lua_close(reader);\nlua_close(publisher);\nws_shared_destroy(registry);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-define",
+      "name": "ws_shared_define",
+      "signature": "int ws_shared_define(WsSharedRegistry *registry, const char *data_name, const char *publisher_name, size_t max_bytes, char *error, size_t error_capacity)",
+      "category": "Shared / 定义",
+      "summary": "登记单发布者数据集及原生容量上限。",
+      "description": [
+        "复制数据名和发布者名，分配新 DatasetEpoch；开始时尚无 current 数据且发布者不活跃。重复数据名拒绝，不覆盖现有数据。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry *",
+          "required": true,
+          "description": "仍有效的原生共享注册表；其寿命必须覆盖绑定它的全部 Lua state 和原生租约。"
+        },
+        {
+          "name": "data_name",
+          "type": "const char *",
+          "required": true,
+          "description": "非空 NUL 结尾数据集名，调用后原字符串可释放。"
+        },
+        {
+          "name": "publisher_name",
+          "type": "const char *",
+          "required": true,
+          "description": "非空精确实例名，如 config 或 config#17；该 C 层函数只存储名称，路由定义合法性由外层验证。"
+        },
+        {
+          "name": "max_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "正数原生预算，覆盖树、候选、旧版本和 Lease，不只当前数据。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败诊断的调用方缓冲区；建议至少 192 字节。capacity 为 0 时可不提供存储。"
+        },
+        {
+          "name": "error_capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error 缓冲容量，包含末尾 NUL 的空间；0 时不写诊断。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1 成功；0 失败并尽可能写 error。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_SHARED_DEFINITION",
+          "description": "空对象/名称或 max_bytes=0。"
+        },
+        {
+          "code": "SHARED_DATA_CONFLICT",
+          "description": "数据名已经登记。"
+        },
+        {
+          "code": "SHARED_OUT_OF_MEMORY",
+          "description": "元数据或名称复制分配失败。"
+        }
+      ],
+      "notes": [
+        "成功不保证清空 error 缓冲；只在返回 0 后把其内容当诊断。",
+        "外层应禁止把裸多例组名当写者，并在实例启动后调用 attach。"
+      ],
+      "examples": [
+        {
+          "title": "定义配置数据",
+          "language": "c",
+          "code": "char error[192];\nif (!ws_shared_define(registry, \"global_config\", \"config\", 1024*1024,\n                      error, sizeof error)) {\n    fprintf(stderr, \"%s\\n\", error);\n    return 1;\n}\nws_shared_attach(registry, \"config\", 1);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-attach",
+      "name": "ws_shared_attach",
+      "signature": "void ws_shared_attach(WsSharedRegistry *registry, const char *instance_name, uint64_t incarnation)",
+      "category": "Shared / 发布者世代",
+      "summary": "为实际实例的新运行世代激活其登记数据集发布权。",
+      "description": [
+        "遍历发布者名匹配的数据集，只在 incarnation 严格大于已记录世代时激活并递增 WriterEpoch。重复同一 active attach 无操作；迟到旧世代或 revoke 后同世代不会重新激活。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry *",
+          "required": true,
+          "description": "仍有效的原生共享注册表；其寿命必须覆盖绑定它的全部 Lua state 和原生租约。"
+        },
+        {
+          "name": "instance_name",
+          "type": "const char *",
+          "required": true,
+          "description": "框架确认的精确实例名，不得来自不受信任的 Lua 声明身份。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "该名称下单调递增、非 0 的实际运行世代。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "可激活多个配置为同一精确发布者的数据集；不修改已发布内容。",
+        "无 Lua 栈操作，Registry 状态以 mutex 同步。"
+      ],
+      "examples": [
+        {
+          "title": "同名重建换世代",
+          "language": "c",
+          "code": "ws_shared_attach(registry, \"config\", 8);\n/* after failure and old VM closure: */\nws_shared_revoke(registry, \"config\", 8);\nws_shared_attach(registry, \"config\", 9);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-revoke",
+      "name": "ws_shared_revoke",
+      "signature": "void ws_shared_revoke(WsSharedRegistry *registry, const char *instance_name, uint64_t incarnation)",
+      "category": "Shared / 发布者世代",
+      "summary": "撤销精确实例当前世代的写资格并保留数据。",
+      "description": [
+        "仅当发布者名、Incarnation 和 active 状态全部匹配时失效并递增 WriterEpoch。旧世代撤销不会伤及已接管的新世代；重复撤销无操作。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry *",
+          "required": true,
+          "description": "仍有效的原生共享注册表；其寿命必须覆盖绑定它的全部 Lua state 和原生租约。"
+        },
+        {
+          "name": "instance_name",
+          "type": "const char *",
+          "required": true,
+          "description": "将停止/失败的精确实例名。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "被撤销实例的实际运行世代。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "在关闭发布者 VM 前撤销；已有读者可继续读取最后成功数据。",
+        "旧 WriterHandle 的 version/publish 后续报 STALE_WRITER。"
+      ],
+      "examples": [
+        {
+          "title": "停止前撤权",
+          "language": "c",
+          "code": "ws_shared_revoke(registry, \"config\", current_incarnation);\nlua_close(publisher);\n/* reader VMs may still access the last published data */"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-push-api",
+      "name": "ws_shared_push_api",
+      "signature": "int ws_shared_push_api(lua_State *L, WsSharedRegistry *registry, const char *instance_name, uint64_t incarnation)",
+      "category": "Shared / Lua 绑定",
+      "summary": "向当前 Lua 栈压入 runtime.shared API table。",
+      "description": [
+        "创建/复用该 state 的只读 userdata 元表，构建带宿主实际身份的 open/writer/info 闭包。返回的模块 table 本身位于当前 VM，不是共享树副本。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry *",
+          "required": true,
+          "description": "仍有效的原生共享注册表；其寿命必须覆盖绑定它的全部 Lua state 和原生租约。"
+        },
+        {
+          "name": "instance_name",
+          "type": "const char *",
+          "required": true,
+          "description": "当前 VM 的精确实例名，字符串会复制进上下文 userdata。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "当前 VM 的真实运行世代；取得 writer 时与 attach 状态核验。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result_count",
+          "type": "int",
+          "description": "成功为 1，栈净增一个 API table。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "Registry 必须比该 state 内全部 API 闭包/视图活得更久。",
+        "该函数只绑定身份，不会自动 attach 或定义数据集；需外层按生命周期管理。"
+      ],
+      "examples": [
+        {
+          "title": "受控 native require 回调",
+          "language": "c",
+          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Host *host = context; /* contains registry/name/incarnation */\n    if (strcmp(name, \"runtime.shared\") == 0)\n        return ws_shared_push_api(L, host->registry, host->name, host->incarnation);\n    return 0;\n}"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-set-guard",
+      "name": "ws_shared_set_guard",
+      "signature": "void ws_shared_set_guard(lua_State *L, WsSharedGuardFn guard, void *context)",
+      "category": "Shared / Lua 绑定",
+      "summary": "为独立 Lua state 安装访问阶段检查器。",
+      "description": [
+        "检查器存于该 state 的 registry，所有 coroutine 共享同一检查器。再次设置替换旧记录；guard=NULL 表示允许访问。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "guard",
+          "type": "WsSharedGuardFn | NULL",
+          "required": true,
+          "description": "允许/禁止共享 live 操作的纯宿主谓词。NULL 取消阶段限制。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "传入 guard 的上下文；须在使用期间保持有效。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "设置会创建 Lua userdata，因此也应在受保护边界内执行。",
+        "清理 close/__gc 永远不被 guard 阻止；公开访问被拒时抛 PREPARE_EFFECT_FORBIDDEN。"
+      ],
+      "examples": [
+        {
+          "title": "绑定阶段标志",
+          "language": "c",
+          "code": "static int allow_access(void *context) {\n    const int *loading = context;\n    return !*loading;\n}\n/* inside protected setup, with owner.loading alive for the VM lifetime: */\nws_shared_set_guard(L, allow_access, &owner.loading);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-shared-stats",
+      "name": "ws_shared_stats",
+      "signature": "int ws_shared_stats(WsSharedRegistry *registry, const char *data_name, WsSharedStats *out)",
+      "category": "Shared / 诊断",
+      "summary": "以 C 值结构查询一次数据集统计。",
+      "description": [
+        "在 mutex 下拷贝 WsSharedStats；不进入 Lua，不创建 Lease，不固定任何版本。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsSharedRegistry *",
+          "required": true,
+          "description": "仍有效的原生共享注册表；其寿命必须覆盖绑定它的全部 Lua state 和原生租约。"
+        },
+        {
+          "name": "data_name",
+          "type": "const char *",
+          "required": true,
+          "description": "待查询的已定义数据名。"
+        },
+        {
+          "name": "out",
+          "type": "WsSharedStats *",
+          "required": true,
+          "description": "成功时写入完整结构的调用方存储。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "found",
+          "type": "int",
+          "description": "1 为成功；registry/name/out 为 NULL 或名称不存在返回 0，失败时不保证修改 out。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "该 C 函数含 publisher_incarnation；Lua shared.info 返回其中的公开子集。"
+      ],
+      "examples": [
+        {
+          "title": "仅在成功时读字段",
+          "language": "c",
+          "code": "WsSharedStats stats;\nif (!ws_shared_stats(registry, \"global_config\", &stats)) return 1;\nprintf(\"publisher incarnation=%llu active=%d\\n\",\n       (unsigned long long)stats.publisher_incarnation, stats.publisher_active);"
+        }
+      ],
+      "source": "src/shared/shared.c"
+    },
+    {
+      "id": "c-type-loader",
+      "name": "WsLoader",
+      "signature": "typedef struct WsLoader WsLoader;",
+      "category": "类型 / Loader",
+      "summary": "拥有一份不可变源码与目录声明捕获的不透明对象。",
+      "description": [
+        "它保存 C 字节与真实来源标记，不保存 Lua 对象或旧 state 的 registry 引用。Lua 缓存仅存在于各 state 的私有 registry。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [],
+      "returns": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "description": "由 ws_loader_create 建立，由 ws_loader_destroy 释放。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "对象须覆盖所有用它编译/加载的 Lua 代码和 coroutine 的寿命。",
+        "关闭旧 VM 后可复用同一捕获在新 VM 重编，磁盘编辑不会自动改变它。"
+      ],
+      "examples": [
+        {
+          "title": "跨 VM 重建复用源码",
+          "language": "c",
+          "code": "WsLoader *loader = ws_loader_create(root, \"room\", error, sizeof error);\n/* install and run first state */\nlua_close(first);\n/* install the same loader into second state, then load entry again */\n/* after lua_close(second): */\nws_loader_destroy(loader);"
+        }
+      ],
+      "source": "src/loader/loader.h"
+    },
+    {
+      "id": "c-type-native-require",
+      "name": "WsNativeRequire",
+      "signature": "typedef int (*WsNativeRequire)(lua_State *L, const char *name, void *context);",
+      "category": "类型 / Loader",
+      "summary": "受控 require 的宿主原生库解析回调。",
+      "description": [
+        "controlled require 在解析普通源码前调用它，使 runtime.module/runtime.shared/runtime.log 等保留原生入口可以被宿主直接提供。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "Lua 请求的非 NUL import 名；有效期至少覆盖本次回调。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "ws_loader_set_native 登记的宿主上下文。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "found",
+          "type": "int",
+          "description": "0 表示未处理；非 0 表示已处理，且必须恰好压入一个返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_LOADER_CONTRACT",
+          "description": "返回已处理但栈顶数量并非调用前 +1。"
+        },
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "未命中时 loader 会恢复原栈顶；命中库的身份与安全能力由受信任宿主负责。",
+        "不能用它暴露原始 registry/debug/loadlib 等绕过代码归属边界的入口。"
+      ],
+      "examples": [
+        {
+          "title": "提供一个固定原生入口",
+          "language": "c",
+          "code": "static int native_library(lua_State *L, const char *name, void *context) {\n    (void)context;\n    if (strcmp(name, \"runtime.example\") != 0) return 0;\n    lua_newtable(L);\n    lua_pushliteral(L, \"example\"); lua_setfield(L, -2, \"name\");\n    return 1;\n}"
+        }
+      ],
+      "source": "src/loader/loader.h"
+    },
+    {
+      "id": "c-loader-create",
+      "name": "ws_loader_create",
+      "signature": "WsLoader *ws_loader_create(const char *root, const char *definition, char *error, size_t error_capacity)",
+      "category": "Loader / 捕获",
+      "summary": "扫描并固定整个源码根及有效 package.lua 声明。",
+      "description": [
+        "规范化 root 的真实路径，完成两次捕获比对后返回不可变源码对象，不执行目录声明或业务源文件。首轮限制：总源码 64 MiB、单文件 4 MiB、16384 项、64 层目录。",
+        "捕获范围是整个根，不只是本 module 静态依赖；私有/公共许可在后续装载时根据调用来源和当前 VM definition 检查。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "root",
+          "type": "const char *",
+          "required": true,
+          "description": "存在的源码根目录路径；内部保存 realpath 结果。"
+        },
+        {
+          "name": "definition",
+          "type": "const char *",
+          "required": true,
+          "description": "当前 module 定义名，非空且不能含 #；不是 room#17 这类实例名。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败诊断的调用方缓冲区；建议至少 192 字节。capacity 为 0 时可不提供存储。"
+        },
+        {
+          "name": "error_capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error 缓冲容量，包含末尾 NUL 的空间；0 时不写诊断。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "loader",
+          "type": "WsLoader * | NULL",
+          "description": "成功返回持有封存字节的对象；失败 NULL，诊断写入 error。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_MODULE_NAME",
+          "description": "root/definition 缺失、定义名为空或含 #。"
+        },
+        {
+          "code": "SOURCE_MISSING",
+          "description": "根/文件不存在、不可读或捕获路径失效。"
+        },
+        {
+          "code": "SOURCE_CHANGED",
+          "description": "读取/二次扫描发现文件、声明或真实路径变化。"
+        },
+        {
+          "code": "SOURCE_LIMIT",
+          "description": "总大小、文件大小、数量或深度超过上限。"
+        },
+        {
+          "code": "SOURCE_OUTSIDE_ROOT / SOURCE_PATH_CYCLE",
+          "description": "软链接逃出允许根或形成目录循环。"
+        },
+        {
+          "code": "INVALID_PACKAGE_DECLARATION",
+          "description": "package.lua 不符合受限声明格式。"
+        },
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "原生存储分配失败。"
+        }
+      ],
+      "notes": [
+        "error_capacity>0 时 error 必须是有效可写缓冲，不能传 NULL。",
+        "创建成功不代表入口已编译或模块已启动。"
+      ],
+      "examples": [
+        {
+          "title": "捕获源码",
+          "language": "c",
+          "code": "char error[512];\nWsLoader *loader = ws_loader_create(\"examples/demo/modules\", \"room\", error, sizeof error);\nif (!loader) { fprintf(stderr, \"%s\\n\", error); return 1; }\n/* keep loader alive until every associated Lua state is closed */"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-destroy",
+      "name": "ws_loader_destroy",
+      "signature": "void ws_loader_destroy(WsLoader *loader)",
+      "category": "Loader / 生命周期",
+      "summary": "释放全部捕获源码、声明及来源标记。",
+      "description": [
+        "只释放 C 对象，不关闭 Lua state，不从活动 VM 中移除 require 闭包。必须由宿主先结束/关闭所有还依赖此 loader 的 Lua 执行。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader * | NULL",
+          "required": true,
+          "description": "要销毁的捕获对象；NULL 为无操作。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "先销毁 loader 会让已绑定 require 闭包保留悬空原生指针。"
+      ],
+      "examples": [
+        {
+          "title": "安全释放顺序",
+          "language": "c",
+          "code": "lua_close(module_state);\nws_loader_destroy(loader);"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-set-native",
+      "name": "ws_loader_set_native",
+      "signature": "void ws_loader_set_native(WsLoader *loader, WsNativeRequire resolver, void *context)",
+      "category": "Loader / 绑定",
+      "summary": "登记受控 require 的原生库解析器。",
+      "description": [
+        "设置 resolver/context 指针，不复制或引用计数上下文，也不立即调用解析器。resolver=NULL 表示不处理原生库。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        },
+        {
+          "name": "resolver",
+          "type": "WsNativeRequire | NULL",
+          "required": true,
+          "description": "满足单值栈合同的受信任解析回调。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "回调上下文；有效期必须覆盖所有可能的 require 调用。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "loader 的 callback/context 是可变字段，不应在另一个线程 require 时并发替换。",
+        "在正常 module 运行时由外层保留 runtime.* 名称，避免普通源码冒充框架库。"
+      ],
+      "examples": [
+        {
+          "title": "绑定原生回调",
+          "language": "c",
+          "code": "ws_loader_set_native(loader, native_library, host_context);\n/* inside protected VM initialization: */\nws_loader_install(L, loader);"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-install",
+      "name": "ws_loader_install",
+      "signature": "void ws_loader_install(lua_State *L, WsLoader *loader)",
+      "category": "Loader / 绑定",
+      "summary": "建立该 VM 私有缓存并安装受控全局 require。",
+      "description": [
+        "首次安装在 registry 中以 loader 身份建立隐藏缓存；重新安装不清除已有同 state 缓存。全局 require 被替换为带 loader 的 C 闭包，栈净变化为 0。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "只替换 require 不等于完整业务沙盒；宿主还须移除原始 package/debug/load/loadfile/dofile/loadlib 等逃逸入口。ws 的 bootstrap 已做相应封装。",
+        "可在旧 state 关闭后，把同一不可变捕获安装到新 state 重新编译。"
+      ],
+      "examples": [
+        {
+          "title": "受保护地装载",
+          "language": "c",
+          "code": "static int setup(lua_State *L) {\n    WsLoader *loader = lua_touserdata(L, 1);\n    ws_loader_install(L, loader);\n    return 0;\n}\nlua_pushcfunction(L, setup);\nlua_pushlightuserdata(L, loader);\nif (lua_pcall(L, 1, 0, 0) != LUA_OK) { /* inspect error at -1 */ }"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-load-entry",
+      "name": "ws_loader_load_entry",
+      "signature": "int ws_loader_load_entry(lua_State *L, WsLoader *loader, const char *relative_path)",
+      "category": "Loader / 装载",
+      "summary": "从已捕获集合加载当前 module 的私有入口。",
+      "description": [
+        "入口路径相对源码根，必须属于该 loader 的 definition，不能是 package.lua、公共源码或其他 module 私有脚本。先校验许可，再查本 VM 缓存。",
+        "仅编译文本 Lua；首次执行选取一个返回值并缓存，nil 转为 true。loader 本身不强制导出为 table；ws bootstrap 另要求入口返回普通导出表。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        },
+        {
+          "name": "relative_path",
+          "type": "const char *",
+          "required": true,
+          "description": "规范相对脚本路径，如 room/main.lua；不允许绝对路径或越根片段。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "成功 LUA_OK；普通装载/编译/执行失败返回相应 Lua 状态。"
+        },
+        {
+          "name": "Lua stack",
+          "type": "一个值",
+          "description": "成功压入一个导出值；返回错误状态时栈顶为错误值/文本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_ENTRY_PATH",
+          "description": "入口路径格式非法。"
+        },
+        {
+          "code": "SOURCE_MISSING",
+          "description": "入口不在封存集合。"
+        },
+        {
+          "code": "IMPORT_NOT_ALLOWED",
+          "description": "入口/依赖不满足归属与来源边界。"
+        },
+        {
+          "code": "LOADER_NOT_INSTALLED",
+          "description": "没有先安装该 state 的隐藏缓存。"
+        },
+        {
+          "code": "CIRCULAR_REQUIRE",
+          "description": "捕获依赖出现正在装载的循环。"
+        },
+        {
+          "code": "LUA_ERRSYNTAX / Lua runtime error",
+          "description": "文本编译或入口/依赖执行失败。"
+        },
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "函数内部保护了源码执行，但 Lua 分配等边界仍应由外层 lua_pcall 保护。",
+        "运行期不会为未捕获文件回读新磁盘；重启同 loader 也不纳入新编辑。"
+      ],
+      "examples": [
+        {
+          "title": "在受保护 setup 内处理状态",
+          "language": "c",
+          "code": "static int load_entry(lua_State *L) {\n    WsLoader *loader = lua_touserdata(L, 1);\n    ws_loader_install(L, loader);\n    int status = ws_loader_load_entry(L, loader, \"room/main.lua\");\n    if (status != LUA_OK) return lua_error(L);\n    return 1; /* export remains on top */\n}"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-error",
+      "name": "ws_loader_error",
+      "signature": "const char *ws_loader_error(const WsLoader *loader)",
+      "category": "Loader / 查询",
+      "summary": "读取 loader 最近一次入口装载诊断。",
+      "description": [
+        "返回内部 error buffer 的借用指针；成功 load_entry 会将它清空。create 失败没有 loader，应读取创建调用的 error 输出。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "message",
+          "type": "const char *",
+          "description": "内部 NUL 结尾诊断文本；成功后通常为空串。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "不要 free 或写该指针；下一次装载操作可能修改它，destroy 后立即失效。"
+      ],
+      "examples": [
+        {
+          "title": "取得最近诊断",
+          "language": "c",
+          "code": "int status = ws_loader_load_entry(L, loader, \"room/main.lua\");\nif (status != LUA_OK) fprintf(stderr, \"%s\\n\", ws_loader_error(loader));"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-root",
+      "name": "ws_loader_root",
+      "signature": "const char *ws_loader_root(const WsLoader *loader)",
+      "category": "Loader / 查询",
+      "summary": "读取捕获根的规范真实路径。",
+      "description": [
+        "返回对象持有的 realpath 字符串，不查询当前磁盘，也不会改变已捕获根。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "root",
+          "type": "const char *",
+          "description": "借用的 NUL 结尾规范根路径。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "不可 free/修改；寿命截止 ws_loader_destroy。"
+      ],
+      "examples": [
+        {
+          "title": "打印来源根",
+          "language": "c",
+          "code": "printf(\"source root: %s\\n\", ws_loader_root(loader));"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-source-count",
+      "name": "ws_loader_source_count",
+      "signature": "size_t ws_loader_source_count(const WsLoader *loader)",
+      "category": "Loader / 查询",
+      "summary": "读取捕获文件条目数。",
+      "description": [
+        "统计本次整个源码根捕获的 .lua 项，包含 package.lua 声明；不是当前 VM 已执行脚本数，也不是某 module 的独占依赖数。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "size_t",
+          "description": "捕获文件条目数。"
+        }
+      ],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "来源诊断",
+          "language": "c",
+          "code": "printf(\"captured entries: %zu\\n\", ws_loader_source_count(loader));"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-loader-source-bytes",
+      "name": "ws_loader_source_bytes",
+      "signature": "size_t ws_loader_source_bytes(const WsLoader *loader)",
+      "category": "Loader / 查询",
+      "summary": "读取捕获源码/声明字节总数。",
+      "description": [
+        "统计捕获中读取的原始文件内容长度，不等于 loader 总内存、Lua 编译后堆大小或全部实例进程 RSS。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "有效的源码捕获对象；调用线程负责其生命周期，不能在 Lua 闭包仍引用它时释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "bytes",
+          "type": "size_t",
+          "description": "本次捕获的源码与目录声明内容总字节数。"
+        }
+      ],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "查看捕获成本",
+          "language": "c",
+          "code": "printf(\"source bytes: %zu\\n\", ws_loader_source_bytes(loader));"
+        }
+      ],
+      "source": "src/loader/loader.c"
+    },
+    {
+      "id": "c-type-payload",
+      "name": "WsPayload",
+      "signature": "typedef struct WsPayload { unsigned char *data; size_t size; size_t capacity; uint32_t count; } WsPayload;",
+      "category": "类型 / Codec",
+      "summary": "跨 VM 纯数据编码的原生拥有型缓冲。",
+      "description": [
+        "data 保存按当前构建格式编码的参数值序列，count 单独记录参数个数，因而保留中间/末尾 nil。不是可直接跨主机或跨版本使用的稳定网络/持久化格式。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "data",
+          "type": "unsigned char *",
+          "required": true,
+          "description": "malloc/realloc 所有的缓冲；零参数时可为 NULL。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "已经使用的编码字节数。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "data 的分配容量，不一定等于 size。"
+        },
+        {
+          "name": "count",
+          "type": "uint32_t",
+          "required": true,
+          "description": "序列参数数；解码必须与 data/size 一起保留。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "初始化为 {0}；转交所有权后原持有者须清零，释放使用 ws_payload_clear。",
+        "不能复制结构后让两份同时拥有同一个 data 指针。"
+      ],
+      "examples": [
+        {
+          "title": "单一所有者",
+          "language": "c",
+          "code": "WsPayload payload = {0};\n/* ws_payload_encode(...) populates payload */\n/* use or transfer the payload exactly once */\nws_payload_clear(&payload);"
+        }
+      ],
+      "source": "src/message/codec.h"
+    },
+    {
+      "id": "c-payload-encode",
+      "name": "ws_payload_encode",
+      "signature": "int ws_payload_encode(lua_State *L, int first, int count, size_t limit, WsPayload *out, char *error, size_t error_cap)",
+      "category": "Codec / 传值",
+      "summary": "把 Lua 栈中的参数序列编码成原生纯数据缓冲。",
+      "description": [
+        "允许 nil、boolean、integer、有限 float、字节字符串及无元表无环 table；table 键为 string/integer。拒绝函数、thread、userdata、元表、循环及非有限数。重复子表按值展开，不保留别名。",
+        "count 上限 65535，嵌套表深度上限 48，值/键节点检查上限 100000。编码不执行 metamethod、不构造 Lua 业务对象；lua_checkstack 可能扩展 Lua 栈。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "first",
+          "type": "int",
+          "required": true,
+          "description": "第一个待编码参数的有效 Lua 栈索引，可为相对索引；随后 count 个连续值必须存在。"
+        },
+        {
+          "name": "count",
+          "type": "int",
+          "required": true,
+          "description": "参数数量，0..65535；包含 nil 参数。"
+        },
+        {
+          "name": "limit",
+          "type": "size_t",
+          "required": true,
+          "description": "正数编码后 size 上限（字节），不等于整个 Lua 对象图或 native capacity 的严格总内存上限。"
+        },
+        {
+          "name": "out",
+          "type": "WsPayload *",
+          "required": true,
+          "description": "空/已 clear 的输出结构；函数开始会清零它，不能覆盖尚拥有 data 的旧结构。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败诊断缓冲。"
+        },
+        {
+          "name": "error_cap",
+          "type": "size_t",
+          "required": true,
+          "description": "诊断缓冲容量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1 成功，out 拥有编码结果；0 失败并写 BAD_PAYLOAD 诊断，失败输出清空或保持零结构。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "类型/键/深度/节点/参数数/大小/栈/原生内存不符合要求。"
+        }
+      ],
+      "notes": [
+        "无环不等于业务 schema 已验证；数据意义由协议双方约定。",
+        "编码可在不同 Lua state 间传值，但当前数值布局/字节序与构建相关，勿当作未经定义的公网 codec。"
+      ],
+      "examples": [
+        {
+          "title": "编码参数并保证释放",
+          "language": "c",
+          "code": "/* inside a Lua C function, arguments already occupy the stack */\nWsPayload payload = {0};\nchar error[256];\nif (!ws_payload_encode(L, 1, lua_gettop(L), 65536, &payload, error, sizeof error))\n    return luaL_error(L, \"%s\", error);\n/* deliver or copy payload, then: */\nws_payload_clear(&payload);\nreturn 0;"
+        }
+      ],
+      "source": "src/message/codec.c"
+    },
+    {
+      "id": "c-payload-decode",
+      "name": "ws_payload_decode",
+      "signature": "int ws_payload_decode(lua_State *L, const WsPayload *payload)",
+      "category": "Codec / 传值",
+      "summary": "在目标 VM 栈上重建编码参数序列。",
+      "description": [
+        "向栈压入 count 个值，并返回实际压入数量。table 是目标 VM 的新普通表；字节字符串、整数/浮点以及 nil 位置按编码还原。",
+        "该调用会分配 Lua 值并可能抛错。payload 始终由调用方持有，错误跳转也不会自动释放它；应在外层保护调用返回后清理。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由当前 owner 线程访问的 Lua state/线程。涉及 Lua 分配或抛错的调用必须处于 lua_pcall、lua_resume 等受保护边界内。"
+        },
+        {
+          "name": "payload",
+          "type": "const WsPayload *",
+          "required": true,
+          "description": "由可信同构建 encoder 产生且仍存活的完整缓冲/size/count；此函数不是通用不可信二进制验证器。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功压入并返回的参数数量；Lua 栈净增该数量。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BAD_PAYLOAD",
+          "description": "输入截断、标记无效、深度非法、未终止或存在额外字节等。"
+        },
+        {
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        }
+      ],
+      "notes": [
+        "不要在 decode 尚未完成时释放 payload。",
+        "零参数也有效；只保留 data 而丢失 count 无法正确恢复 nil 个数。"
+      ],
+      "examples": [
+        {
+          "title": "以 lua_pcall 保证 native 缓冲清理",
+          "language": "c",
+          "code": "static int decode(lua_State *L) {\n    const WsPayload *payload = lua_touserdata(L, 1);\n    return ws_payload_decode(L, payload);\n}\nlua_pushcfunction(L, decode);\nlua_pushlightuserdata(L, &payload);\nint status = lua_pcall(L, 1, LUA_MULTRET, 0);\nws_payload_clear(&payload); /* also runs after protected decode failure */\nif (status != LUA_OK) { /* error value remains at stack top */ }"
+        }
+      ],
+      "source": "src/message/codec.c"
+    },
+    {
+      "id": "c-payload-clear",
+      "name": "ws_payload_clear",
+      "signature": "void ws_payload_clear(WsPayload *payload)",
+      "category": "Codec / 生命周期",
+      "summary": "释放拥有的 data 并把整个 WsPayload 清零。",
+      "description": [
+        "对有效空结构可重复调用；释放后 data=NULL，size/capacity/count=0。函数不访问 Lua、不执行回调。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "params": [
+        {
+          "name": "payload",
+          "type": "WsPayload *",
+          "required": true,
+          "description": "调用方拥有的有效结构指针；必须非 NULL，且 data 不应已由另一所有者释放。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "不能在其他 Task/Message 仍拥有或正在 decode 同一个 data 时清理。"
+      ],
+      "examples": [
+        {
+          "title": "正常和错误路径统一清理",
+          "language": "c",
+          "code": "WsPayload payload = {0};\n/* fill and use payload */\nws_payload_clear(&payload);\nws_payload_clear(&payload); /* safe after clear */"
+        }
+      ],
+      "source": "src/message/codec.c"
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-type-logger",
+      "name": "WsLogger",
+      "signature": "typedef struct WsLogger WsLogger;",
+      "category": "类型 / Log",
+      "summary": "进程内共用的日志配置与输出对象。",
+      "description": [
+        "拥有总等级、精确日志名规则、格式和输出流，协调完整行写入与文件滚动。各 VM 只持有指向它的绑定，不复制进程配置。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "WsLogger *",
+          "description": "由 ws_log_create 创建，最终通过 ws_log_destroy 释放。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "先关闭所有使用此对象的 Lua state，再销毁日志对象；不能按值复制或从业务 Lua 访问内部字段。",
+        "原生互斥保护日志配置和输出，Lua state 仍只能由其 owner 线程访问。"
+      ],
+      "examples": [
+        {
+          "title": "管理进程日志对象",
+          "language": "c",
+          "code": "WsLogger *logger = ws_log_create();\nif (!logger) return 1;\n/* Bind states; run and lua_close every bound state. */\nws_log_destroy(logger);"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-type-log-context",
+      "name": "WsLogContext",
+      "signature": "typedef struct WsLogContext {\n    const char *moduleid;\n    uint64_t incarnation;\n    uint64_t task_id;\n    const char *file;\n    int line;\n} WsLogContext;",
+      "category": "类型 / Log",
+      "summary": "宿主为本次写入提供的 module 与源码上下文。",
+      "description": [
+        "只在写入等级过滤通过后收集。结构中的字符串为宿主借用数据，不转移所有权，至少在本次日志调用结束前保持有效；日志对象不持有 VM 对象。",
+        "框架回调把 moduleid 设置为真实精确实例名，把 file 映射为源码根相对路径。普通 Lua coroutine 不应冒用当前框架 Task 的 id。"
+      ],
+      "params": [
+        {
+          "name": "moduleid",
+          "type": "const char *",
+          "required": true,
+          "description": "精确 module 名，例如 room#17；不是内部实例 serial。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "当前 VM 世代，VM 重建后改变。"
+        },
+        {
+          "name": "task_id",
+          "type": "uint64_t",
+          "required": true,
+          "description": "本协程对应的受管 Task id；非受管协程或主 state 使用 0。"
+        },
+        {
+          "name": "file",
+          "type": "const char *",
+          "required": true,
+          "description": "最近 Lua 调用帧对应的源码根相对路径；无法解析时使用 <unknown>。"
+        },
+        {
+          "name": "line",
+          "type": "int",
+          "required": true,
+          "description": "最近 Lua 调用行号；未知为 0。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "实际 OS 线程号及普通协程标识由日志绑定补充。不要将 Task 指针强制转换为公开标识。"
+      ],
+      "examples": [
+        {
+          "title": "填充本次日志上下文",
+          "language": "c",
+          "code": "WsLogContext context = {\n    .moduleid = \"room#17\", .incarnation = 3, .task_id = 42,\n    .file = \"room/main.lua\", .line = 15\n};"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-type-log-guard",
+      "name": "WsLogGuard",
+      "signature": "typedef int (*WsLogGuard)(void *context);",
+      "category": "回调 / Log",
+      "summary": "检查当前阶段是否允许日志 API。",
+      "description": [
+        "日志绑定在配置、查询或写入前调用宿主 guard。ws 使用该回调禁止业务源码加载/prepare 阶段的副作用，关闭阶段的诊断与 finalizer 日志仍允许执行。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "ws_log_push_api 传入的借用宿主上下文。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "allowed",
+          "type": "int",
+          "description": "非 0 允许访问；0 导致 PREPARE_EFFECT_FORBIDDEN。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "应快速返回，不分配 Lua 对象、不抛 Lua 错误、不 yield。上下文寿命覆盖全部绑定 state。"
+      ],
+      "examples": [
+        {
+          "title": "宿主的阶段检查",
+          "language": "c",
+          "code": "static int log_guard(void *context) {\n    Module *module = context;\n    return !module->loading;\n}"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-type-log-context-fn",
+      "name": "WsLogContextFn",
+      "signature": "typedef int (*WsLogContextFn)(lua_State *L, void *context, WsLogContext *out);",
+      "category": "回调 / Log",
+      "summary": "延后收集当前日志调用的可信上下文。",
+      "description": [
+        "过滤通过后从实际绑定宿主取得 module 名、VM 世代、受管任务 id，以及最近 Lua 调用的源码位置。不要从业务可写的字段反向相信 module 身份。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "本次日志调用所在 Lua 线程，必须由其 owner 线程使用。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "绑定时传入的借用宿主上下文。"
+        },
+        {
+          "name": "out",
+          "type": "WsLogContext *",
+          "required": true,
+          "description": "本次调用的输出结构；填入借用字符串与标量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "available",
+          "type": "int",
+          "description": "非 0 表示上下文已填充；具体拒绝行为以绑定实现为准。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "回调仅在需要输出时调用，不用于 filtered 调用。不得 yield 或保留 out 指针。"
+      ],
+      "examples": [
+        {
+          "title": "提供宿主身份",
+          "language": "c",
+          "code": "static int log_context(lua_State *L, void *context, WsLogContext *out) {\n    Module *module = context;\n    (void)L;\n    *out = (WsLogContext){.moduleid = module->name,\n        .incarnation = module->incarnation, .file = \"<unknown>\", .line = 0};\n    return 1;\n}"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-log-create",
+      "name": "ws_log_create",
+      "signature": "WsLogger *ws_log_create(void);",
+      "category": "Log",
+      "summary": "创建默认配置的进程日志对象。",
+      "description": [
+        "创建空的命名规则表与默认 stderr 输出，默认总等级 info、默认逻辑名 default，并安装包含 module/线程/协程/源码位置的默认格式。不执行 Lua 操作。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "logger",
+          "type": "WsLogger * | NULL",
+          "description": "成功为独占拥有的原生对象；分配或初始化失败为 NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL",
+          "description": "初始化资源失败，通过 NULL 报告；不会抛 Lua 错误。"
+        }
+      ],
+      "notes": [
+        "一个 runtime 的所有 module VM 共用此对象；不随单个 VM 的重启销毁。"
+      ],
+      "examples": [
+        {
+          "title": "初始化并检查资源",
+          "language": "c",
+          "code": "WsLogger *logger = ws_log_create();\nif (!logger) {\n    fputs(\"OUT_OF_MEMORY\\n\", stderr);\n    return 1;\n}"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-log-destroy",
+      "name": "ws_log_destroy",
+      "signature": "void ws_log_destroy(WsLogger *logger);",
+      "category": "Log",
+      "summary": "释放日志配置并关闭拥有的文件输出。",
+      "description": [
+        "所有绑定 state 完全关闭且不再有写入后调用。销毁时释放命名规则、格式和文件资源；宿主 stdout/stderr 不由日志对象关闭。"
+      ],
+      "params": [
+        {
+          "name": "logger",
+          "type": "WsLogger * | NULL",
+          "required": true,
+          "description": "已停止使用的原生对象；NULL 允许。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "不能与任何绑定 API 并发销毁，也不能早于执行 Lua __close/__gc 的 state 关闭。最终持久性要求应由宿主另行处理；此接口没有可返回的 flush 错误。"
+      ],
+      "examples": [
+        {
+          "title": "先关闭 VM，后销毁日志对象",
+          "language": "c",
+          "code": "lua_close(module_vm); /* finalizers may still log */\nws_log_destroy(logger);"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/log.h",
+      "id": "c-log-push-api",
+      "name": "ws_log_push_api",
+      "signature": "int ws_log_push_api(lua_State *L, WsLogger *logger,\n                    WsLogGuard guard, WsLogContextFn context_fn,\n                    void *context);",
+      "category": "Log",
+      "summary": "向当前 Lua 栈压入绑定到宿主的 runtime.log API table。",
+      "description": [
+        "建立 Lua C 闭包绑定，并压入包含配置、过滤、写入和 flush 函数的 table。函数本身不写日志，允许在加载期的受控 require 中取得 API；实际 API 调用再执行 guard。",
+        "借用 logger 和 context，不接管宿主对象，不保存业务 table。Lua 分配可能失败，应在正确的 lua_pcall 保护边界内调用。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前 owner 线程上的目标 VM/协程；栈需在 Lua 保护边界中访问。"
+        },
+        {
+          "name": "logger",
+          "type": "WsLogger *",
+          "required": true,
+          "description": "共享日志对象，寿命覆盖该 VM 及其协程。"
+        },
+        {
+          "name": "guard",
+          "type": "WsLogGuard",
+          "required": true,
+          "description": "阶段检查回调。"
+        },
+        {
+          "name": "context_fn",
+          "type": "WsLogContextFn",
+          "required": true,
+          "description": "可信上下文收集回调。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "两个回调共用的宿主上下文，借用至 state 完全关闭。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功为 1，栈顶为一个 API table；栈净增加 1。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua 分配错误",
+          "description": "创建 table/闭包/协程标识注册表时可能抛 Lua 内存错误；原生对象仍由宿主拥有。"
+        }
+      ],
+      "notes": [
+        "每个 state 由其 owner 线程绑定；不能用此函数突破受控 loader 的归属校验或动态载入边界。"
+      ],
+      "examples": [
+        {
+          "title": "受控原生 require 解析",
+          "language": "c",
+          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Module *module = context;\n    if (strcmp(name, \"runtime.log\") == 0)\n        return ws_log_push_api(L, module->logger, log_guard, log_context, module);\n    return 0;\n}"
+        }
+      ]
+    },
+    {
+      "status": "internal",
+      "language": "C",
+      "source": "src/loader/loader.h",
+      "id": "c-loader-source-path",
+      "name": "ws_loader_source_path",
+      "signature": "const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag);",
+      "category": "Loader",
+      "summary": "把当前捕获源码的内部 chunk 标记映射为相对文件名。",
+      "description": [
+        "精确查找 loader 封存源码使用的完整 source_tag，返回其源码根相对路径。日志回调可使用 lua_getinfo 取得调用帧 source，再通过此函数去掉 loader 内部来源标记。",
+        "不重新读盘、不解析业务自定义的近似路径、不改变调用方的访问权限。返回字符串由 loader 拥有。"
+      ],
+      "params": [
+        {
+          "name": "loader",
+          "type": "const WsLoader *",
+          "required": true,
+          "description": "当前 VM 所属且仍有效的 loader。"
+        },
+        {
+          "name": "source_tag",
+          "type": "const char *",
+          "required": true,
+          "description": "lua_Debug.source 提供的原始完整来源标记。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "relative_path",
+          "type": "const char * | NULL",
+          "description": "匹配时为借用的源码根相对路径；标记未知或参数为空返回 NULL。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "返回地址只在 loader 销毁前有效；调用方不得 free、修改或跨 loader 复用为授权凭据。"
+      ],
+      "examples": [
+        {
+          "title": "读取真实日志文件位置",
+          "language": "c",
+          "code": "lua_Debug frame;\nconst char *file = NULL;\nif (lua_getstack(L, 1, &frame) && lua_getinfo(L, \"Sl\", &frame))\n    file = ws_loader_source_path(loader, frame.source);\nif (!file) file = \"<unknown>\";"
+        }
+      ]
+    }
+  ]
+}
