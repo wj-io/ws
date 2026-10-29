@@ -37,7 +37,7 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 | --- | --- |
 | Lua 基线 | 官方 5.5.1 干净源码、归档/文件哈希锁、四项上游修复、有序补丁、生成构建指纹 |
 | module | 每实例独立 Lua state；单例、多例、自动/指定正整数编号；精确名称与组名分开 |
-| 加载 | 最近 `package.lua` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；隐藏原版装载入口 |
+| 加载 | 最近 `package.lua` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；生产禁止 `*_test.lua` 与 `ws.test`；隐藏原版装载入口 |
 | 源码捕获 | 启动时两次扫描整个源码根并比较；运行期间从捕获内容加载；同实例重启复用原捕获字节 |
 | 调度与通信 | 单 worker、协作 coroutine、实例 MQ、异步 call/自动 reply、send、sleep、超时、同实例 self-call |
 | 组路由 | round_robin、least_traffic、least_load；精确目标不可用时不转投其他实例 |
@@ -46,6 +46,9 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 | 配置文件 | YAML/INI、默认对象绑定、点路径和分段；原子更新对象与 shared、手动重载和定时监控，失败保留旧数据 |
 | 日志 | 具名四级日志、自动 module/线程/协程/源码上下文、格式与全局变量、终端/文件输出、按日/小时及大小滚动和归档保留 |
 | 生命周期 | 启动、排空停止、停止后重启；单例失败退避重建；共享数据保留，实例世代变化 |
+| 业务测试 | `ws test`、`ws.test`、私有 owner 单测、真实 RPC fixture、进程隔离、硬超时、断言/清理与基础泄漏检查 |
+| 性能与报告 | `ws bench`、可选离线 HTML/JSON、Lua 指令火焰图、函数耗时散点、运行 trace；报告与采集默认关闭 |
+| 在线诊断 | 显式 `--admin-socket` 开启本地控制，`ws monitor` 限时采集，支持 CPU/RSS/collector 内存阈值 |
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
 
 原生共享树只保存普通数据，不含任何 VM 的 table、字符串对象、闭包或指针。各 VM 的句柄不会全量复制数据；字符串转成普通 Lua string 时仍有本地存储成本。树按发布整份构建，字段索引采用排序键二分查找。被快照持有的旧版本继续计入预算，最后引用实际释放后才返还容量。
@@ -259,14 +262,78 @@ end }
 
 ## 测试与来源
 
-业务侧内置测试入口的设计见 [ws 测试框架设计](ws_test_framework_design.md)：计划以 `ws test` 运行真实框架中的 Lua 用例，默认每条用例独立进程。`ws test` 和 `ws.test` 当前尚未实现。
+`ws test` 让业务测试直接运行在真实框架中，不需要另装 Lua。默认每条 case 一个进程，unit 测试以被测 module 的身份访问私有源码，integration 测试通过真实 RPC 与 fixture 协作。示例见 [examples/testing](examples/testing/ws.test.lua)，完整参数见 [测试 API](docs/api/index.html#system-testing)。
 
-性能与报告扩展见 [ws 性能工具设计](ws_performance_tools_design.md)：规划基准/RPC 压力测试、离线 HTML、Lua 指令采样火焰图、函数耗时曲线、运行时 trace 和基线对比，均为尚未实现的设计。
+生产运行 `ws CONFIG.lua` 时，启动配置、module 入口或 `require` 目标的文件名以 `_test.lua` 结尾就会在执行前被拒绝，报告 `TEST_SOURCE_FORBIDDEN`。配置 state 中正常的 `require`、`loadfile`、`dofile` 文件加载入口也执行同样检查。检查区分大小写，同时检查请求路径和解析后的真实文件名；软链接与业务源码已有缓存不能绕过。生产 `require "ws.test"` 固定报 `TEST_MODE_REQUIRED`，配置 state 中也在查询 `package.loaded`/`package.preload` 前拒绝，业务目录中的同名文件不能替代它。`ws test`、`ws bench` 使用独立测试加载器，允许加载这些测试源码和 `ws.test`。
+
+可运行的正反样例见 [examples/test_loading](examples/test_loading/README.md)，使用 `python3 examples/test_loading/run.py` 一次验证生产拦截与测试模式例外。
+
+源码根中保留测试文件不会使普通应用启动失败；源码捕获仍会读取它们，但生产加载器不编译或执行它们。建议测试文件统一命名为 `*_test.lua`；其他名称（例如 `tests.lua`）不受此后缀规则保护，这项限制也不识别普通 `.lua` 文件中是否含有测试逻辑。
+
+启动配置仍是受信任 Lua，保留 `io`、`load` 等控制能力。上述规则约束正常文件加载入口，不构成操作系统沙箱，也不追踪经 `io` 读取后交给 `load(reader)` 的源码来源。
+
+**报告默认不生成。** `ws test`、`ws bench` 只输出终端结果；显式添加 `--report-dir DIR` 才写入 `DIR/index.html`、`DIR/summary.json` 及按需的 case/profile 产物，不额外创建 run-id 子目录。隔离使用的临时配置目录在运行结束后回收。
+
+```sh
+build/bin/ws test --config examples/testing/ws.test.lua
+build/bin/ws test --config examples/testing/ws.test.lua --list
+build/bin/ws test --config examples/testing/ws.test.lua --filter '*::计算金额'
+
+# 显式生成离线报告
+build/bin/ws test --config examples/testing/ws.test.lua --report-dir build/test-report
+
+# 基准：每个独立 repetition 内预热、重复测量，默认不写文件
+build/bin/ws bench --config examples/testing/ws.test.lua
+build/bin/ws bench --config examples/testing/ws.test.lua --report-dir build/bench-report
+
+# 诊断轮与正常性能基线分开；选择一种采集模式
+build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples --report-dir build/flame-report
+build/bin/ws test --config examples/testing/ws.test.lua --profile calls --report-dir build/calls-report
+```
+
+Lua 火焰图使用指令样本，不能当作完整 CPU 栈采样；函数耗时曲线来自详细调用事件，可切换逐次调用及 1 秒窗口 mean/P50/P95。elapsed、on-worker 和可用的 thread CPU 分开显示，尾调用替换/不完整调用不混入完整调用曲线。采集/导出有固定容量，超限标记 PARTIAL；需要完整结果时加 `--require-complete-profile`。P99 要求每窗口至少 1000 个完整调用，当前导出上限 256 条达不到该门槛，因此不画该曲线，不用少量样本制造尾延迟结论。完整分配/GC 分析和原生 CPU 栈采样仍待扩展。
+
+测试清单支持 `seed`（默认 1，范围 0..2147483647），启动每个测试 VM 时初始化 `math.randomseed`，报告记录环境、场景和数据摘要。无 profiler 的基准结果可用 `ws report` 做保守对比；至少需要各 3 次独立 repetition，缺元数据、数据不同或噪声过大时返回证据不足，不当作通过。
+
+```sh
+# 先显式保存两组相同场景/环境的数据；此处只选择 micro 场景
+build/bin/ws bench --config examples/testing/ws.test.lua --filter 'app/*::bench::*' --report-dir build/bench-baseline
+# 修改被测业务代码后，保持输入、运行环境和参数一致
+build/bin/ws bench --config examples/testing/ws.test.lua --filter 'app/*::bench::*' --report-dir build/bench-current
+
+# 默认只读并输出终端比较，不生成新文件
+build/bin/ws report build/bench-current --baseline build/bench-baseline
+# 显式生成比较报告；双门槛目前只支持 micro ns/op
+build/bin/ws report build/bench-current --baseline build/bench-baseline \
+  --max-regression-percent 5 --min-regression-ns 100 --report-dir build/bench-compare
+```
+
+未配置双门槛只说明结果可比较，不宣称性能达标；确认回归返回 1，格式/基础设施错误返回 2，环境或样本不足返回 3。比较 ws/Lua 实现升级时显式使用 `--compare-variable runtime`；默认 `code` 要求相同 ws 二进制与 ABI。RPC 吞吐可展示比较，但不能套用 ns/op 门禁。
+
+生产 runtime 与测试 executor、普通 loader 与 mock loader 分别编译，普通业务执行不创建测试宿主、CaseContext 或测试 guard，生产 require 路径没有 override 查询。未启用 admin socket 时不安装在线控制 hook；通用诊断空检查仍存在，不宣称所有诊断代码零开销。需要在线采集时显式启用本地控制：
+
+```sh
+# 终端一：正常业务运行，显式启用本地 Unix socket
+build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.lua
+
+# 终端二：默认只显示终端采集结果
+build/bin/ws monitor --socket /tmp/ws-app.sock --duration-ms 1000
+# 按单次观测时长筛慢函数，未指定 profile 时自动选择 calls
+build/bin/ws monitor --socket /tmp/ws-app.sock --slow-ms 10 --duration-ms 1000
+# 显式保存报告，阈值只停止采集，不终止业务
+build/bin/ws monitor --socket /tmp/ws-app.sock --profile calls --duration-ms 1000 \
+  --max-cpu-percent 90 --max-rss-mb 512 --max-profile-mb 16 --report-dir build/online-profile
+```
+
+admin socket 为 0600，拒绝覆盖已有路径。启用后增加 COUNT 安全点和控制轮询开销；长 Lua 循环能在安全点处理请求，任意不可返回的 C 调用或原生阻塞期间无法响应采集启动/停止。慢函数输出将完整调用最大时长与尚未完成的观测窗口分开，累计多次调用不等于单次慢调用。CPU 阈值以进程总 CPU、单核满载 100% 计；RSS 是进程当前驻留内存；collector 内存上限与控制 Lua/响应缓冲分别计算。RSS/profile 内存告警停采时先释放 collector，再返回带 `snapshot_omitted_for_memory=true` 的小 PARTIAL 结果，优先减少服务内存占用。详细范围见 [诊断 API](docs/api/index.html#system-diagnostics)。
+
+后续完整目标和当前落地边界见 [ws 测试框架设计](ws_test_framework_design.md)、[ws 性能工具设计](ws_performance_tools_design.md)。
 
 - [tests/test_runtime.py](tests/test_runtime.py)：独立进程黑盒验收，覆盖通信、队列、加载边界、共享数据、监督与错误路径。
 - [tests/test_shared.c](tests/test_shared.c)：跨 VM、并发 publish/acquire、快照回收、预算、世代和 Lua 分配失败注入。
 - [tests/test_log.py](tests/test_log.py)、[tests/test_log.c](tests/test_log.c)：日志筛选、上下文、输出路由、文件滚动与保留、I/O 失败、并发完整行和 Lua 分配失败清理。
 - [tests/test_loader.c](tests/test_loader.c)：目录继承、来源鉴权、缓存、软链接、声明解析和重启源码固定。
+- [tests/test_testing.py](tests/test_testing.py)：真实 owner 测试、mock 权限、sticky 断言、fixture、watchdog、后台错误/泄漏、可选报告与 benchmark。
 - [tests/test_hot_model.lua](tests/test_hot_model.lua)：热更新语义模型。手工 FunctionID/依赖/Cell 是实验输入；不表示业务源码已能热更。
 - [vendor/lua/upstream.lock](vendor/lua/upstream.lock)：官方源码/测试归档 SHA-256 与逐文件清单。
 - [patches/lua/series.json](patches/lua/series.json)：四项上游修复的顺序、来源提交与补丁哈希；官方 [5.5.1 bug 记录](https://www.lua.org/bugs.html#5.5.1)。

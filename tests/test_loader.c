@@ -309,10 +309,79 @@ static void test_unclassified_and_outside(void) {
     remove_tree(root);
 }
 
+static int forbidden_test_native(lua_State *L, const char *name, void *context) {
+    if (strcmp(name, "ws.test")) return 0;
+    ++*(int *)context;
+    lua_newtable(L);
+    return 1;
+}
+
+static void test_production_test_sources_forbidden(void) {
+    char root[] = "/tmp/ws-loader-test-guard-XXXXXX";
+    CHECK(mkdtemp(root) != NULL);
+    directory(root, "a");
+    directory(root, "ws");
+    write_file(root, "a/package.lua", "return {module='a'}\n");
+    write_file(root, "ws/package.lua", "return {public=true}\n");
+    write_file(root, "a/unsafe_test.lua", "_G.forbidden_test_executed=true; error('TEST_FILE_EXECUTED')\n");
+    write_file(root, "a/plain.lua", "_G.plain_runs=(_G.plain_runs or 0)+1; return {safe=true}\n");
+    write_file(root, "a/indirect.lua", "return require 'unsafe_test'\n");
+    write_file(root, "ws/test.lua", "_G.forbidden_test_executed=true; return {}\n");
+    write_file(root, "a/main.lua",
+        "local plain=require 'plain'\n"
+        "return {direct=function() return require 'unsafe_test' end,\n"
+        " indirect=function() return require 'indirect' end,\n"
+        " target_alias=function() return require 'safe_alias' end,\n"
+        " cached_alias=function() return require 'plain_test' end,\n"
+        " test_library=function() return require 'ws.test' end,\n"
+        " normal=function() return plain.safe end}\n");
+    char alias[4096];
+    path_for(alias, root, "a/safe_alias.lua");
+    CHECK(symlink("unsafe_test.lua", alias) == 0);
+    path_for(alias, root, "a/plain_test.lua");
+    CHECK(symlink("plain.lua", alias) == 0);
+    char error[1024];
+    WsLoader *loader = ws_loader_create(root, "a", error, sizeof(error));
+    CHECK(loader != NULL);
+    lua_State *L = new_state(loader);
+    /* Test files may coexist with production code, without preventing startup. */
+    entry(L, loader, "a/main.lua");
+    function(L, "normal");
+    CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    CHECK(lua_toboolean(L, -1));
+    lua_pop(L, 1);
+    const char *blocked_entries[] = {"a/unsafe_test.lua", "a/safe_alias.lua", "a/plain_test.lua"};
+    for (size_t i = 0; i < sizeof(blocked_entries) / sizeof(blocked_entries[0]); ++i) {
+        CHECK(ws_loader_load_entry(L, loader, blocked_entries[i]) != LUA_OK);
+        CHECK(strstr(lua_tostring(L, -1), "TEST_SOURCE_FORBIDDEN") != NULL);
+        lua_pop(L, 1);
+    }
+    call_error(L, "direct", "TEST_SOURCE_FORBIDDEN");
+    call_error(L, "indirect", "TEST_SOURCE_FORBIDDEN");
+    call_error(L, "target_alias", "TEST_SOURCE_FORBIDDEN");
+    call_error(L, "cached_alias", "TEST_SOURCE_FORBIDDEN");
+    /* Local ws/test.lua and a custom native resolver must both stay unreachable. */
+    call_error(L, "test_library", "TEST_MODE_REQUIRED");
+    int native_calls = 0;
+    ws_loader_set_native(loader, forbidden_test_native, &native_calls);
+    call_error(L, "test_library", "TEST_MODE_REQUIRED");
+    CHECK(native_calls == 0);
+    lua_getglobal(L, "forbidden_test_executed");
+    CHECK(lua_isnil(L, -1));
+    lua_pop(L, 1);
+    lua_getglobal(L, "plain_runs");
+    CHECK(lua_tointeger(L, -1) == 1);
+    lua_pop(L, 1);
+    lua_close(L);
+    ws_loader_destroy(loader);
+    remove_tree(root);
+}
+
 int main(void) {
     test_runtime_capture();
     test_invalid_declarations();
     test_unclassified_and_outside();
+    test_production_test_sources_forbidden();
     printf("loader: %d checks passed\n", checks);
     return 0;
 }

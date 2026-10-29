@@ -1,6 +1,16 @@
 # ws 业务测试框架设计
 
-状态：设计提案，尚未实现。本文中的 `ws test`、`ws.test` 及测试清单字段均为拟议接口，不是当前可调用 API。基准测试、火焰图、函数耗时曲线和报告扩展见 [性能工具设计](ws_performance_tools_design.md)。
+状态：首轮实现已落地。当前可调用接口以 [HTML API](docs/api/index.html#system-testing) 为准；本文保留完整设计目标，尚未交付的部分见下表。基准测试、火焰图、函数耗时曲线和报告扩展见 [性能工具设计](ws_performance_tools_design.md)。
+
+| 当前状态 | 范围 |
+| --- | --- |
+| 已实现 | `ws test/ws.test`、清单准备/发现/筛选、每 case 进程、真实 owner VM 与 fixture/RPC、hooks/断言/defer、mock_import/write_file、父 watchdog、后台错误和基础任务/MQ/shared lease 泄漏检查 |
+| 已实现 | 显式 `--report-dir DIR` 的离线 HTML/JSON，benchmark 和可选 profiler；`ws report` 的保守基线对比/显式 micro 双阈值门禁；**不传报告参数不生成报告文件** |
+| 继续扩展 | 更完整的资源原因链/创建链、通用 task cancellation、并行、JUnit、虚拟时间、覆盖率、根外测试源码、高级统计/更多指标的性能门禁 |
+
+测试 executor 以编译开关单独实例化同一 runtime 核心，普通生产 runtime 不包含 CaseContext/测试 guard。mock loader 也独立编译，生产 require 路径没有 override registry/lookup。原文中的完整因果字段、报告字段与资源图是后续目标，不能把基础 observer 当成已经实现全部持有链诊断。
+
+生产运行 `ws CONFIG.lua` 时禁止执行文件名以 `_test.lua` 结尾的启动配置、module 入口和依赖，抛 `TEST_SOURCE_FORBIDDEN`；请求路径和规范化真实路径均检查，且在业务缓存命中前执行。配置 state 的正常 `require`、`loadfile`、`dofile` 文件加载也受此后缀约束。生产 `require "ws.test"` 在原生解析器和文件回退前固定抛 `TEST_MODE_REQUIRED`，配置 state 在查询 `package.loaded`/`package.preload` 前同样拒绝。`ws test/ws bench` 使用专用测试加载器，允许上述测试文件与库。源码捕获仍保留测试文件，目录里有测试文件不会导致整个源码根被拒绝。该规则区分大小写，只覆盖 `_test.lua` 后缀，不识别其他命名文件的测试内容。启动配置仍受信任；这些正常加载入口检查不是操作系统沙箱，不追踪经 `io` 读取后交给 `load(reader)` 的源码来源。
 
 ## 1. 决策与目标
 
@@ -109,6 +119,7 @@ return {
 - 测试清单的 `start` 按列表顺序逐个创建实例，并等待当前实例 READY 后再启动下一项；启动依赖必须前置，例如 config → db → order。该顺序是测试装配行为；当前生产配置的 start 仅批量创建 VM、排入 init，并不提供同样的 READY 顺序保证。业务生产启动顺序仍需单独验证。
 - 所有替代定义在创建任何实例前确定。不能在 `before_each` 才替换一个已经运行、已缓存依赖的服务。
 - `files` 首版是显式列表；后续可增加受约束的文件发现，但每个测试文件必须能确定唯一 owner 和模式。
+- 测试文件推荐使用 `*_test.lua` 命名，使生产加载器阻止误执行；测试执行器允许此后缀，但仍执行目录归属与来源鉴权。
 
 测试清单是受信任的本地开发配置。它应只构造配置数据；测试模式不是能隔离任意原生扩展和任意操作系统访问的安全沙箱。清单和 `runtime.lua` 本身都是需要执行的 Lua 文件，因此它们也必须在受父进程 watchdog 保护的准备子进程中执行，不能先在父进程装载再开始计时。
 
@@ -316,11 +327,13 @@ ws test --config ws.test.lua --filter 'order/tests/*::*计算*'
 ws test --config ws.test.lua --timeout-ms 10000 --report-dir build/test-results
 ```
 
-`--config` 默认 `ws.test.lua`；`--filter` 使用完整 case ID 的 glob，避免名称相同的用例混淆；`--timeout-ms` 为默认执行预算的命令行覆盖，正整数且不得为无限。后续增加 `--jobs N`、固定随机 seed 和 JUnit 输出。
+`--config` 默认 `ws.test.lua`；`--filter` 使用完整 case ID 的 glob，避免名称相同的用例混淆；`--timeout-ms` 为默认执行预算的命令行覆盖，正整数且不得为无限。后续增加 `--jobs N` 和 JUnit 输出。
+
+当前清单已支持 `seed=1`（默认，范围 0..2147483647），每个测试 VM 启动时初始化独立 PRNG 的 `math.randomseed(seed)`。seed 记录到报告 environment/scenario，固定 seed 不代表调度已能确定性重放。并行、失败重跑及 JUnit 仍为后续。
 
 退出码：0 表示所选用例全部通过或明确 skip；1 表示断言、测试异常、测试文件收集错误、timeout、泄漏或子进程崩溃；2 表示命令/清单错误或无法启动子进程、写报告等基础设施错误。筛选后没有用例也返回 2，避免拼错 filter 得到假绿。
 
-父子进程使用独立控制管道传递有版本的结构化消息，不解析 stdout 中的 `OK`。stdout/stderr 单独捕获为日志；最终通过必须同时满足：完整结果、清理完成、正常退出、无后台失败。
+父子进程使用独立控制管道传递有版本的结构化消息，不解析 stdout 中的 `OK`。stdout/stderr 单独捕获为日志；最终通过必须同时满足：完整结果、清理完成、正常退出、无后台失败。**默认仅终端输出，不写报告；显式 `--report-dir DIR` 才生成 `DIR/index.html`、`DIR/summary.json` 与 case/profile 产物。**
 
 JSON 报告至少包含：协议版本、ws/Lua 构建指纹、源码指纹、case ID、owner/mode、阶段、状态、耗时、断言/业务/清理错误、泄漏摘要和日志 artifact 路径。状态区分 `PASS/FAIL/ERROR/SKIP/TIMEOUT/LEAK/CRASH`，收集错误单独标注 phase。
 
@@ -371,14 +384,14 @@ JSON 报告至少包含：协议版本、ws/Lua 构建指纹、源码指纹、ca
 
 ### P3：扩展
 
-增加 `--jobs`、JUnit、稳定 seed 记录和失败重跑。再评估虚拟时间、task join helper、覆盖率及根外测试源码挂载。
+增加 `--jobs`、JUnit和失败重跑。稳定 seed 初始化与记录已实现；虚拟时间、task join helper、覆盖率及根外测试源码挂载仍待扩展。
 
 性能与报告按 [性能工具设计](ws_performance_tools_design.md) 单独分阶段交付：先补离线测试 HTML 和 benchmark，再做 runtime trace、Lua 火焰图、详细函数耗时曲线与基线对比。benchmark 的一个 repetition 复用同一进程反复测量，与正确性测试的每 case 进程隔离规则区分。
 
 虚拟时间必须先把当前分散的 scheduler/RPC/sleep/restart 单调时钟接到统一 RuntimeClock；它不自动控制日志墙钟、真实文件更新、原生阻塞调用或未来 NIO。首版不承诺完全确定性的调度重放。
 
-## 14. 本次设计的落地边界
+## 14. 当前落地边界
 
-本次仅形成设计，没有增加 CLI、测试运行代码或可调用 `ws.test`。正式实现时，应把上述 API 从提案转为 HTML 参考文档，并按 P1/P2 验收矩阵交付。
+已增加 CLI、Lua 测试库、受监督执行器、基准与按需报告，已同步 HTML API 文档。P1/P2 的业务编写路径可用；资源观察仍是任务/MQ/shared lease 等基础范围，完整原因链与所有原生资源适配器不在首轮交付中。
 
 开发者最终的正常流程应为：在 module 自己的 tests 目录写 Lua 用例 → `ws test --filter ...` 本地运行 → CI 执行完整 `ws test`。框架自身继续运行现有 `make test`、sanitizer 和原生故障注入测试，两者覆盖不同层次。

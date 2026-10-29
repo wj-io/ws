@@ -52,6 +52,9 @@ struct WsLoader {
     Capture capture;
     WsNativeRequire native;
     void *native_context;
+#ifdef WS_LOADER_TESTING
+    unsigned char override_key;
+#endif
     char error[1024];
 };
 
@@ -92,6 +95,16 @@ static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
 }
+
+#ifndef WS_LOADER_TESTING
+static bool test_source_path(const char *path) {
+    const char *name = base_name(path);
+    size_t length = strlen(name);
+    static const char suffix[] = "_test.lua";
+    return length >= sizeof suffix - 1 &&
+           !memcmp(name + length - (sizeof suffix - 1), suffix, sizeof suffix - 1);
+}
+#endif
 
 static void source_free(Source *source) {
     free(source->relative);
@@ -618,6 +631,43 @@ static Source *find_relative(WsLoader *loader, const char *relative) {
     return NULL;
 }
 
+const char *ws_loader_source_owner(const WsLoader *loader, const char *relative_path) {
+    if (!loader || !relative_path) return NULL;
+    Source *source = find_relative((WsLoader *)loader, relative_path);
+    return source && !source->declaration && !source->public_scope ? source->owner : NULL;
+}
+
+static void fingerprint_bytes(uint64_t *hash, const void *bytes, size_t length) {
+    const unsigned char *input = bytes;
+    for (size_t i = 0; i < length; ++i) {
+        *hash ^= input[i];
+        *hash *= UINT64_C(1099511628211);
+    }
+    /* Field separator; string and data lengths are included by callers. */
+    *hash ^= 255;
+    *hash *= UINT64_C(1099511628211);
+}
+
+uint64_t ws_loader_fingerprint(const WsLoader *loader) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    if (!loader) return hash;
+    for (size_t i = 0; i < loader->capture.count; ++i) {
+        const Source *source = &loader->capture.files[i];
+        fingerprint_bytes(&hash, source->relative, strlen(source->relative));
+        fingerprint_bytes(&hash, source->canonical, strlen(source->canonical));
+        unsigned char flags = (unsigned char)((source->declaration ? 1 : 0) |
+                                             (source->public_scope ? 2 : 0));
+        fingerprint_bytes(&hash, &flags, 1);
+        fingerprint_bytes(&hash, source->owner ? source->owner : "",
+                          source->owner ? strlen(source->owner) : 0);
+        char length[32];
+        int written = snprintf(length, sizeof length, "%zu", source->length);
+        fingerprint_bytes(&hash, length, (size_t)written);
+        fingerprint_bytes(&hash, source->bytes, source->length);
+    }
+    return hash;
+}
+
 static Source *caller_source(lua_State *L, WsLoader *loader) {
     lua_Debug frame;
     for (int level = 0; lua_getstack(L, level, &frame); ++level) {
@@ -737,6 +787,14 @@ static Source *resolve(lua_State *L, WsLoader *loader,
 }
 
 static int load_source(lua_State *L, WsLoader *loader, Source *source) {
+#ifndef WS_LOADER_TESTING
+    /* Check both spellings before the cache: neither a normal symlink to a
+     * test file nor a test-named alias to an already-cached source is allowed. */
+    if (test_source_path(source->relative) || test_source_path(source->canonical)) {
+        lua_pushfstring(L, "TEST_SOURCE_FORBIDDEN: %s", source->relative);
+        return LUA_ERRRUN;
+    }
+#endif
     /* Permission has already been checked. Cache is private to this VM. */
     lua_rawgetp(L, LUA_REGISTRYINDEX, loader);
     if (!lua_istable(L, -1)) {
@@ -756,6 +814,21 @@ static int load_source(lua_State *L, WsLoader *loader, Source *source) {
         return LUA_OK;
     }
     lua_pop(L, 1);
+#ifdef WS_LOADER_TESTING
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &loader->override_key);
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, source->canonical);
+        if (!lua_isnil(L, -1)) {
+            lua_remove(L, -2);
+            lua_pushvalue(L, -1);
+            lua_setfield(L, cache, source->canonical);
+            lua_remove(L, cache);
+            return LUA_OK;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+#endif
     lua_pushlightuserdata(L, loader);
     lua_setfield(L, cache, source->canonical);
     int status = luaL_loadbufferx(L, source->bytes, source->length,
@@ -777,12 +850,76 @@ static int load_source(lua_State *L, WsLoader *loader, Source *source) {
     return LUA_OK;
 }
 
+#ifdef WS_LOADER_TESTING
+int ws_loader_mock_import(lua_State *L, WsLoader *loader, const char *name,
+                          int replacement_index, int setup_allowed) {
+    int top = lua_gettop(L);
+    replacement_index = lua_absindex(L, replacement_index);
+    if (!loader || !name || !strncmp(name, "ws.", 3))
+        return luaL_error(L, "TEST_IMPORT_FORBIDDEN: native imports cannot be replaced");
+    if (lua_isnoneornil(L, replacement_index))
+        return luaL_error(L, "TEST_IMPORT_ARGUMENT: replacement cannot be nil");
+    /* The trusted test method is a factory frame, not the requesting business
+     * owner. Skip that exact builtin only; every other unknown Lua frame still
+     * terminates origin resolution instead of borrowing a distant privilege. */
+    Source *caller = NULL;
+    lua_Debug frame;
+    for (int level = 0; lua_getstack(L, level, &frame); ++level) {
+        if (!lua_getinfo(L, "St", &frame)) break;
+        if (!strcmp(frame.what, "C")) continue;
+        if (!strcmp(frame.source, "@builtin/ws/test.lua")) {
+            /* A tail caller's origin has been erased. Never borrow a more
+             * distant owner after a public helper tail-calls the Lua bridge. */
+            if (frame.istailcall)
+                return luaL_error(L, "IMPORT_NOT_ALLOWED: mock caller erased by tail call");
+            continue;
+        }
+        for (size_t i = 0; i < loader->capture.count; ++i) {
+            Source *source = &loader->capture.files[i];
+            if (!source->declaration && !strcmp(source->source_tag, frame.source)) {
+                caller = source;
+                break;
+            }
+        }
+        break;
+    }
+    if (!caller) return luaL_error(L, "IMPORT_NOT_ALLOWED: unknown mock caller origin");
+    Source *target = resolve(L, loader, caller, name);
+    if (!setup_allowed) return luaL_error(L, "TEST_IMPORT_SETUP_REQUIRED");
+    lua_rawgetp(L, LUA_REGISTRYINDEX, loader);
+    if (!lua_istable(L, -1)) return luaL_error(L, "LOADER_NOT_INSTALLED");
+    lua_getfield(L, -1, target->canonical);
+    if (!lua_isnil(L, -1))
+        return luaL_error(L, "TEST_IMPORT_ALREADY_LOADED: %s", target->relative);
+    lua_settop(L, top);
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &loader->override_key);
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_rawsetp(L, LUA_REGISTRYINDEX, &loader->override_key);
+    }
+    lua_getfield(L, -1, target->canonical);
+    if (!lua_isnil(L, -1)) return luaL_error(L, "TEST_IMPORT_CONFLICT: %s", target->relative);
+    lua_pop(L, 1);
+    lua_pushvalue(L, replacement_index);
+    lua_setfield(L, -2, target->canonical);
+    lua_settop(L, top);
+    return 0;
+}
+#endif
+
 static int controlled_require(lua_State *L) {
     WsLoader *loader = lua_touserdata(L, lua_upvalueindex(1));
     luaL_checktype(L, 1, LUA_TSTRING);
     size_t length;
     const char *name = luaL_checklstring(L, 1, &length);
     if (strlen(name) != length) return luaL_error(L, "INVALID_IMPORT_NAME: embedded NUL");
+#ifndef WS_LOADER_TESTING
+    /* Reserved even for embedders with their own native resolver, and never
+     * fall back to a same-named business Lua file in production. */
+    if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
+#endif
     if (loader->native) {
         int before = lua_gettop(L);
         int found = loader->native(L, name, loader->native_context);

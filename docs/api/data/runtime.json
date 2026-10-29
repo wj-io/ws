@@ -11,7 +11,9 @@
       "summary": "读取配置并运行单 worker、多独立 VM 的框架进程。",
       "description": [
         "Lua 5.5.1 已静态链接到 ws。部署只需要 ws、应用源码及配置，不需要系统 Lua 解释器。配置文件通过独立的控制 Lua state 执行，然后创建业务实例。",
-        "当前执行器在任务、等待和队列耗尽后退出，不是持续监听网络的 daemon。--max-steps 限制调度轮次，不限制单个 Lua/C 调用的 CPU 时间，也不能抢占长循环。"
+        "当前执行器在任务、等待和队列耗尽后退出，不是持续监听网络的 daemon。--max-steps 限制调度轮次，不限制单个 Lua/C 调用的 CPU 时间，也不能抢占长循环。",
+        "生产配置文件自身的文件名或 realpath 后的真实文件名以 _test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
+        "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 _test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -20,7 +22,7 @@
           "name": "CONFIG.lua",
           "type": "文件路径",
           "required": true,
-          "description": "返回配置 table 的 Lua 文本文件；相对路径基于启动 ws 时的工作目录。只能提供一个配置文件。"
+          "description": "返回配置 table 的 Lua 文本文件；相对路径基于启动 ws 时的工作目录。只能提供一个配置文件。文件名与真实文件名均不能以 _test.lua 结尾。"
         },
         {
           "name": "--max-steps N",
@@ -57,11 +59,20 @@
         {
           "code": "OUT_OF_MEMORY",
           "description": "无法创建进程级 Registry、Lua state 或其他原生资源。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN",
+          "description": "启动配置、module 入口/依赖或配置的正常文件加载目标，其请求/真实文件名以 _test.lua 结尾，拒绝执行。loadfile 返回 nil,error；dofile/require 抛错。未处理错误导致配置/启动失败时退出码为1。"
+        },
+        {
+          "code": "TEST_MODE_REQUIRED",
+          "description": "生产业务或启动配置 require ws.test；配置中已缓存或预载同名值也不放行。"
         }
       ],
       "notes": [
         "所有时长单位均为毫秒，sleep 和 RPC 期限采用单调时钟。",
-        "默认 make 仅生成 build/bin/ws。内部解释器 build/tools/lua 仅在测试时按需构建。"
+        "默认 make 仅生成 build/bin/ws。内部解释器 build/tools/lua 仅在测试时按需构建。",
+        "启动配置仍是受信任 Lua，保留 io/load 等能力；正常文件入口检查不是操作系统沙箱，不追踪经 io 读取后交给 load(reader) 的源码来源。"
       ],
       "examples": [
         {
@@ -169,7 +180,9 @@
       "summary": "定义源码根、模块集合、启动列表和进程级共享数据。",
       "description": [
         "配置文件必须返回 table，运行于受信任的控制 state。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。",
-        "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。"
+        "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。",
+        "生产配置的 require/loadfile/dofile 正常文件加载入口同样禁止请求路径或真实路径的文件名以 _test.lua 结尾；配置 require ws.test 在读取 package.loaded/package.preload 前拒绝。",
+        "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -238,10 +251,20 @@
         {
           "code": "Lua 参数/配置执行错误",
           "description": "配置未返回 table，modules/start 类型不正确，或字段 Lua 类型不符；通常报告原始 Lua 错误，不统一加 INVALID_CONFIG 前缀。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN",
+          "description": "生产启动配置本身，或配置通过 require/loadfile/dofile 加载的 Lua 文件，其请求/真实文件名以 _test.lua 结尾，拒绝执行。 loadfile 返回 nil,error，dofile/require 与文件搜索器抛错。"
+        },
+        {
+          "code": "TEST_MODE_REQUIRED",
+          "description": "配置 require ws.test，即使 package.loaded/package.preload 已登记同名值也拒绝。"
         }
       ],
       "notes": [
-        "完整配置示例见仓库 examples/demo/runtime.lua。所有配置字段的当前默认值以这里及对应细分条目为准。"
+        "完整配置示例见仓库 examples/demo/runtime.lua。所有配置字段的当前默认值以这里及对应细分条目为准。",
+        "生产启动配置不能以 _test.lua 结尾，软链接的真实目标同样检查；受信任控制 state 的其他能力不因此成为安全沙箱。",
+        "控制 state 保留 io/load 等能力；这些检查不追踪经 io 读取并交给 load(reader) 的任意源码，也不把受信任配置变为操作系统沙箱。"
       ],
       "examples": [
         {
@@ -269,7 +292,7 @@
           "name": "entry_script",
           "type": "string",
           "required": true,
-          "description": "相对 source_root 的业务入口路径，如 room/main.lua；入口归属必须等于此定义名，不能是 public。"
+          "description": "相对 source_root 的业务入口路径，如 room/main.lua；入口归属必须等于此定义名，不能是 public。生产执行时，请求路径或真实路径的文件名以 _test.lua 结尾会报 TEST_SOURCE_FORBIDDEN。"
         },
         {
           "name": "instance_mode",
@@ -369,6 +392,10 @@
         {
           "code": "BAD_PAYLOAD",
           "description": "startup_args 包含不可编码值，或超出编码大小/深度/节点数限制。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN",
+          "description": "创建生产实例时入口或其依赖的请求/真实文件名以 _test.lua 结尾，拒绝加载；区分大小写。"
         }
       ],
       "notes": [
@@ -741,7 +768,8 @@
       "summary": "从封存源码集合或固定 runtime 库中装载可见脚本。",
       "description": [
         "框架替换全局 require，保留 ws.module、ws.shared、ws.log 与 ws.conf 固定入口。普通脚本先解析真实文件与生效 package.lua，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。",
-        "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。"
+        "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。",
+        "生产 require 在原生解析器和文件回退之前拒绝保留名 ws.test，抛 TEST_MODE_REQUIRED。源码目标通过归属检查后，请求路径或规范化真实路径的文件名以 _test.lua 结尾时，抛 TEST_SOURCE_FORBIDDEN；区分大小写，在缓存和编译执行前检查，软链接和同真实文件的缓存别名不能绕过。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -792,13 +820,22 @@
         {
           "code": "Lua 编译/执行错误",
           "description": "目标文本源码存在语法错误或顶层执行抛错；不接受二进制 chunk。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN",
+          "description": "生产加载目标的请求文件名或真实文件名以 _test.lua 结尾；包括普通名软链接指向测试文件，以及测试名别名指向已缓存普通源码。"
+        },
+        {
+          "code": "TEST_MODE_REQUIRED",
+          "description": "生产请求 ws.test；不调用自定义原生解析器，也不回退至业务 ws/test.lua。仅 ws test/bench 的测试加载器提供此模块。"
         }
       ],
       "notes": [
         "具体 loader 错误也会包含路径、声明解析、循环装载或 Lua 编译错误；加载时只能执行当前支持的受控文本代码，不支持二进制 chunk。",
         "全局 package/debug/load/loadfile/dofile 和任意原生动态装载入口不向业务暴露。",
         "封存集合创建期还可能因 SOURCE_CHANGED、SOURCE_LIMIT、SOURCE_OUTSIDE_ROOT、SOURCE_PATH_CYCLE、SOURCE_PATH_TOO_LONG 或 INVALID_PACKAGE_DECLARATION 失败；这些发生在创建实例/源码快照时，不是在运行期重新读盘。",
-        "ws.conf 的应用配置是单独的 YAML/INI 数据文件，load/open/reload 会在运行阶段读取当前磁盘内容；这不改变业务 Lua 源码从封存集合加载的规则。"
+        "ws.conf 的应用配置是单独的 YAML/INI 数据文件，load/open/reload 会在运行阶段读取当前磁盘内容；这不改变业务 Lua 源码从封存集合加载的规则。",
+        "测试文件仍可能被源码捕获读取，只有加载执行被禁止；源码根中存在它们不会单独导致捕获失败。此后缀规则不覆盖 tests.lua、test_foo.lua 等其他名称，也不分析普通 Lua 源码中的测试内容。"
       ],
       "examples": [
         {

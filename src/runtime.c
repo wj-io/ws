@@ -4,6 +4,8 @@
 #include "shared/shared.h"
 #include "log/log.h"
 #include "conf/conf.h"
+#include "diagnostics/profiler.h"
+#include "diagnostics/monitor.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -30,16 +32,26 @@ typedef struct Module Module;
 typedef struct Task Task;
 typedef struct Call Call;
 typedef struct Message Message;
+#ifdef WS_RUNTIME_TESTING
+typedef struct TestContext TestContext;
+#endif
 
 enum ModuleState { M_CREATED, M_LOADING, M_STARTING, M_READY, M_QUIESCING, M_CLOSED, M_FAILED };
 enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_DONE };
-enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD };
+enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD
+#ifdef WS_RUNTIME_TESTING
+    , K_TEST
+#endif
+};
 enum Strategy { ROUND_ROBIN, LEAST_TRAFFIC, LEAST_LOAD };
 
 struct Message {
     WsPayload payload;
     Call *call;
     Message *next;
+#ifdef WS_RUNTIME_TESTING
+    bool case_owned;
+#endif
 };
 
 typedef struct Queue {
@@ -79,6 +91,13 @@ struct Module {
     Queue mq;
     WsPayload startup_args;
     Module *next;
+#ifdef WS_RUNTIME_TESTING
+    bool test_host;
+    int test_api_ref;
+    char warning[1024];
+    size_t warning_length;
+    unsigned warning_stage;
+#endif
 };
 
 struct Call {
@@ -108,6 +127,9 @@ struct Task {
     WsPayload args;
     Call *reply, *waiting, *completed;
     Task *next;
+#ifdef WS_RUNTIME_TESTING
+    bool case_owned;
+#endif
 };
 
 struct Runtime {
@@ -124,7 +146,23 @@ struct Runtime {
     size_t instance_count, max_instances;
     bool shutting_down;
     unsigned errors;
+    WsProfiler *profiler;
+    WsMonitor *monitor;
+    lua_State *diagnostic_stack[128];
+    unsigned diagnostic_depth;
+#ifdef WS_RUNTIME_TESTING
+    TestContext *test;
+    Task *executing;
+#endif
 };
+
+#ifdef WS_RUNTIME_TESTING
+#include "testing/runtime_types.inc"
+#else
+#define test_error(rt, where, error) ((void)0)
+#define test_async_guard(L, m) ((void)0)
+#define test_wait_guard(L, m) ((void)0)
+#endif
 
 static const char *state_name(enum ModuleState state) {
     static const char *names[] = {"CREATED", "LOADING", "STARTING", "READY", "QUIESCING", "CLOSED", "FAILED"};
@@ -141,9 +179,14 @@ static uint64_t deadline_after(uint64_t now, uint64_t delay) {
     return delay > UINT64_MAX - now ? UINT64_MAX : now + delay;
 }
 
+static void runtime_observe_coroutine(Module *m, lua_State *co, uint64_t task_id);
+static void runtime_observe_vm_close(Module *m);
+static void runtime_monitor_poll(Runtime *rt);
+
 static void report(Runtime *rt, const char *where, const char *error) {
     fprintf(stderr, "[%s] %s\n", where, error);
     ++rt->errors;
+    test_error(rt, where, error);
 }
 
 static void copy_error(char *out, size_t cap, const char *text) {
@@ -255,6 +298,9 @@ static void remove_call_from_queue(Runtime *rt, Queue *q, Call *call) {
 static void call_settle(Call *call, const char *error) {
     if (!call || call->settled) return;
     call->settled = true;
+    if (call->source->rt->profiler)
+        ws_profiler_event(call->source->rt->profiler, error ? "rpc.error" : "rpc.settle",
+                          call->source->name, call->waiter ? call->waiter->id : 0, call->id);
     if (error) copy_error(call->error, sizeof call->error, error);
     Task *waiter = call->waiter;
     call->waiter = NULL;
@@ -281,6 +327,20 @@ static Task *api_task(lua_State *L, Module *m) {
         luaL_error(L, "NO_MANAGED_TASK: use a framework task for waiting operations");
     return task;
 }
+
+#ifdef WS_RUNTIME_TESTING
+static void test_async_guard(lua_State *L, Module *m) {
+    if (m->rt->test && m->rt->test->micro)
+        luaL_error(L, "TEST_MICRO_ASYNC: use a rpc benchmark for asynchronous operations");
+}
+
+static void test_wait_guard(lua_State *L, Module *m) {
+    test_async_guard(L, m);
+    if (m->rt->test && m->rt->test->nonyield)
+        luaL_error(L, "TEST_PREDICATE_YIELD: predicate must not wait");
+}
+
+#endif
 
 static const char *checked_name(lua_State *L, int index) {
     luaL_checktype(L, index, LUA_TSTRING);
@@ -374,6 +434,7 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
                 d->group.bytes > d->mq_bytes - msg->payload.size - d->group_inflight_bytes)
                 return "BACKPRESSURE";
             queue_push(&d->group, msg);
+            if (rt->profiler) ws_profiler_event(rt->profiler, "mq.group.enqueue", d->name, 0, msg->call ? msg->call->id : 0);
             ++rt->accepted;
             return NULL;
         }
@@ -397,6 +458,7 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
         msg->call->destination_incarnation = m->incarnation;
     }
     queue_push(&m->mq, msg);
+    if (rt->profiler) ws_profiler_event(rt->profiler, "mq.instance.enqueue", m->name, 0, msg->call ? msg->call->id : 0);
     d->last_serial = m->serial;
     update_traffic(m);
     m->traffic += (double)msg->payload.size;
@@ -448,6 +510,7 @@ static int initialize_thread(lua_State *L) {
     task->co = lua_newthread(L);
     *(Task **)lua_getextraspace(task->co) = task;
     task->co_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    runtime_observe_coroutine(task->module, task->co, task->id);
     lua_pushcfunction(task->co, task_entry);
     return 0;
 }
@@ -462,6 +525,10 @@ static Task *new_task(Module *m, enum TaskKind kind, WsPayload *args, Call *repl
     task->module = m;
     task->id = ++rt->next_task;
     task->kind = kind;
+#ifdef WS_RUNTIME_TESTING
+    task->case_owned = rt->executing && rt->executing->case_owned;
+    if (kind == K_TEST) task->case_owned = true;
+#endif
     task->state = T_READY;
     task->co_ref = LUA_NOREF;
     task->fn_ref = LUA_NOREF;
@@ -492,7 +559,24 @@ static Task *new_task(Module *m, enum TaskKind kind, WsPayload *args, Call *repl
     rt->tasks_tail = task;
     ++m->active;
     if (consumer) ++m->consumer_active;
+    if (rt->profiler) ws_profiler_event(rt->profiler, "task.create", m->name, task->id, reply ? reply->id : 0);
     return task;
+}
+
+static void close_task_thread(Task *task) {
+#ifdef WS_RUNTIME_TESTING
+    int previous = lua_status(task->co);
+    char original[1024];
+    snprintf(original, sizeof original, "%s", previous > LUA_YIELD ? lua_error_text(task->co) : "");
+#endif
+    int status = lua_closethread(task->co, task->module->L);
+#ifdef WS_RUNTIME_TESTING
+    if (status != LUA_OK && !(previous > LUA_YIELD && status == previous &&
+                             !strcmp(original, lua_error_text(task->co))))
+        test_error(task->rt, "coroutine.close", lua_error_text(task->co));
+#else
+    (void)status;
+#endif
 }
 
 static void task_free(Task *task, bool close_thread) {
@@ -509,7 +593,8 @@ static void task_free(Task *task, bool close_thread) {
         if (m->sessions) --m->sessions;
         call_release(task->rt, call);
     }
-    if (close_thread && !task->co_closed && task->co && m->L) (void)lua_closethread(task->co, m->L);
+    if (close_thread && !task->co_closed && task->co && m->L) close_task_thread(task);
+    if (task->rt->profiler && task->co) ws_profiler_unregister_coroutine(task->rt->profiler, task->co);
     if (task->co) *(Task **)lua_getextraspace(task->co) = NULL;
     if (task->co_ref != LUA_NOREF && m->L) luaL_unref(m->L, LUA_REGISTRYINDEX, task->co_ref);
     if (task->fn_ref != LUA_NOREF && m->L)
@@ -558,6 +643,7 @@ static int api_call_continue(lua_State *L, int status, lua_KContext context) {
 
 static int call_impl(lua_State *L, bool explicit_timeout) {
     Module *m = api_module(L);
+    test_wait_guard(L, m);
     Task *task = api_task(L, m);
     if (!lua_isyieldable(L)) return luaL_error(L, "NOT_YIELDABLE: module.call");
     int offset = explicit_timeout ? 1 : 0;
@@ -575,6 +661,9 @@ static int call_impl(lua_State *L, bool explicit_timeout) {
     Message *msg = calloc(1, sizeof *msg);
     Call *call = calloc(1, sizeof *call);
     if (!msg || !call) { free(msg); free(call); return luaL_error(L, "OUT_OF_MEMORY"); }
+#ifdef WS_RUNTIME_TESTING
+    msg->case_owned = task->case_owned;
+#endif
     char error[256];
     if (!ws_payload_encode(L, 3 + offset, lua_gettop(L) - 2 - offset,
                            m->def->max_payload, &msg->payload, error, sizeof error)) {
@@ -597,6 +686,7 @@ static int call_impl(lua_State *L, bool explicit_timeout) {
     }
     ++m->sessions;
     ++m->rt->rpc_started;
+    if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "rpc.begin", m->name, task->id, call->id);
     task->waiting = call;
     task->deadline = deadline_after(clock_ms(), timeout);
     task->state = T_RPC;
@@ -609,11 +699,15 @@ static int api_call_timeout(lua_State *L) { return call_impl(L, true); }
 
 static int api_send(lua_State *L) {
     Module *m = api_module(L);
+    test_async_guard(L, m);
     const char *target = checked_name(L, 1);
     const char *protocol = checked_name(L, 2);
     if (strcmp(protocol, "lua")) return luaL_error(L, "UNSUPPORTED_PROTOCOL");
     Message *msg = calloc(1, sizeof *msg);
     if (!msg) return luaL_error(L, "OUT_OF_MEMORY");
+#ifdef WS_RUNTIME_TESTING
+    msg->case_owned = m->rt->executing && m->rt->executing->case_owned;
+#endif
     char error[256];
     if (!ws_payload_encode(L, 3, lua_gettop(L) - 2, m->def->max_payload,
                            &msg->payload, error, sizeof error)) {
@@ -638,11 +732,13 @@ static int api_sleep_continue(lua_State *L, int status, lua_KContext context) {
 
 static int api_sleep(lua_State *L) {
     Module *m = api_module(L);
+    test_wait_guard(L, m);
     Task *task = api_task(L, m);
     if (!lua_isyieldable(L)) return luaL_error(L, "NOT_YIELDABLE: module.sleep");
     lua_Integer n = luaL_checkinteger(L, 1);
     luaL_argcheck(L, n >= 0, 1, "sleep must be nonnegative milliseconds");
     task->state = T_SLEEP;
+    if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "task.sleep", m->name, task->id, 0);
     task->deadline = deadline_after(clock_ms(), (uint64_t)n);
     lua_settop(L, 0);
     return lua_yieldk(L, 0, 0, api_sleep_continue);
@@ -684,6 +780,7 @@ static int api_list(lua_State *L) {
 
 static int api_stop(lua_State *L) {
     Module *m = api_module(L);
+    test_async_guard(L, m);
     Module *target = find_module(m->rt, checked_name(L, 1));
     if (!target) return luaL_error(L, "NO_INSTANCE");
     target->desired = false;
@@ -697,6 +794,7 @@ static int api_stop(lua_State *L) {
 
 static int api_fail(lua_State *L) {
     Module *m = api_module(L);
+    test_async_guard(L, m);
     const char *reason = luaL_optstring(L, 1, "module.fail");
     m->fatal = true;
     copy_error(m->failure, sizeof m->failure, reason);
@@ -706,6 +804,7 @@ static int api_fail(lua_State *L) {
 
 static int api_consume(lua_State *L) {
     Module *m = api_module(L);
+    test_async_guard(L, m);
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_getfield(L, 1, "protocol");
     const char *protocol = luaL_optstring(L, -1, "lua");
@@ -725,8 +824,12 @@ static int api_consume(lua_State *L) {
     return 0;
 }
 
-static int api_pause_consumer(lua_State *L) { api_module(L)->paused = true; return 0; }
-static int api_resume_consumer(lua_State *L) { api_module(L)->paused = false; return 0; }
+static int api_pause_consumer(lua_State *L) {
+    Module *m = api_module(L); test_async_guard(L, m); m->paused = true; return 0;
+}
+static int api_resume_consumer(lua_State *L) {
+    Module *m = api_module(L); test_async_guard(L, m); m->paused = false; return 0;
+}
 
 static int api_stats(lua_State *L) {
     Runtime *rt = api_module(L)->rt;
@@ -746,6 +849,7 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
 
 static int api_start(lua_State *L) {
     Module *caller = api_module(L);
+    test_async_guard(L, caller);
     Definition *d = find_definition(caller->rt, checked_name(L, 1));
     if (!d) return luaL_error(L, "NO_MODULE");
     if (d->multiple) return luaL_error(L, "INSTANCE_TARGET_REQUIRED: use module.spawn");
@@ -758,6 +862,7 @@ static int api_start(lua_State *L) {
 
 static int api_spawn(lua_State *L) {
     Module *caller = api_module(L);
+    test_async_guard(L, caller);
     Definition *d = find_definition(caller->rt, checked_name(L, 1));
     if (!d) return luaL_error(L, "NO_MODULE");
     if (!d->multiple) return luaL_error(L, "SINGLETON_REQUIRES_START");
@@ -789,6 +894,7 @@ static int api_spawn(lua_State *L) {
 
 static int api_spawn_child(lua_State *L) {
     Module *m = api_module(L);
+    test_async_guard(L, m);
     luaL_checktype(L, 1, LUA_TFUNCTION);
     if (m->active >= m->def->max_active) return luaL_error(L, "BACKPRESSURE: tasks");
     int count = lua_gettop(L) - 1;
@@ -812,6 +918,7 @@ static int api_spawn_child(lua_State *L) {
 
 static int api_restart(lua_State *L) {
     Module *caller = api_module(L);
+    test_async_guard(L, caller);
     Module *m = find_module(caller->rt, checked_name(L, 1));
     if (!m) return luaL_error(L, "NO_INSTANCE");
     if (m->state != M_CLOSED && m->state != M_FAILED) return luaL_error(L, "MODULE_BUSY: stop and drain before restart");
@@ -838,8 +945,17 @@ static int push_module_api(lua_State *L, Module *m) {
     return 1;
 }
 
+#ifdef WS_RUNTIME_TESTING
+#include "testing/runtime_api.inc"
+#endif
+
 static int native_require(lua_State *L, const char *name, void *context) {
     Module *m = context;
+#ifdef WS_RUNTIME_TESTING
+    if (!strcmp(name, "ws.test")) return push_test_api(L, m);
+#else
+    if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
+#endif
     if (!strcmp(name, "ws.module")) return push_module_api(L, m);
     if (!strcmp(name, "ws.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
     if (!strcmp(name, "ws.log"))
@@ -858,8 +974,17 @@ static int native_require(lua_State *L, const char *name, void *context) {
     return 0;
 }
 
+#include "diagnostics/runtime_adapter.inc"
+
 static int coroutine_control_continue(lua_State *L, int status, lua_KContext context) {
-    (void)status; (void)context;
+    Module *m = lua_touserdata(L, lua_upvalueindex(3));
+    lua_State *target = (lua_State *)(uintptr_t)context;
+    if (target && (m->rt->monitor || m->rt->profiler)) {
+        int state = lua_status(target);
+        runtime_diagnostic_leave(m->rt, target, state);
+        if (state != LUA_YIELD && m->rt->profiler) ws_profiler_unregister_coroutine(m->rt->profiler, target);
+    }
+    if (status != LUA_OK && status != LUA_YIELD) return lua_error(L);
     return lua_gettop(L);
 }
 
@@ -868,36 +993,91 @@ static int coroutine_control(lua_State *L) {
     lua_State *target = closing && lua_isnoneornil(L, 1) ? L : lua_tothread(L, 1);
     if (target && *(Task **)lua_getextraspace(target))
         return luaL_error(L, "MANAGED_COROUTINE: framework tasks are owned by the scheduler");
+    Module *m = lua_touserdata(L, lua_upvalueindex(3));
+    lua_State *observed = NULL;
+    if (target && (m->rt->monitor || m->rt->profiler)) {
+        bool running = target == L;
+        for (unsigned i = 0; i < m->rt->diagnostic_depth; ++i)
+            running |= m->rt->diagnostic_stack[i] == target;
+        if (!running) { runtime_diagnostic_enter(m->rt, target); observed = target; }
+    }
     int nargs = lua_gettop(L);
     lua_pushvalue(L, lua_upvalueindex(1));
     lua_insert(L, 1);
-    lua_callk(L, nargs, LUA_MULTRET, 0, coroutine_control_continue);
-    return lua_gettop(L);
+    if (!observed) {
+        lua_callk(L, nargs, LUA_MULTRET, 0, coroutine_control_continue);
+        return lua_gettop(L);
+    }
+    int status = lua_pcallk(L, nargs, LUA_MULTRET, 0, (lua_KContext)(uintptr_t)observed,
+                           coroutine_control_continue);
+    return coroutine_control_continue(L, status, (lua_KContext)(uintptr_t)observed);
 }
 
 static int bootstrap(lua_State *L) {
     Module *m = lua_touserdata(L, 1);
+    runtime_observe_coroutine(m, L, 0);
+    runtime_diagnostic_enter(m->rt, L);
     luaL_openlibs(L);
+#ifdef WS_RUNTIME_TESTING
+    lua_State *control = m->rt->test->control;
+    lua_rawgeti(control, LUA_REGISTRYINDEX, m->rt->test->spec_ref);
+    lua_getfield(control, -1, "_seed");
+    lua_Integer seed = lua_isinteger(control, -1) ? lua_tointeger(control, -1) : 1;
+    lua_pop(control, 2);
+    lua_getglobal(L, "math"); lua_getfield(L, -1, "randomseed");
+    lua_pushinteger(L, seed); lua_call(L, 1, 0); lua_pop(L, 1);
+#endif
     const char *blocked[] = {"package", "debug", "io", "os", "load", "loadfile", "dofile", "require", NULL};
     for (const char **name = blocked; *name; ++name) { lua_pushnil(L); lua_setglobal(L, *name); }
     lua_getglobal(L, "string"); lua_pushnil(L); lua_setfield(L, -2, "dump"); lua_pop(L, 1);
     lua_getglobal(L, "coroutine");
     lua_getfield(L, -1, "resume");
     lua_pushboolean(L, 0);
-    lua_pushcclosure(L, coroutine_control, 2);
+    lua_pushlightuserdata(L, m);
+    lua_pushcclosure(L, coroutine_control, 3);
     lua_setfield(L, -2, "resume");
     lua_getfield(L, -1, "close");
     lua_pushboolean(L, 1);
-    lua_pushcclosure(L, coroutine_control, 2);
+    lua_pushlightuserdata(L, m);
+    lua_pushcclosure(L, coroutine_control, 3);
     lua_setfield(L, -2, "close");
+    if (m->rt->monitor || m->rt->profiler) {
+        lua_getfield(L, -1, "create");
+        lua_pushlightuserdata(L, m);
+        lua_pushcclosure(L, coroutine_observed_create, 2);
+        lua_setfield(L, -2, "create");
+        static const char wrap[] =
+            "local create,resume,close=...; return function(fn) "
+            "local co=create(fn); return function(...) local r=table.pack(resume(co,...)); "
+            "if not r[1] then local ok,e=close(co); error(ok and r[2] or e,0) end; "
+            "return table.unpack(r,2,r.n) end end";
+        if (luaL_loadbufferx(L, wrap, sizeof wrap - 1, "@builtin/ws/coroutine.lua", "t") != LUA_OK)
+            return lua_error(L);
+        lua_getfield(L, -2, "create");
+        lua_getfield(L, -3, "resume");
+        lua_getfield(L, -4, "close");
+        lua_call(L, 3, 1);
+        lua_setfield(L, -2, "wrap");
+    }
     lua_pop(L, 1);
     ws_shared_set_guard(L, shared_guard, m);
     ws_loader_set_native(m->loader, native_require, m);
     ws_loader_install(L, m->loader);
-    int status = ws_loader_load_entry(L, m->loader, m->def->entry);
+    const char *entry = m->def->entry;
+#ifdef WS_RUNTIME_TESTING
+    if (m->test_host) entry = m->rt->test->file;
+#endif
+    int status = ws_loader_load_entry(L, m->loader, entry);
     if (status != LUA_OK) return lua_error(L);
     if (!lua_istable(L, -1)) return luaL_error(L, "INVALID_ENTRY: entry must return an export table");
     if (lua_getmetatable(L, -1)) return luaL_error(L, "INVALID_ENTRY: exports must be a plain table");
+#ifdef WS_RUNTIME_TESTING
+    if (m->test_host) {
+        m->has_startup = false;
+        m->exports_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        return 0;
+    }
+#endif
     lua_getfield(L, -1, m->def->startup);
     m->has_startup = !lua_isnil(L, -1);
     if (m->has_startup && !lua_isfunction(L, -1))
@@ -925,9 +1105,15 @@ static int module_boot(Module *m) {
     m->L = luaL_newstate();
     if (!m->L) { copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY"); goto failed; }
     *(Task **)lua_getextraspace(m->L) = NULL;
+#ifdef WS_RUNTIME_TESTING
+    m->test_api_ref = LUA_NOREF;
+    lua_setwarnf(m->L, test_warning, m);
+#endif
     lua_pushcfunction(m->L, bootstrap);
     lua_pushlightuserdata(m->L, m);
-    if (lua_pcall(m->L, 1, 0, 0) != LUA_OK) {
+    int boot_status = lua_pcall(m->L, 1, 0, 0);
+    runtime_diagnostic_leave(rt, m->L, boot_status);
+    if (boot_status != LUA_OK) {
         copy_error(m->failure, sizeof m->failure, lua_error_text(m->L));
         goto failed;
     }
@@ -947,7 +1133,7 @@ failed:
     m->loading = false;
     m->closing = true;
     ws_shared_revoke(rt->shared, m->name, m->incarnation);
-    if (m->L) { lua_close(m->L); m->L = NULL; }
+    if (m->L) { lua_close(m->L); runtime_observe_vm_close(m); m->L = NULL; }
     m->closing = false;
     m->state = M_FAILED;
     return 0;
@@ -983,6 +1169,10 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
     m->rt = rt;
     m->def = d;
     m->name = strdup(name);
+#ifdef WS_RUNTIME_TESTING
+    m->test_host = !strcmp(name, rt->test->host_name);
+    m->test_api_ref = LUA_NOREF;
+#endif
     m->number = number;
     m->serial = ++rt->next_serial;
     m->desired = true;
@@ -992,6 +1182,14 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
     }
     m->loader = ws_loader_create(rt->source_root, d->name, error, error_cap);
     if (!m->loader) { ws_payload_clear(&m->startup_args); free(m->name); free(m); return NULL; }
+#ifdef WS_RUNTIME_TESTING
+    char fingerprint[32];
+    snprintf(fingerprint, sizeof fingerprint, "%016" PRIx64, ws_loader_fingerprint(m->loader));
+    if (strcmp(fingerprint, rt->test->fingerprint)) {
+        ws_loader_destroy(m->loader); ws_payload_clear(&m->startup_args);
+        free(m->name); free(m); copy_error(error, error_cap, "SOURCE_CHANGED"); return NULL;
+    }
+#endif
     /* Reserve the exact name before VM startup, including all failure paths. */
     if (rt->modules_tail) rt->modules_tail->next = m;
     else rt->modules = m;
@@ -1003,7 +1201,28 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
 
 static void finish_task(Task *task, int status, int nresults) {
     Module *m = task->module;
+    if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "task.finish", m->name, task->id, task->reply ? task->reply->id : 0);
     const char *failure = status == LUA_OK ? NULL : lua_error_text(task->co);
+#ifdef WS_RUNTIME_TESTING
+    if (task->kind == K_TEST) {
+        TestContext *test = m->rt->test;
+        if (failure) test_error(m->rt, "test", failure);
+        else if (nresults != 1 || !lua_istable(task->co, -1))
+            test_error(m->rt, "test", "INVALID_TEST_RESULT");
+        else {
+            char error[256];
+            if (!ws_payload_encode(task->co, lua_gettop(task->co), 1, 4 * 1024 * 1024,
+                                   &test->result, error, sizeof error)) test_error(m->rt, "result", error);
+        }
+        test->done = true;
+        task->state = T_DONE;
+        return;
+    }
+    if (task->kind == K_STARTUP && failure) {
+        if (!m->rt->test->active) m->rt->test->boot_failed = true;
+        test_error(m->rt, m->name, failure);
+    }
+#endif
     if (task->reply && !task->reply->settled) {
         if (failure) {
             char error[256];
@@ -1037,6 +1256,7 @@ static bool dispatch_one(Module *m, Queue *q, bool group) {
         return false;
     if (!group && m->state != M_READY && m->state != M_QUIESCING) return false;
     Message *msg = queue_pop(q);
+    if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "mq.dequeue", m->name, 0, msg->call ? msg->call->id : 0);
     if (msg->call && msg->call->settled) { message_destroy(m->rt, msg); return true; }
     if (group && msg->call) {
         msg->call->destination = m;
@@ -1050,6 +1270,9 @@ static bool dispatch_one(Module *m, Queue *q, bool group) {
         else report(m->rt, m->name, "OUT_OF_MEMORY: cannot create accepted event task");
         message_destroy(m->rt, msg);
     } else {
+#ifdef WS_RUNTIME_TESTING
+        task->case_owned = msg->case_owned;
+#endif
         if (group) {
             task->group_owner = d;
             task->group_bytes = bytes;
@@ -1090,7 +1313,7 @@ static void close_module(Module *m, const char *reason) {
             task_free(t, true);
         } else { rt->tasks_tail = t; slot = &t->next; }
     }
-    if (m->L) { lua_close(m->L); m->L = NULL; }
+    if (m->L) { lua_close(m->L); runtime_observe_vm_close(m); m->L = NULL; }
     m->consumer_ref = m->exports_ref = LUA_NOREF;
     m->active = m->consumer_active = m->sessions = 0;
     m->closing = false;
@@ -1113,6 +1336,7 @@ static void schedule_restart(Module *m) {
 }
 
 static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
+    runtime_monitor_poll(rt);
     bool progressed = false;
     rt->now = clock_ms();
     *next_deadline = UINT64_MAX;
@@ -1130,7 +1354,15 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
         if (t->state == T_READY && !t->module->fatal) {
             t->state = T_RUNNING;
             int nresults = 0;
+#ifdef WS_RUNTIME_TESTING
+            rt->executing = t;
+#endif
+            runtime_diagnostic_enter(rt, t->co);
             int status = lua_resume(t->co, NULL, 0, &nresults);
+            runtime_diagnostic_leave(rt, t->co, status);
+#ifdef WS_RUNTIME_TESTING
+            rt->executing = NULL;
+#endif
             if (status == LUA_YIELD) {
                 if (t->state == T_RUNNING) {
                     lua_settop(t->co, 0);
@@ -1151,7 +1383,7 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
        are intact, then unlink DONE tasks without executing user code. */
     for (Task *t = rt->tasks; t; t = t->next) {
         if (t->state == T_DONE && !t->co_closed) {
-            (void)lua_closethread(t->co, t->module->L);
+            close_task_thread(t);
             t->co_closed = true;
         }
     }
@@ -1229,11 +1461,21 @@ static bool field_boolean(lua_State *L, int table, const char *field, bool fallb
     return value;
 }
 
+#ifndef WS_RUNTIME_TESTING
+#include "loader/config_policy.inc"
+#endif
+
 static int configure(lua_State *L) {
     Runtime *rt = lua_touserdata(L, 1);
     const char *path = luaL_checkstring(L, 2);
+#ifdef WS_RUNTIME_TESTING
+    lua_rawgeti(L, LUA_REGISTRYINDEX, rt->test->config_ref);
+#else
+    configuration_check_source_path(L, path);
+    configuration_policy_install(L);
     if (luaL_loadfilex(L, path, "t") != LUA_OK) return lua_error(L);
     lua_call(L, 0, 1);
+#endif
     luaL_checktype(L, -1, LUA_TTABLE);
     int config = lua_gettop(L);
     char *root_spec = field_string(L, config, "source_root", ".");
@@ -1243,6 +1485,9 @@ static int configure(lua_State *L) {
     if (slash == config_path) slash[1] = 0;
     else if (slash) *slash = 0;
     snprintf(rt->config_directory, sizeof rt->config_directory, "%s", config_path);
+#ifdef WS_RUNTIME_TESTING
+    snprintf(rt->config_directory, sizeof rt->config_directory, "%s", rt->test->directory);
+#endif
     if (root_spec[0] == '/') snprintf(root_path, sizeof root_path, "%s", root_spec);
     else if (snprintf(root_path, sizeof root_path, "%s/%s", config_path, root_spec) >= (int)sizeof root_path) {
         free(root_spec); return luaL_error(L, "INVALID_CONFIG: source_root path too long");
@@ -1351,6 +1596,9 @@ static int configure(lua_State *L) {
         }
     }
     lua_pop(L, 1);
+#ifdef WS_RUNTIME_TESTING
+    return 0; /* The executor installs fixtures before creating any VM. */
+#endif
     lua_getfield(L, config, "start");
     luaL_checktype(L, -1, LUA_TTABLE);
     int starts = lua_gettop(L);
@@ -1412,16 +1660,31 @@ static void runtime_destroy(Runtime *rt) {
     ws_log_destroy(rt->logger);
 }
 
-int ws_runtime_run(const char *configuration_path, unsigned long long max_steps) {
+#ifndef WS_RUNTIME_TESTING
+int ws_runtime_run_monitored(const char *configuration_path, unsigned long long max_steps,
+                             const char *socket_path) {
     Runtime rt = {0};
     rt.now = clock_ms();
     rt.shared = ws_shared_create();
     rt.logger = ws_log_create();
+    if (socket_path) {
+        char error[256];
+        rt.monitor = ws_monitor_create(socket_path, error, sizeof error);
+        if (!rt.monitor) {
+            fprintf(stderr, "%s\n", error);
+            if (rt.shared) ws_shared_destroy(rt.shared);
+            if (rt.logger) ws_log_destroy(rt.logger);
+            return 2;
+        }
+    }
+    observed_runtime = &rt;
     lua_State *control = luaL_newstate();
     if (!rt.shared || !rt.logger || !control) {
         if (control) lua_close(control);
         if (rt.shared) ws_shared_destroy(rt.shared);
         if (rt.logger) ws_log_destroy(rt.logger);
+        if (rt.monitor) ws_monitor_destroy(rt.monitor);
+        observed_runtime = NULL;
         fputs("OUT_OF_MEMORY\n", stderr);
         return 1;
     }
@@ -1456,7 +1719,14 @@ int ws_runtime_run(const char *configuration_path, unsigned long long max_steps)
         if (steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");
     }
     runtime_destroy(&rt);
+    if (rt.profiler) ws_profiler_destroy(rt.profiler);
+    if (rt.monitor) ws_monitor_destroy(rt.monitor);
+    observed_runtime = NULL;
     return rt.errors ? 1 : 0;
+}
+
+int ws_runtime_run(const char *configuration_path, unsigned long long max_steps) {
+    return ws_runtime_run_monitored(configuration_path, max_steps, NULL);
 }
 
 void ws_runtime_print_version(void) {
@@ -1465,3 +1735,5 @@ void ws_runtime_print_version(void) {
            WS_RUNTIME_VERSION, WS_LUA_BASE, WS_PATCH_SET_ID, WS_VM_BUILD_ID,
            WS_VM_ABI, WS_HOST_ABI, WS_COMPILER_ABI);
 }
+
+#endif

@@ -71,6 +71,28 @@ class RuntimeScenarios(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn(marker, result.stdout, output)
 
+    def run_config_fixture(
+        self, prelude: str, helpers: dict[str, str], *, symlinks: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="ws-config-loaders-") as temporary:
+            directory = Path(temporary)
+            for relative, text in {
+                "modules/app/package.lua": 'return {module="app"}\n',
+                "modules/app/main.lua": "return {}\n",
+                **helpers,
+            }.items():
+                target = directory / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+            for relative, target in (symlinks or {}).items():
+                (directory / relative).symlink_to(target)
+            (directory / "runtime.lua").write_text(
+                prelude + '\nreturn {source_root="modules",modules={app={entry_script="app/main.lua"}},'
+                'start={{name="app"}}}\n', encoding="utf-8"
+            )
+            return subprocess.run([str(BINARY), "runtime.lua"], cwd=directory,
+                                  capture_output=True, text=True, timeout=8, check=False)
+
     def test_cli_version_and_argument_validation(self) -> None:
         result = subprocess.run([str(BINARY), "--version"], capture_output=True, text=True, check=False)
         self.assert_success(result, "5.5.1")
@@ -88,6 +110,102 @@ class RuntimeScenarios(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("invalid --max-steps", result.stderr)
+
+    def test_production_rejects_test_entries_and_transitive_imports_before_execution(self) -> None:
+        for kind in ("entry", "direct", "transitive"):
+            with self.subTest(kind=kind):
+                sources = {
+                    "app/unsafe_test.lua": 'print("FORBIDDEN_TEST_EXECUTED");error("TEST_FILE_EXECUTED")\n',
+                    "app/indirect.lua": 'return require "unsafe_test"\n',
+                    "app/main.lua": "return {}\n",
+                }
+                definition = module_definition("app")
+                if kind == "entry":
+                    definition = 'app={entry_script="app/unsafe_test.lua"}'
+                else:
+                    target = "unsafe_test" if kind == "direct" else "indirect"
+                    sources["app/main.lua"] = f'local forbidden=require "{target}";return {{}}\n'
+                result = self.run_fixture(sources, [definition], '{name="app"}')
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, output)
+                self.assertIn("TEST_SOURCE_FORBIDDEN", output)
+                self.assertNotIn("FORBIDDEN_TEST_EXECUTED", result.stdout)
+                self.assertNotIn("TEST_FILE_EXECUTED", output)
+
+    def test_production_config_rejects_test_filenames_and_symlink_targets(self) -> None:
+        for kind in ("direct", "target_alias", "name_alias"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix="ws-config-test-guard-") as temporary:
+                directory = Path(temporary)
+                actual = directory / ("normal.lua" if kind == "name_alias" else "unsafe_test.lua")
+                actual.write_text('print("FORBIDDEN_CONFIG_EXECUTED");return {}\n', encoding="utf-8")
+                selected = actual
+                if kind != "direct":
+                    selected = directory / ("alias_test.lua" if kind == "name_alias" else "runtime.lua")
+                    selected.symlink_to(actual.name)
+                result = subprocess.run([str(BINARY), str(selected)], cwd=directory,
+                                        capture_output=True, text=True, timeout=8, check=False)
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("TEST_SOURCE_FORBIDDEN", output)
+                self.assertNotIn("FORBIDDEN_CONFIG_EXECUTED", result.stdout)
+
+    def test_production_config_nested_loaders_reject_test_sources_before_execution(self) -> None:
+        for loader in ("dofile", "loadfile", "require", "lua_searcher"):
+            for kind in ("direct", "target_alias", "name_alias"):
+                with self.subTest(loader=loader, kind=kind):
+                    actual = "normal.lua" if kind == "name_alias" else "unsafe_test.lua"
+                    selected = actual if kind == "direct" else (
+                        "alias_test.lua" if kind == "name_alias" else "normal_alias.lua"
+                    )
+                    if loader == "require":
+                        prelude = f'package.path="./?.lua";require "{selected.removesuffix(".lua")}"'
+                    elif loader == "lua_searcher":
+                        prelude = ('package.path="./?.lua";'
+                                   f'local fn=package.searchers[2]("{selected.removesuffix(".lua")}");'
+                                   'if type(fn)=="function" then fn() end')
+                    elif loader == "loadfile":
+                        prelude = (f'local ok,fn,err=pcall(loadfile,"{selected}");'
+                                   'assert(ok,"LOADFILE_MUST_RETURN_ERROR");'
+                                   'if not fn then error(err) end;fn()')
+                    else:
+                        prelude = f'dofile("{selected}")'
+                    result = self.run_config_fixture(
+                        prelude,
+                        {actual: 'print("FORBIDDEN_NESTED_CONFIG_EXECUTED");error("NESTED_TEST_EXECUTED")\n'},
+                        symlinks={} if kind == "direct" else {selected: actual},
+                    )
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertIn("TEST_SOURCE_FORBIDDEN", output)
+                    self.assertNotIn("FORBIDDEN_NESTED_CONFIG_EXECUTED", result.stdout)
+                    self.assertNotIn("NESTED_TEST_EXECUTED", output)
+
+    def test_production_config_require_rejects_test_library_even_if_cached_or_preloaded(self) -> None:
+        for kind, prelude in {
+            "loaded": 'package.loaded["ws.test"]={fake=true}',
+            "preload": 'package.preload["ws.test"]=function() print("FORBIDDEN_TEST_PRELOAD_EXECUTED");return {} end',
+            "file": 'package.path="./?.lua"',
+        }.items():
+            with self.subTest(kind=kind):
+                result = self.run_config_fixture(
+                    prelude + ';require "ws.test"',
+                    {"ws/test.lua": 'print("FORBIDDEN_CONFIG_TEST_LIBRARY_EXECUTED");return {}\n'},
+                )
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("TEST_MODE_REQUIRED", output)
+                self.assertNotIn("FORBIDDEN_TEST_PRELOAD_EXECUTED", result.stdout)
+                self.assertNotIn("FORBIDDEN_CONFIG_TEST_LIBRARY_EXECUTED", result.stdout)
+
+    def test_production_config_still_loads_normal_helpers(self) -> None:
+        result = self.run_config_fixture(
+            'package.path="./?.lua";local a=dofile("data.lua");'
+            'local fn,err=loadfile("data.lua");assert(fn,err);local b=fn();'
+            'local c=require "data";assert(a.value==42 and b.value==42 and c.value==42);'
+            'print("NORMAL_CONFIG_LOADERS_OK")',
+            {"data.lua": "return {value=42}\n"},
+        )
+        self.assert_success(result, "NORMAL_CONFIG_LOADERS_OK")
 
     def test_demo_shared_live_snapshot_rpc_wait_and_routing(self) -> None:
         result = subprocess.run(

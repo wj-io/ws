@@ -1,6 +1,18 @@
 # ws 性能测试、剖析与报告工具设计
 
-状态：设计提案，尚未实现。本文扩展 [业务测试框架设计](ws_test_framework_design.md)；`ws bench`、`ws report`、`test.bench` 和 profile 选项均为拟议能力，不是当前可用 API。
+状态：基准、可选报告和首轮 profiler 已实现。本文扩展 [业务测试框架设计](ws_test_framework_design.md)；当前可调用接口以 [诊断 API](docs/api/index.html#system-diagnostics) 与 [测试 API](docs/api/index.html#system-testing) 为准。
+
+| 当前状态 | 范围 |
+| --- | --- |
+| 已实现 | `ws bench/test.bench`、micro/RPC 闭环、预热与独立 repetitions、显式 HTML/JSON 报告 |
+| 已实现 | runtime 运行片段/事件、Lua 指令采样火焰图、逐次调用与1秒窗口 mean/P50/P95曲线、speedscope/Chrome trace 有界导出 |
+| 已实现 | `--admin-socket` 与 `ws monitor` 本地在线采集，限时、慢函数筛选和 CPU/RSS/collector 内存 guard；默认不写报告 |
+| 已实现 | `ws report` 只读摘要/显式重渲染、至少3独立 repetition 的保守基线对比与 micro ns/op 双阈值门禁；清单 seed 初始化/记录 |
+| 尚未实现 | 高样本尾部分位原生聚合、全量任务/MQ等待仪表盘、分配/GC暂停归因、开环、外部NIO驱动、原生CPU采样器、高级统计置信区间 |
+
+正文描述完整目标；容量/导出上限等以当前 HTML API 为准。首轮内部缓冲和导出采用更小固定上限，超出明确 PARTIAL，不承诺已经落盘保存全部原始事件。
+
+窗口 P99 需要每窗至少1000个完整调用，而当前导出最多256条 invocation，因此当前配置下不显示该分位曲线；不能因为UI有选项就声称已有足够尾部样本。在线 RSS/profile 内存告警时，先释放 collector 并返回标明 `snapshot_omitted_for_memory=true` 的小 PARTIAL 结果，省略大快照以减少服务内存压力。
 
 ## 1. 总体方案
 
@@ -196,7 +208,7 @@ source tag 必须经 loader 登记映射为稳定的 source_root 相对路径、
 
 ## 9. 报告与标准导出
 
-统一的报告目录：
+完整目标的报告目录布局如下；`<run-id>` 仅表示用户可自己选择的目录名，不是当前命令自动附加。当前首轮产物为显式 DIR 下的总览与 cases 子目录，具体文件名见 HTML API。
 
 ```text
 build/test-results/<run-id>/
@@ -243,7 +255,7 @@ HTML 可直接离线打开，不通过 file:// fetch 自动装载 JSON。生成�
 
 状态分维度保存：correctness、measurement、profile_integrity、comparison。测试错误、请求失败、采集失败、报告损坏和性能回归分别显示。JUnit 后续承载测试结果，详细性能结果使用 JSON/HTML，不能把性能数字塞进普通测试耗时字段后丢失语义。
 
-## 11. 拟议命令
+## 11. 命令与后续扩展
 
 ```sh
 ws test --config ws.test.lua --report-dir build/test-results
@@ -251,12 +263,13 @@ ws bench --config ws.test.lua --filter 'order/tests/*::bench::*'
 ws test --config ws.test.lua --profile lua-samples --report-dir build/diagnostic
 ws test --config ws.test.lua --profile calls --profile-filter 'order/pricing.lua:*'
 ws bench --config ws.test.lua --profile lua-samples --report-dir build/bench-diagnostic
-ws report build/bench-results/run-002 --baseline build/baseline/run-001
+ws report build/bench-current --baseline build/bench-baseline
+ws report build/bench-current --baseline build/bench-baseline --report-dir build/bench-compare
 ```
 
 `ws test`、`ws bench` 均支持 `--profile`，取 `runtime`、`lua-samples`、`calls`，默认关闭；后两者附带必要的 runtime 边界信息。`--profile-filter` 匹配 `source_root相对路径:定义行` 的 glob，只缩减保留的数据，不保证消除所有 hook 调用开销。未采集的图显示“未采集”，不能显示成零耗时。
 
-`ws bench` 默认报告目录为 `build/bench-results/<run-id>`；`ws report` 读取已有 run 目录，不执行业务 Lua，可重新生成 HTML 和比较。离线导入需要校验 schema、长度和版本；不把报告内字符串当作代码或 HTML 执行。
+`ws test/ws bench/ws monitor/ws report` 默认不生成报告文件；显式 `--report-dir DIR` 才直接写 `DIR/index.html`、`DIR/summary.json` 和相关产物，不添加 run-id 子目录。`ws report` 已支持目录或 JSON 输入，严格按数据解析，不执行业务 Lua。最小门禁用 `--max-regression-percent` 与 `--min-regression-ns` 同时限定 micro ns/op；RPC不能套用该ns门禁。未配置门槛只COMPARABLE，环境/场景/数据/样本或噪声不满足则INCONCLUSIVE返回3。`--compare-variable runtime` 显式允许比较实现升级，默认code要求相同ws二进制。
 
 新增命令沿用 0 成功、1 测试/测量失败或已确认回归、2 参数/基础设施错误。明确请求门禁比较但结果不足时返回 3，防止 CI 把不确定结果当绿；未请求比较的成功测量标为 MEASURED，而不是“性能达标”。
 
@@ -283,4 +296,4 @@ ws report build/bench-results/run-002 --baseline build/baseline/run-001
 7. 无 profiler 与各诊断模式分别测量开销；环境或样本不符时比较为不可比/不足，CI 不假绿。
 8. profiler 结束后释放缓冲、符号和 hook，不遗留 Lua 闭包/旧版本强引用；未来热更前后按版本区分。
 
-本次仅完善设计，未实现采集、基准命令或报告生成器。正式增加 API 时，必须同步 `docs/api/` 的可查询 HTML 文档和导出覆盖检查。
+已实现基准命令、按需报告、首轮采集及本地在线控制，`docs/api/` 已按实际能力同步。表中后续阶段不因首轮交付而视为完成；继续新增 API 时仍须同步可查询 HTML 和导出覆盖检查。

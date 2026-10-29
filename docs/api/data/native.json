@@ -704,7 +704,8 @@
       "category": "类型 / Loader",
       "summary": "受控 require 的宿主原生库解析回调。",
       "description": [
-        "controlled require 在解析普通源码前调用它，使 ws.module/ws.shared/ws.log 等保留原生入口可以被宿主直接提供。"
+        "controlled require 在解析普通源码前调用它，使 ws.module/ws.shared/ws.log 等保留原生入口可以被宿主直接提供。",
+        "生产 loader 对 ws.test 在调用解析器之前抛 TEST_MODE_REQUIRED；自定义解析器不能为此保留名提供替代库。测试加载器是单独编译的变体。"
       ],
       "status": "internal",
       "language": "C",
@@ -766,7 +767,8 @@
       "summary": "扫描并固定整个源码根及有效 package.lua 声明。",
       "description": [
         "规范化 root 的真实路径，完成两次捕获比对后返回不可变源码对象，不执行目录声明或业务源文件。首轮限制：总源码 64 MiB、单文件 4 MiB、16384 项、64 层目录。",
-        "捕获范围是整个根，不只是本 module 静态依赖；私有/公共许可在后续装载时根据调用来源和当前 VM definition 检查。"
+        "捕获范围是整个根，不只是本 module 静态依赖；私有/公共许可在后续装载时根据调用来源和当前 VM definition 检查。",
+        "捕获仍包含 *_test.lua，用于完整源码快照、指纹和测试计划；生产仅在入口/依赖加载时拒绝执行这些文件，不因目录中存在它们而整体拒绝捕获。"
       ],
       "status": "internal",
       "language": "C",
@@ -914,7 +916,8 @@
       "errors": [],
       "notes": [
         "loader 的 callback/context 是可变字段，不应在另一个线程 require 时并发替换。",
-        "在正常 module 运行时由外层保留 ws.* 名称，避免普通源码冒充框架库。"
+        "在正常 module 运行时由外层保留 ws.* 名称，避免普通源码冒充框架库。",
+        "生产 controlled require 在调用 resolver 之前固定拒绝 ws.test，错误 TEST_MODE_REQUIRED；该保留名也不会进入文件回退。"
       ],
       "examples": [
         {
@@ -959,7 +962,8 @@
       ],
       "notes": [
         "只替换 require 不等于完整业务沙盒；宿主还须移除原始 package/debug/load/loadfile/dofile/loadlib 等逃逸入口。ws 的 bootstrap 已做相应封装。",
-        "可在旧 state 关闭后，把同一不可变捕获安装到新 state 重新编译。"
+        "可在旧 state 关闭后，把同一不可变捕获安装到新 state 重新编译。",
+        "安装后的生产 require 在原生解析/文件回退前拒绝 ws.test，并在源码缓存/编译执行前检查请求与真实文件名的 _test.lua 后缀；专用测试加载器允许这些测试入口。"
       ],
       "examples": [
         {
@@ -978,7 +982,8 @@
       "summary": "从已捕获集合加载当前 module 的私有入口。",
       "description": [
         "入口路径相对源码根，必须属于该 loader 的 definition，不能是 package.lua、公共源码或其他 module 私有脚本。先校验许可，再查本 VM 缓存。",
-        "仅编译文本 Lua；首次执行选取一个返回值并缓存，nil 转为 true。loader 本身不强制导出为 table；ws bootstrap 另要求入口返回普通导出表。"
+        "仅编译文本 Lua；首次执行选取一个返回值并缓存，nil 转为 true。loader 本身不强制导出为 table；ws bootstrap 另要求入口返回普通导出表。",
+        "通过归属检查后，生产 loader 检查捕获源码的相对路径和 canonical 真实路径的文件名；任一以 _test.lua 结尾则报 TEST_SOURCE_FORBIDDEN，区分大小写。入口与后续 require 都在查询缓存和编译执行前检查，软链接别名不能绕过。"
       ],
       "status": "internal",
       "language": "C",
@@ -999,7 +1004,7 @@
           "name": "relative_path",
           "type": "const char *",
           "required": true,
-          "description": "规范相对脚本路径，如 room/main.lua；不允许绝对路径或越根片段。"
+          "description": "规范相对脚本路径，如 room/main.lua；不允许绝对路径或越根片段。生产入口的请求文件名及真实文件名均不能以 _test.lua 结尾。"
         }
       ],
       "returns": [
@@ -1042,6 +1047,14 @@
         {
           "code": "Lua error / LUA_ERRMEM",
           "description": "Lua API 可能因内存不足等原因抛出；宿主须设置保护调用边界，不能让异常跳过外语栈或 native 所有权清理。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN",
+          "description": "生产入口或依赖的请求/真实文件名以 _test.lua 结尾，拒绝加载；即使同一真实文件已经通过其他名称缓存也不放行。"
+        },
+        {
+          "code": "TEST_MODE_REQUIRED",
+          "description": "入口或依赖在生产 loader 中 require ws.test；该名称在原生解析器和文件回退前被拒绝。"
         }
       ],
       "notes": [
@@ -2005,6 +2018,174 @@
           "code": "/* Internal host/test context only; not a ws business Lua API. */\nlua_pushcfunction(L, ws_conf_parse_yaml);\nlua_pushliteral(L, \"server:\\n  port: 8080\\n\");\nif (lua_pcall(L, 1, 1, 0) != LUA_OK) {\n    fprintf(stderr, \"%s\\n\", lua_tostring(L, -1));\n    lua_pop(L, 1);\n    return 1;\n}\n/* stack top is the Lua-owned map AST. */\nlua_pop(L, 1);"
         }
       ]
+    },
+    {
+      "id": "c-loader-source-owner",
+      "name": "ws_loader_source_owner",
+      "signature": "const char *ws_loader_source_owner(const WsLoader *loader, const char *relative_path)",
+      "category": "Loader",
+      "summary": "查询捕获源码的私有owner，用于测试计划校验。",
+      "description": [
+        "只读已捕获元数据，不重读文件、不执行Lua。public、package声明、缺失或无归属路径返回NULL；不据此放宽loader正常caller鉴权。"
+      ],
+      "params": [
+        {
+          "name": "loader",
+          "type": "const WsLoader *",
+          "required": true,
+          "description": "存活loader，借用。"
+        },
+        {
+          "name": "relative_path",
+          "type": "const char *",
+          "required": true,
+          "description": "source_root相对源码文件路径。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "owner",
+          "type": "const char * | NULL",
+          "description": "借用字符串，loader销毁后失效；不得释放或修改。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL result",
+          "description": "不是有效私有业务源码。"
+        }
+      ],
+      "notes": [
+        "owner不含多例编号；实例名与定义owner分开。",
+        "元数据查询允许 *_test.lua，不表示生产可执行该文件；测试计划据此选择 owner 后，实际由单独编译的测试加载器执行。"
+      ],
+      "examples": [
+        {
+          "title": "规划测试身份",
+          "language": "c",
+          "code": "const char *owner = ws_loader_source_owner(loader, \"app/tests.lua\");"
+        }
+      ],
+      "status": "internal",
+      "source": "src/loader/loader.h",
+      "language": "C"
+    },
+    {
+      "id": "c-loader-fingerprint",
+      "name": "ws_loader_fingerprint",
+      "signature": "uint64_t ws_loader_fingerprint(const WsLoader *loader)",
+      "category": "Loader",
+      "summary": "计算当前不可变源码捕获的确定性指纹。",
+      "description": [
+        "FNV-1a覆盖规范路径、相对路径、声明/归属、源码长度和内容，不包含loader地址或当前VM定义。用于同root收集/执行一致性；不是抗碰撞安全摘要。"
+      ],
+      "params": [
+        {
+          "name": "loader",
+          "type": "const WsLoader *",
+          "required": true,
+          "description": "已捕获loader，NULL返回初始hash常量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "fingerprint",
+          "type": "uint64_t",
+          "description": "同一捕获在不同loader/definition中一致；磁盘改变不改变已有loader的值。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "不能把该hash作为不可信源码的签名或来源认证。"
+      ],
+      "examples": [
+        {
+          "title": "记录源码捕获",
+          "language": "c",
+          "code": "uint64_t expected = ws_loader_fingerprint(loader);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/loader/loader.h",
+      "language": "C"
+    },
+    {
+      "id": "c-loader-mock-import",
+      "name": "ws_loader_mock_import",
+      "signature": "int ws_loader_mock_import(lua_State *L, WsLoader *loader, const char *name, int replacement_index, int setup_allowed)",
+      "category": "Loader",
+      "summary": "鉴权后登记当前VM的canonical import替身。",
+      "description": [
+        "先解析真实caller/target并检查现有owner规则，再登记VM私有override。只有可信@builtin/ws/test.lua桥帧可跳过；来源被尾调用抹除时拒绝，不借更远caller权限。",
+        "不允许替换ws.*、不存在源码、nil值、已经require缓存的源或重复canonical路径。先做来源鉴权，再检查runtime传入的setup_allowed，避免public helper借用owner。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "loader所属VM/线程，必须有Lua错误保护。"
+        },
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "与当前VM绑定、已install的loader。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "普通require字符串。"
+        },
+        {
+          "name": "replacement_index",
+          "type": "int",
+          "required": true,
+          "description": "当前Lua栈上的替代值索引，不得nil。"
+        },
+        {
+          "name": "setup_allowed",
+          "type": "int",
+          "required": true,
+          "description": "runtime计算的unit setup许可；来源鉴权后再检查，0报TEST_IMPORT_SETUP_REQUIRED。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功0并保持原栈；失败抛Lua错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "IMPORT_NOT_ALLOWED",
+          "description": "caller/target/VM归属不匹配或来源不明。"
+        },
+        {
+          "code": "TEST_IMPORT_ALREADY_LOADED / TEST_IMPORT_CONFLICT",
+          "description": "已缓存或重复canonical替代。"
+        },
+        {
+          "code": "TEST_IMPORT_FORBIDDEN / TEST_IMPORT_ARGUMENT",
+          "description": "替换原生ws.*或nil值。"
+        }
+      ],
+      "notes": [
+        "每次require仍先鉴权再访问缓存/override，不允许public脚本借VM owner读取私有内容。",
+        "仅WS_LOADER_TESTING构建提供；生产loader没有该函数、override字段或lookup分支。"
+      ],
+      "examples": [
+        {
+          "title": "内部桥",
+          "language": "c",
+          "code": "/* Runtime supplies the unit-setup permission; source auth runs first. */\nreturn ws_loader_mock_import(L, loader, luaL_checkstring(L,1), 2, setup_allowed);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/loader/loader.h",
+      "language": "C"
     }
   ]
 }

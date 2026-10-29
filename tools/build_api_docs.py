@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs/api"
 OUTPUT = DOCS / "index.html"
-ORDER = {name: i for i, name in enumerate(("runtime", "module", "log", "conf", "shared", "native", "model"))}
+ORDER = {name: i for i, name in enumerate(("runtime", "module", "log", "conf", "shared", "testing", "diagnostics", "native", "model"))}
 LABELS = {"implemented": "已实现", "internal": "内部接口", "experimental": "实验模型"}
 RESERVED_IDS = {
     "overview", "conventions", "error-index", "main", "no-results", "menu-toggle",
@@ -101,7 +101,7 @@ def check_coverage(documents: list[dict]) -> set[Path]:
         body = re.sub(r"/\*.*?\*/", "", header.read_text(), flags=re.S)
         expected.update(re.findall(r"\b(ws_\w+)\s*\(", body))
         expected.update(re.findall(r"\btypedef\s+(?:struct|enum|union)\s+(Ws\w+)\b", body))
-        expected.update(re.findall(r"\btypedef\s+\w+(?:\s*\*)?\s*\(\s*\*\s*(Ws\w+)\s*\)", body))
+        expected.update(re.findall(r"\btypedef\s+[^;{}()]+?\(\s*\*\s*(Ws\w+)\s*\)", body))
     model_path = ROOT / "lualib/ws/hot_model.lua"
     for owner, separator, method in re.findall(r"^function\s+(M|Realm|Context|Callback)([.:])(\w+)\s*\(", model_path.read_text(), re.M):
         prefix = {"M": "hot", "Realm": "realm", "Context": "ctx", "Callback": "callback"}[owner]
@@ -113,9 +113,22 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     for owner, separator, method in conf_exports:
         prefix = {"M": "conf", "File": "ConfigFile"}[owner]
         expected.add(prefix + separator + method)
+    testing_path = ROOT / "lualib/ws/test.lua"
+    if testing_path.is_file():
+        testing_exports = re.findall(r"^function\s+(M|Context)([.:])(\w+)\s*\(", testing_path.read_text(), re.M)
+        require(bool(testing_exports), "cannot locate ws.test exports; update documentation coverage rules")
+        for owner, separator, method in testing_exports:
+            prefix = {"M": "test", "Context": "t"}[owner]
+            expected.add(prefix + separator + method)
+    report_tools_path = ROOT / "src/diagnostics/report_tools.lua"
+    if report_tools_path.is_file():
+        report_exports = re.findall(r"^function\s+M\.(\w+)\s*\(", report_tools_path.read_text(), re.M)
+        require(bool(report_exports), "cannot locate offline report helpers; update documentation coverage rules")
+        expected.update("report_tools." + method for method in report_exports)
     missing = sorted(expected - names)
     require(not missing, "exported APIs missing documentation: " + ", ".join(missing))
-    cli = (ROOT / "src/main.c").read_text()
+    cli_paths = [ROOT / "src/main.c", ROOT / "src/testing/runner.c", ROOT / "src/diagnostics/monitor.c", ROOT / "src/diagnostics/report.c"]
+    cli = "\n".join(path.read_text() for path in cli_paths if path.is_file())
     cli_docs = [e for e in entries if e["category"] == "命令行"]
     for option in set(re.findall(r'"(--[a-z-]+|-h)"', cli)):
         require(any(option in e["signature"] or any(option in p["name"] for p in e["params"]) for e in cli_docs), f"CLI option missing documentation: {option}")
@@ -124,7 +137,8 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     fields = set(re.findall(r'\bfield_(?:string|positive|boolean)\(\s*L,\s*(?:\w+|lua_gettop\(L\)),\s*"([^"\n]+)"', runtime))
     params = {p["name"].split(".")[-1] for e in entries for p in e["params"]}
     require(not (fields - params), "configuration fields missing parameter docs: " + ", ".join(sorted(fields - params)))
-    return headers | {ROOT / "src/runtime.c", ROOT / "src/shared/shared.c", ROOT / "src/log/log.c", ROOT / "src/conf/conf.c", ROOT / "src/main.c", ROOT / "vendor/libyaml/upstream.lock", ROOT / "tools/prepare_yaml.py", model_path, conf_path} | {ROOT / e["source"] for e in entries}
+    implementation_sources = {path for path in (ROOT / "src").rglob("*") if path.is_file() and path.suffix in {".c", ".h", ".inc", ".js", ".lua"}}
+    return headers | implementation_sources | {ROOT / "vendor/libyaml/upstream.lock", ROOT / "tools/prepare_yaml.py", model_path, conf_path, testing_path} | {ROOT / e["source"] for e in entries}
 
 
 def render_table(title: str, rows: list[dict], kind: str) -> str:

@@ -1,0 +1,1408 @@
+{
+  "system": "测试与基准系统",
+  "module": "ws.test 与 ws test/bench",
+  "description": "真实框架中的Lua业务测试、私有owner隔离、断言/fixture、基准重复实验及按需离线报告。默认只输出终端，未显式 --report-dir 不生成报告文件。 ws.test 与 *_test.lua 的执行仅在测试路径开放；生产运行拒绝保留测试模块和该文件后缀。",
+  "entries": [
+    {
+      "id": "test-cli",
+      "name": "ws test",
+      "signature": "ws test [--config FILE] [--list] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
+      "category": "命令行",
+      "summary": "在真实框架中运行 Lua 业务测试；默认只显示终端结果。",
+      "description": [
+        "每条 case 使用独立受监管进程，包含独立的 module VM、shared registry、logger 和临时配置目录。测试清单、runtime 配置及 suite 收集也在有硬超时的子进程内执行。父进程持续读取专用结果协议和有界 stdout/stderr，CPU 死循环、子进程崩溃或没有最终结果不会误判通过。",
+        "默认不生成 HTML、JSON、profile 或日志报告文件。只有显式 --report-dir DIR 才在该目录创建 index.html、summary.json 及相关 artifact；不额外创建 run-id 子目录。框架为隔离创建的系统临时目录会在用例结束后回收。",
+        "unit 模式以被测 module 的真实 owner 身份执行私有测试，跳过生产 entry/init；integration 模式使用 __ws_test_driver，通过真实 module.call 与显式 fixture 协作。start 列表逐个等待 READY。初始化失败不会被 auto_restart 后的成功掩盖。",
+        "ws test/bench 使用单独编译的测试 runtime/loader，允许 require ws.test 并执行 *_test.lua。生产 ws CONFIG.lua 对配置、入口及依赖的请求/真实文件名检查 _test.lua 后缀并报 TEST_SOURCE_FORBIDDEN；生产 require ws.test 固定报 TEST_MODE_REQUIRED。测试 loader 仍执行原有 owner 与来源鉴权。"
+      ],
+      "params": [
+        {
+          "name": "--config FILE",
+          "type": "path",
+          "required": false,
+          "description": "返回测试清单 table 的 Lua 文件；相对当前工作目录。",
+          "default": "ws.test.lua"
+        },
+        {
+          "name": "--list",
+          "type": "flag",
+          "required": false,
+          "description": "只收集并列出 ID，不运行 case/hook。",
+          "default": "关闭"
+        },
+        {
+          "name": "--filter GLOB",
+          "type": "string",
+          "required": false,
+          "description": "匹配完整 case ID：source_root 相对测试路径::名称，按 fnmatch glob 规则。",
+          "default": "*"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，覆盖每条 case 的执行预算；不是 --max-steps。setup+body 共用预算，cleanup 另有预算。",
+          "default": "清单 defaults.timeout_ms，默认5000"
+        },
+        {
+          "name": "--report-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "显式要求生成离线 HTML、JSON；目录相对命令启动目录，可含已有目录。文件写入失败使命令失败。",
+          "default": "不生成报告"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：所选执行均通过或 skip；1：断言/用例/收集/超时/后台错误/泄漏等失败；2：命令、计划、协议、报告等基础设施错误，或没有匹配用例。profile 完整性约定另见 --profile。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TIMEOUT / CRASH",
+          "description": "父进程识别硬超时和异常退出，继续执行后续独立 case。"
+        },
+        {
+          "code": "NO_TESTS",
+          "description": "筛选没有用例，返回2，避免拼错名称假绿。"
+        },
+        {
+          "code": "REPORT_IO",
+          "description": "显式报告写入失败，返回2。"
+        }
+      ],
+      "notes": [
+        "报告不是默认副作用。--help/-h 显示此子命令用法；性能采集选项见诊断系统。",
+        "私有导入沿用目录 package.lua 鉴权，不开放 debug、package.loaded 或跨 VM 函数引用。"
+      ],
+      "examples": [
+        {
+          "title": "终端执行与显式报告",
+          "language": "sh",
+          "code": "build/bin/ws test --config examples/testing/ws.test.lua\nbuild/bin/ws test --config examples/testing/ws.test.lua --filter \"*::计算金额\"\n# 仅此命令写报告\nbuild/bin/ws test --config examples/testing/ws.test.lua --report-dir build/test-report"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/testing/runner.c",
+      "language": "Shell"
+    },
+    {
+      "id": "test-manifest",
+      "name": "TestPlan",
+      "signature": "return {runtime=\"runtime.lua\", seed=1, defaults={...}, files={...}}",
+      "category": "配置与隔离",
+      "summary": "声明被测源码、fixture 和时间预算。",
+      "description": [
+        "清单/runtime 是受信任 Lua，执行结果冻结成纯数据后交给子进程，不是安全沙箱。runtime/source_root 路径按各配置文件目录解释；file、replace.entry_script 相对 source_root。fixture files.from 相对测试清单目录，to 相对 case 临时配置目录。",
+        "复用 runtime 的 module 定义和 shared 声明，替换生产 start。unit owner 由测试文件的 package.lua 推导且必须已定义，多例测试宿主使用 #1；与宿主冲突的 start/replace 明确报错。integration 文件必须属于 __ws_test_driver，生产定义使用该保留名字时报冲突。",
+        "replace 在实例创建之前替换指定 module 的 entry_script，源文件仍必须属于该 module。每条 case 复制已捕获的 fixture 数据；t:write_file 只修改临时配置，不修改发布源码。源码捕获指纹在收集/执行重验，变化报 SOURCE_CHANGED。"
+      ],
+      "params": [
+        {
+          "name": "runtime",
+          "type": "string",
+          "required": false,
+          "description": "业务运行配置路径。",
+          "default": "runtime.lua"
+        },
+        {
+          "name": "seed",
+          "type": "integer",
+          "required": false,
+          "description": "0..2147483647，初始化每个测试VM的math.randomseed，并记录在environment/scenario。",
+          "default": "1"
+        },
+        {
+          "name": "files",
+          "type": "array",
+          "required": true,
+          "description": "1..1024个测试文件装配项，显式列表。"
+        },
+        {
+          "name": "files[].file",
+          "type": "string",
+          "required": true,
+          "description": "source_root 内测试入口源码，必须有明确私有 owner。 推荐以 _test.lua 结尾，生产加载器会拒绝执行该后缀；测试执行器允许。"
+        },
+        {
+          "name": "files[].mode",
+          "type": "\"unit\" | \"integration\"",
+          "required": false,
+          "description": "unit 私有测试，integration 测试driver。",
+          "default": "unit"
+        },
+        {
+          "name": "files[].start",
+          "type": "array",
+          "required": false,
+          "description": "fixture {name=定义名,id=可选正整数} 列表，按顺序创建并等待READY。",
+          "default": "空列表"
+        },
+        {
+          "name": "files[].replace",
+          "type": "table",
+          "required": false,
+          "description": "定义名→{entry_script=归属正确的替代源码}。",
+          "default": "无"
+        },
+        {
+          "name": "files[].files",
+          "type": "array",
+          "required": false,
+          "description": "{from=输入文件路径,to=临时目录相对路径}；每文件最多4MiB，不允许to穿越目录。",
+          "default": "无"
+        },
+        {
+          "name": "defaults.collect_timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "每suite收集预算，1..3600000ms。",
+          "default": "5000"
+        },
+        {
+          "name": "defaults.boot_timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "该case全部fixture启动预算，1..3600000ms。",
+          "default": "5000"
+        },
+        {
+          "name": "defaults.timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "setup+body预算，1..3600000ms。",
+          "default": "5000"
+        },
+        {
+          "name": "defaults.cleanup_timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "after_each/defer/drain/关闭的整体预算，1..3600000ms。",
+          "default": "1000"
+        }
+      ],
+      "returns": [
+        {
+          "name": "plan",
+          "type": "internal immutable data",
+          "description": "父进程持有规范化结果；Lua闭包不跨进程传输。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_TEST_CONFIG / INVALID_TEST_OWNER",
+          "description": "清单结构、路径或归属无效。"
+        },
+        {
+          "code": "TEST_HOST_CONFLICT / TEST_DRIVER_CONFLICT",
+          "description": "测试宿主或driver身份与配置冲突。"
+        },
+        {
+          "code": "SOURCE_CHANGED",
+          "description": "计划与当前捕获源码不一致。"
+        }
+      ],
+      "notes": [
+        "计划准备有固定5000ms父进程硬期限；不能由尚未返回的清单无限延长。",
+        "默认保留真实调度和GC；没有虚拟时间、任意生产进程attach或外部NIO压测。",
+        "各VM使用独立PRNG但相同初始种子；固定seed不等于确定性的线程/协程调度重放。",
+        "生产的 _test.lua 后缀限制区分大小写，只阻止执行而不跳过源码捕获；tests.lua 等其他命名不受此规则保护。测试计划可从完整捕获中查询 owner 与指纹。"
+      ],
+      "examples": [
+        {
+          "title": "ws.test.lua",
+          "language": "lua",
+          "code": "return {\n  runtime=\"runtime.lua\",\n  defaults={timeout_ms=1000,cleanup_timeout_ms=1000},\n  files={{file=\"app/tests.lua\",mode=\"unit\"}},\n}"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/testing/runner.c",
+      "language": "Lua"
+    },
+    {
+      "id": "test-suite",
+      "name": "test.suite",
+      "signature": "test.suite(spec) → Suite",
+      "category": "用例声明",
+      "summary": "声明具名的正确性测试和基准测试。",
+      "description": [
+        "只注册描述对象，不运行 case/hook。顶层可 require ws.* 取得API引用，但不能启动watcher、发消息或执行测试体。业务依赖尽量放 before_each，使 mock 在首次导入前安装。",
+        "cases 和 benchmarks 至少一个非空，每项必须由 test.case/test.bench 构造。同类名称在一个suite内唯一；数组须连续，最多10000项。suite name 最多512字节，无NUL。没有 before_all/after_all。"
+      ],
+      "params": [
+        {
+          "name": "spec",
+          "type": "plain table",
+          "required": true,
+          "description": "具名suite描述。"
+        },
+        {
+          "name": "spec.name",
+          "type": "string",
+          "required": true,
+          "description": "非空名称，≤512字节，无NUL。"
+        },
+        {
+          "name": "spec.cases",
+          "type": "Case[]",
+          "required": false,
+          "description": "正确性case数组。",
+          "default": "空"
+        },
+        {
+          "name": "spec.benchmarks",
+          "type": "Benchmark[]",
+          "required": false,
+          "description": "benchmark数组。",
+          "default": "空"
+        },
+        {
+          "name": "spec.before_each",
+          "type": "function(t)",
+          "required": false,
+          "description": "每case/repetition一次，允许真实ws API yield。",
+          "default": "无"
+        },
+        {
+          "name": "spec.after_each",
+          "type": "function(t)",
+          "required": false,
+          "description": "即使before部分失败也尝试执行；之后执行已登记defer。",
+          "default": "无"
+        }
+      ],
+      "returns": [
+        {
+          "name": "suite",
+          "type": "Suite",
+          "description": "返回该文件供执行器收集的声明对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "before_each失败时after_each必须容忍尚未完成的初始化。每case/repetition都有独立t上下文。",
+        "测试executor与mock loader单独编译；生产loader不含override registry或每次require的override查询。",
+        "通过 ws test/bench 的专用加载器导入 ws.test；生产保留此名称，即使存在业务 ws/test.lua 也会抛 TEST_MODE_REQUIRED。测试文件可使用生产禁止执行的 _test.lua 后缀。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:eq(2+3, 5)\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-case",
+      "name": "test.case",
+      "signature": "test.case(name, fn [, options]) → Case",
+      "category": "用例声明",
+      "summary": "构造一条测试，函数在真实 managed task 中执行。",
+      "description": [
+        "name 必须非空、≤512字节且无NUL；suite内case名称唯一。fn接收t，允许调用真实call/sleep/shared/conf/log。同步返回不代表通过，后台异常、sticky断言和资源清理仍须检查。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "用例名称。"
+        },
+        {
+          "name": "fn",
+          "type": "function(t)",
+          "required": true,
+          "description": "执行体。"
+        },
+        {
+          "name": "options",
+          "type": "plain table",
+          "required": false,
+          "description": "只允许timeout_ms和skip。",
+          "default": "{}"
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，单case执行预算，可再被CLI覆盖。",
+          "default": "清单默认"
+        },
+        {
+          "name": "options.skip",
+          "type": "string",
+          "required": false,
+          "description": "非空跳过原因，≤1024字节，无NUL；不执行该case的hooks/body。",
+          "default": "不跳过"
+        }
+      ],
+      "returns": [
+        {
+          "name": "case",
+          "type": "Case",
+          "description": "供suite.cases登记的描述对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:truthy(true)\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-bench-cli",
+      "name": "ws bench",
+      "signature": "ws bench [--config FILE] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
+      "category": "命令行",
+      "summary": "在真实框架中运行显式声明的基准场景。",
+      "description": [
+        "一个repetition一个独立进程；同一进程内setup→warmup→计时重复操作→清理，不把进程/VM启动成本算进单次函数成本。默认正常GC，profile关闭；诊断轮与无profiler基线分开。",
+        "只执行suite.benchmarks。micro执行自适应同步batch，批间让出调度，ns/op使用批次累计计时，ops/s使用实际测量阶段时长；不输出伪造的逐次调用P99。rpc是同worker闭环驱动，fn返回才算完成，报告成功/错误、窗口内完成与late completion。",
+        "默认不生成报告文件。--report-dir直接在指定目录输出HTML/JSON；命令同样支持--list、--profile等选项。已保存的无profiler结果可用ws report做保守基线比较；开环恒定到达率和独立外部NIO负载机仍未实现。"
+      ],
+      "params": [
+        {
+          "name": "--config FILE",
+          "type": "path",
+          "required": false,
+          "description": "业务测试清单。",
+          "default": "ws.test.lua"
+        },
+        {
+          "name": "--filter GLOB",
+          "type": "string",
+          "required": false,
+          "description": "完整benchmark ID：文件::bench::名称。",
+          "default": "*"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，覆盖单repetition执行预算。",
+          "default": "warmup_ms+measure_ms+5000ms"
+        },
+        {
+          "name": "--report-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "显式生成index.html/summary.json，每个repetition单独记录。",
+          "default": "不生成"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "沿用ws test的0/1/2；profile完整性另见诊断系统。结果为测量数据，不等于已配置/通过性能SLO。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_MICRO_ASYNC",
+          "description": "micro计时函数企图yield或启动异步工作；改用rpc。"
+        },
+        {
+          "code": "BENCH_NO_SAMPLES",
+          "description": "测量阶段没有完成任何操作。"
+        }
+      ],
+      "notes": [
+        "当前只有一个worker，driver占用同一worker，不能宣称测得排除驱动成本的服务器上限。",
+        "warmup RPC会先drain再重置计数；超时不是取消callee，剩余工作仍受清理检查。",
+        "与 ws test 共用专用测试 runtime/loader，允许 *_test.lua 与 ws.test；生产 ws CONFIG.lua 的加载限制仍独立生效。"
+      ],
+      "examples": [
+        {
+          "title": "运行并按需报告",
+          "language": "sh",
+          "code": "build/bin/ws bench --config examples/testing/ws.test.lua\nbuild/bin/ws bench --config examples/testing/ws.test.lua --report-dir build/bench-report"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/testing/runner.c",
+      "language": "Shell"
+    },
+    {
+      "id": "test-bench",
+      "name": "test.bench",
+      "signature": "test.bench(name, fn [, options]) → Benchmark",
+      "category": "基准声明",
+      "summary": "声明同步短操作或真实RPC闭环场景。",
+      "description": [
+        "before_each/after_each/defer对每个repetition执行一次，不是每次计时调用。每次fn调用默认代表一个操作；批处理按批计数，不接受随意填写的完成数量。fn中输入生成/断言/日志的成本计入测量。",
+        "micro禁止yield和异步副作用，包括call/sleep/send/start/spawn/spawn_child和启动watcher；setup不受这项计时限制。rpc使用managed child任务并发调用，concurrency是操作并发而非OS线程数。",
+        "保存有界批次/延迟样本与未截断聚合计数。micro最多保留128批，rpc最多保留4096个延迟，截断显式标记；只有保留了全部调用样本才输出完整成功分位，P99还要求至少1000个样本。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "非空名称，≤512字节，无NUL。"
+        },
+        {
+          "name": "fn",
+          "type": "function(t)",
+          "required": true,
+          "description": "被重复调用的操作函数；返回值只保留有界sink。"
+        },
+        {
+          "name": "options",
+          "type": "plain table",
+          "required": false,
+          "description": "基准参数。",
+          "default": "{}"
+        },
+        {
+          "name": "options.kind",
+          "type": "\"micro\" | \"rpc\"",
+          "required": false,
+          "description": "同步计时或真实managed RPC/异步场景。",
+          "default": "micro"
+        },
+        {
+          "name": "options.warmup_ms",
+          "type": "integer",
+          "required": false,
+          "description": "0..3600000ms，0显式不预热。",
+          "default": "1000"
+        },
+        {
+          "name": "options.measure_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms目标测量窗口。",
+          "default": "3000"
+        },
+        {
+          "name": "options.repeats",
+          "type": "integer",
+          "required": false,
+          "description": "1..1000个独立进程实验；单命令最多10000条case/repetition执行。",
+          "default": "5"
+        },
+        {
+          "name": "options.concurrency",
+          "type": "integer",
+          "required": false,
+          "description": "1..1024，micro必须为1。",
+          "default": "1"
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，可由--timeout-ms覆盖。",
+          "default": "执行器预算"
+        },
+        {
+          "name": "options.skip",
+          "type": "string",
+          "required": false,
+          "description": "非空静态跳过原因。",
+          "default": "不跳过"
+        }
+      ],
+      "returns": [
+        {
+          "name": "descriptor",
+          "type": "Benchmark",
+          "description": "供suite.benchmarks使用。"
+        },
+        {
+          "name": "result.benchmark",
+          "type": "table",
+          "description": "kind/operations/elapsed_ns/ops_per_second，micro另有work_ns/ns_per_op/batches/batch_samples；rpc有errors/late_completions/completed_in_window/latencies_ns及采样覆盖率。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "不把batch均值当成逐次调用分布，不把超时当成功完成时长。改变GC/日志/输入属于不同实验。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test=require \"ws.test\"\nreturn test.suite{name=\"算术\",benchmarks={\n  test.bench(\"加法\",function() return 2+3 end,\n    {kind=\"micro\",warmup_ms=100,measure_ms=500,repeats=3}),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-eq",
+      "name": "t:eq",
+      "signature": "t:eq(actual, expected [, message])",
+      "category": "断言与辅助",
+      "summary": "使用raw equality比较值；不调用__eq。",
+      "description": [
+        "使用raw equality比较值；不调用__eq。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "actual",
+          "type": "any",
+          "required": true,
+          "description": "实际值。"
+        },
+        {
+          "name": "expected",
+          "type": "any",
+          "required": true,
+          "description": "预期值；table/userdata/function按身份比较。"
+        },
+        {
+          "name": "message",
+          "type": "any",
+          "required": false,
+          "description": "附加诊断，使用有界原始渲染。",
+          "default": "无"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:eq(2+3,5)\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-deep-eq",
+      "name": "t:deep_eq",
+      "signature": "t:deep_eq(actual, expected [, message])",
+      "category": "断言与辅助",
+      "summary": "原始数据深比较，支持环；不触发__index/__eq等元方法。",
+      "description": [
+        "原始数据深比较，支持环；不触发__index/__eq等元方法。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "actual",
+          "type": "any",
+          "required": true,
+          "description": "实际数据。"
+        },
+        {
+          "name": "expected",
+          "type": "any",
+          "required": true,
+          "description": "预期数据；table键使用原始键身份。"
+        },
+        {
+          "name": "message",
+          "type": "any",
+          "required": false,
+          "description": "附加诊断。",
+          "default": "无"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。",
+        "深度预算32、节点预算10000，超限明确失败；不把大型比较无限展开。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:deep_eq({a={1,2}},{a={1,2}})\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-truthy",
+      "name": "t:truthy",
+      "signature": "t:truthy(value [, message])",
+      "category": "断言与辅助",
+      "summary": "按Lua真值检查，只有false/nil失败。",
+      "description": [
+        "按Lua真值检查，只有false/nil失败。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "value",
+          "type": "any",
+          "required": true,
+          "description": "被检查值，0和空字符串在Lua中为真。"
+        },
+        {
+          "name": "message",
+          "type": "any",
+          "required": false,
+          "description": "失败诊断。",
+          "default": "默认诊断"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:truthy(0)\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-raises",
+      "name": "t:raises",
+      "signature": "t:raises(fn [, contains]) → error_value",
+      "category": "断言与辅助",
+      "summary": "检查普通业务异常，可指定字面子串；不消除已有测试失败。",
+      "description": [
+        "检查普通业务异常，可指定字面子串；不消除已有测试失败。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "fn",
+          "type": "function()",
+          "required": true,
+          "description": "预期抛普通业务错误的函数，允许正常框架yield。"
+        },
+        {
+          "name": "contains",
+          "type": "string",
+          "required": false,
+          "description": "可选字面子串，不是Lua pattern。",
+          "default": "不限制错误文本"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。",
+        "fn内调用t:eq失败不是普通业务错误，私有断言/skip标记继续传播；不能用raises清掉断言失败。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:raises(function() error(\"invalid quantity\") end,\"invalid quantity\")\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-fail",
+      "name": "t:fail",
+      "signature": "t:fail(message)",
+      "category": "断言与辅助",
+      "summary": "显式记录sticky断言失败并抛错。",
+      "description": [
+        "显式记录sticky断言失败并抛错。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "message",
+          "type": "any",
+          "required": false,
+          "description": "有界原始错误诊断；省略时使用默认说明。",
+          "default": "explicit test failure"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:fail(\"业务状态不符合预期\")\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-skip",
+      "name": "t:skip",
+      "signature": "t:skip(reason)",
+      "category": "断言与辅助",
+      "summary": "动态跳过当前执行体，仍清理；不会覆盖此前的失败。",
+      "description": [
+        "动态跳过当前执行体，仍清理；不会覆盖此前的失败。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "type": "string",
+          "required": true,
+          "description": "非空、≤1024字节且无NUL的原因。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:skip(\"本场景无需执行\")\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-defer",
+      "name": "t:defer",
+      "signature": "t:defer(fn)",
+      "category": "断言与辅助",
+      "summary": "登记LIFO清理，单条清理失败不会阻止其余项。",
+      "description": [
+        "登记LIFO清理，单条清理失败不会阻止其余项。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "fn",
+          "type": "function(t)",
+          "required": true,
+          "description": "清理函数，可使用框架API yield；最多登记1024条。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。",
+        "after_each后按LIFO执行；defer执行期间不能再登记新defer。全部清理共用cleanup预算。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        local resource={closed=false}\n        t:defer(function() resource.closed=true end)\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-eventually",
+      "name": "t:eventually",
+      "signature": "t:eventually(predicate [, options])",
+      "category": "断言与辅助",
+      "summary": "在单调时间预算内轮询不yield的状态谓词。",
+      "description": [
+        "在单调时间预算内轮询不yield的状态谓词。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "predicate",
+          "type": "function() → boolean[,detail]",
+          "required": true,
+          "description": "立即求值；true成功，false/nil继续，异常直接失败。禁止call/sleep等等待。"
+        },
+        {
+          "name": "options",
+          "type": "plain table",
+          "required": false,
+          "description": "只允许timeout_ms/interval_ms。",
+          "default": "{}"
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，受剩余执行时间约束。",
+          "default": "1000"
+        },
+        {
+          "name": "options.interval_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..3600000ms，失败尝试之间通过真实module.sleep等待。",
+          "default": "10"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。",
+        "不会虚拟时间；native.call_no_yield在同一个managed task中阻止谓词挂起，实际等待用module.sleep。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        local attempts=0\n        t:eventually(function() attempts=attempts+1;return attempts>=3 end,\n          {timeout_ms=100,interval_ms=1})\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-mock-import",
+      "name": "t:mock_import",
+      "signature": "t:mock_import(name, replacement)",
+      "category": "断言与辅助",
+      "summary": "unit setup首次导入前替换当前VM内可访问的源码依赖。",
+      "description": [
+        "只在unit before_each阶段开放。先完成正常caller/target/VM owner鉴权，再按canonical source登记替代；不开放debug/package.loaded，不替换ws.*。",
+        "已加载时报TEST_IMPORT_ALREADY_LOADED，同一canonical源重复登记报TEST_IMPORT_CONFLICT；public helper和其他owner无法借当前VM取得私有权限。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "正常require名称，必须解析到捕获的真实源码。"
+        },
+        {
+          "name": "replacement",
+          "type": "any except nil",
+          "required": true,
+          "description": "普通require缓存替身，可为table/function/false等；同源身份保持不变。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        },
+        {
+          "code": "TEST_IMPORT_SETUP_REQUIRED",
+          "description": "当前不是unit setup阶段；先完成来源鉴权后再检查阶段许可。"
+        },
+        {
+          "code": "TEST_IMPORT_ALREADY_LOADED / TEST_IMPORT_CONFLICT",
+          "description": "已加载或重复canonical override。"
+        },
+        {
+          "code": "IMPORT_NOT_ALLOWED / SOURCE_MISSING / TEST_IMPORT_FORBIDDEN",
+          "description": "归属、真实源码或原生替换限制。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。",
+        "以普通语句调用t:mock_import；尾调用抹除直接来源时拒绝IMPORT_NOT_ALLOWED，避免借更远caller权限。",
+        "跨module替身使用测试计划replace和真实fixture VM，不能跨VM传Lua闭包。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test=require \"ws.test\"\nreturn test.suite{name=\"替身\",before_each=function(t)\n  t:mock_import(\"repository\",{price=12})\nend,cases={test.case(\"读取\",function(t)\n  t:eq(require(\"repository\").price,12)\nend)}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-context-write-file",
+      "name": "t:write_file",
+      "signature": "t:write_file(relative_path, bytes)",
+      "category": "断言与辅助",
+      "summary": "原子替换case临时配置目录中的文件。",
+      "description": [
+        "原子替换case临时配置目录中的文件。",
+        "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
+      ],
+      "params": [
+        {
+          "name": "relative_path",
+          "type": "string",
+          "required": true,
+          "description": "相对路径，禁止绝对路径、反斜线、空组件、.、..、NUL与符号链接逃逸。"
+        },
+        {
+          "name": "bytes",
+          "type": "string",
+          "required": true,
+          "description": "最多4MiB原始数据，允许二进制；父目录按需创建。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "boolean | nil",
+          "description": "eq/deep_eq/truthy/eventually成功返回true；raises返回原始业务error；defer/write_file/mock_import等不承诺有意义返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        },
+        {
+          "code": "TEST_FILE_PATH_OR_SIZE / TEST_FILE_IO",
+          "description": "路径、大小、符号链接或文件I/O错误。"
+        }
+      ],
+      "notes": [
+        "t 仅在所属用例/repetition 的准备、执行、清理期间有效；允许在 t 上保存本次测试的业务状态。",
+        "基于真实 ws VM/调度器运行；只在测试执行器提供，生产 require \"ws.test\" 抛 TEST_MODE_REQUIRED。"
+      ],
+      "examples": [
+        {
+          "title": "业务测试文件",
+          "language": "lua",
+          "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:write_file(\"config/app.yaml\",\"limit: 20\\n\")\n    end),\n}}"
+        }
+      ],
+      "status": "implemented",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "test-internal-execution",
+      "name": "test._collect / test._run",
+      "signature": "test._collect(suite) / test._run(suite, name, kind)",
+      "category": "内部执行桥",
+      "summary": "可信内置Lua库与C执行器之间的内部方法。",
+      "description": [
+        "_collect返回不含闭包的case/benchmark元数据。_run在K_TEST managed task中执行setup/body/cleanup，返回status/errors/skip/duration_ns/benchmark等纯数据。",
+        "内部桥不是业务测试入口，不应手工调用；它依赖C层阶段预算、sticky失败、微基准限制及父进程watchdog。"
+      ],
+      "params": [
+        {
+          "name": "suite",
+          "type": "Suite",
+          "required": true,
+          "description": "当前VM中由test.suite构造的声明。"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "选中的名称；仅_run需要。"
+        },
+        {
+          "name": "kind",
+          "type": "\"case\" | \"bench\"",
+          "required": true,
+          "description": "执行种类；仅_run需要。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "data",
+          "type": "table",
+          "description": "收集元数据或结构化执行结果；供内部控制协议编码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "TEST_ARGUMENT",
+          "description": "参数类型、范围、数组结构或上下文状态错误时抛 Lua 错误。"
+        },
+        {
+          "code": "测试断言",
+          "description": "断言先记录原生 sticky 失败，再抛私有错误标记；业务 pcall 吞掉错误也不会恢复通过。"
+        }
+      ],
+      "notes": [
+        "内部实现可随执行器调整。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* C executor resolves _collect / _run from the VM-local ws.test binding. */"
+        }
+      ],
+      "status": "internal",
+      "source": "lualib/ws/test.lua",
+      "language": "Lua",
+      "aliases": [
+        "test._collect",
+        "test._run"
+      ]
+    },
+    {
+      "id": "c-test-hooks",
+      "name": "WsTestHooks",
+      "signature": "struct WsTestHooks { void *context; void (*phase)(void *, const char *, uint64_t); }",
+      "category": "内部执行桥",
+      "summary": "测试子进程到父watchdog的阶段通知。",
+      "description": [
+        "借用的context和phase回调存活至本轮执行结束；回调只传有限的boot/body/cleanup阶段与毫秒预算，不执行用户Lua。父进程仍校验阶段推进和总期限。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "调用者拥有的协议上下文。"
+        },
+        {
+          "name": "phase",
+          "type": "callback",
+          "required": true,
+          "description": "接收context、阶段名、budget_ms；不可无限重置期限。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "protocol / timeout",
+          "description": "父进程拒绝错误协议或终止超时子进程。"
+        }
+      ],
+      "notes": [
+        "内部C接口，不是HostABI承诺。"
+      ],
+      "examples": [
+        {
+          "title": "内部协议",
+          "language": "c",
+          "code": "WsTestHooks hooks = {.context = child, .phase = child_phase};"
+        }
+      ],
+      "status": "internal",
+      "source": "src/testing/testing.h",
+      "language": "C"
+    },
+    {
+      "id": "c-test-runtime-execute",
+      "name": "ws_runtime_test_execute",
+      "signature": "int ws_runtime_test_execute(lua_State *control, int spec, const char *phase, const char *case_name, const WsTestHooks *hooks)",
+      "category": "内部执行桥",
+      "summary": "执行一份冻结测试计划并压入结构化结果。",
+      "description": [
+        "仅在受监管子进程调用。执行器与生产runtime共用核心，但独立编译测试分支；collect不执行业务fixture，case/bench按真实生命周期执行。"
+      ],
+      "params": [
+        {
+          "name": "control",
+          "type": "lua_State *",
+          "required": true,
+          "description": "调用线程独占的控制state。"
+        },
+        {
+          "name": "spec",
+          "type": "int",
+          "required": true,
+          "description": "冻结的纯数据计划table栈索引。"
+        },
+        {
+          "name": "phase",
+          "type": "const char *",
+          "required": true,
+          "description": "collect/case/bench。"
+        },
+        {
+          "name": "case_name",
+          "type": "const char *",
+          "required": false,
+          "description": "选中名称，collect可NULL。",
+          "default": "NULL"
+        },
+        {
+          "name": "hooks",
+          "type": "const WsTestHooks *",
+          "required": false,
+          "description": "借用阶段通知，调用期间有效。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "1，控制state压入一个结果table；Lua错误须由调用者保护。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua/runtime errors",
+          "description": "保护边界、所有权或计划错误；父进程另外施加硬期限。"
+        }
+      ],
+      "notes": [
+        "不能在无父watchdog时把此函数当安全的任意Lua执行器。"
+      ],
+      "examples": [
+        {
+          "title": "受保护调用",
+          "language": "c",
+          "code": "/* inside lua_pcall-protected child callback */\nreturn ws_runtime_test_execute(L, spec, \"case\", \"加法\", &hooks);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/testing/testing.h",
+      "language": "C"
+    },
+    {
+      "id": "c-test-main",
+      "name": "ws_testing_main",
+      "signature": "int ws_testing_main(int argc, char **argv, int benchmark)",
+      "category": "内部执行桥",
+      "summary": "分派test/bench命令的父监督器。",
+      "description": [
+        "argv从子命令之后开始；只在planning子进程执行受信任配置Lua。父进程读取冻结数据、启动隔离子进程、drain日志与控制协议，按显式参数生成报告。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "required": true,
+          "description": "剩余参数数量。"
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "required": true,
+          "description": "剩余CLI参数，借用。"
+        },
+        {
+          "name": "benchmark",
+          "type": "int",
+          "required": true,
+          "description": "0=test，非0=bench。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "int",
+          "description": "命令退出码，见ws test/ws bench。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CLI / configuration / subprocess / REPORT_IO",
+          "description": "通过终端与状态报告，返回非零。"
+        }
+      ],
+      "notes": [
+        "内部C接口，不能与业务VM并发操作同一control state。"
+      ],
+      "examples": [
+        {
+          "title": "命令分派",
+          "language": "c",
+          "code": "return ws_testing_main(argc-2, argv+2, 0);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/testing/testing.h",
+      "language": "C"
+    }
+  ]
+}

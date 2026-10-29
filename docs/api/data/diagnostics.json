@@ -1,0 +1,1862 @@
+{
+  "system": "诊断与报告系统",
+  "module": "profiler、离线报告与 ws monitor",
+  "description": "显式开启的Lua指令火焰图、函数耗时散点、runtime trace及本地在线诊断。报告默认关闭；CPU/RSS资源guard只停止采集，不终止业务。",
+  "entries": [
+    {
+      "id": "profile-test-cli",
+      "name": "ws test --profile",
+      "signature": "ws test|bench ... [--profile runtime|lua-samples|calls] [--profile-filter GLOB] [--require-complete-profile]",
+      "category": "命令行",
+      "summary": "按需采集测试/基准性能信息，默认关闭。",
+      "description": [
+        "runtime记录协程运行片段及基本事件；lua-samples以每10000条Lua指令采样可见调用栈，生成指令样本火焰图；calls跟踪调用/返回/尾调用，输出完整调用的elapsed/on-worker/可用thread CPU数据和函数逐次耗时散点。",
+        "采集与报告是两个开关：仅--profile会在终端显示采集完整性，不写报告文件；同时显式--report-dir才保存HTML/JSON及speedscope、Chrome trace等导出。基准比较应关闭profiler，另跑诊断轮。",
+        "Lua指令样本不是等时间CPU采样，长C调用、GC内部和挂起期间没有相同采样覆盖。不能从采样反推逐次调用耗时/P99。calls中的尾调用替换和不完整帧单列，不进入完整调用曲线。"
+      ],
+      "params": [
+        {
+          "name": "--profile MODE",
+          "type": "enum",
+          "required": false,
+          "description": "runtime/lua-samples/calls。",
+          "default": "关闭"
+        },
+        {
+          "name": "--profile-filter GLOB",
+          "type": "string",
+          "required": false,
+          "description": "匹配规范化source_root相对路径:定义行；只减少保留数据，不保证消除所有hook开销。",
+          "default": "不筛选"
+        },
+        {
+          "name": "--require-complete-profile",
+          "type": "flag",
+          "required": false,
+          "description": "需配合--profile，要求完整采集；PARTIAL不可当成功。",
+          "default": "允许明确标记的PARTIAL"
+        },
+        {
+          "name": "--report-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "显式保存报告与导出；未指定则只显示终端摘要。",
+          "default": "不写文件"
+        }
+      ],
+      "returns": [
+        {
+          "name": "profile.status",
+          "type": "\"COMPLETE\" | \"PARTIAL\"",
+          "description": "容量、导出截断、未跟踪切换等使结果PARTIAL；不自动修改业务断言结果。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "测试/测量状态沿用0/1/2；显式require-complete且采集PARTIAL返回3，已有业务/基础设施失败仍优先非零。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_PROFILE_MODE / invalid --profile",
+          "description": "无效模式或附属选项未指定profile。"
+        },
+        {
+          "code": "PARTIAL",
+          "description": "有界采集/导出不完整，保留原因和计数。"
+        }
+      ],
+      "notes": [
+        "当前没有原生C栈CPU采样器、覆盖率或分配/GC暂停全归因。calls图可切换逐次/1秒窗口mean/P50/P95；P99要求每窗1000样本，当前256条导出上限下不足则不画。",
+        "生产普通执行器与测试执行器分别编译；生产不会提供ws.test或每case状态。线上采集走显式admin socket，见ws monitor。"
+      ],
+      "examples": [
+        {
+          "title": "测试性能采集",
+          "language": "sh",
+          "code": "build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples\n# 显式保存火焰图/函数曲线等报告\nbuild/bin/ws test --config examples/testing/ws.test.lua --profile calls --report-dir build/calls-report"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/testing/runner.c",
+      "language": "Shell"
+    },
+    {
+      "id": "profile-data",
+      "name": "ProfileResult",
+      "signature": "result.profile → ProfileResult",
+      "category": "数据与语义",
+      "summary": "描述采集容量、完整性、函数身份和时间指标。",
+      "description": [
+        "elapsed是调用开始至结束的单调墙钟时间，可包含等待；on-worker是实际resume运行片段之和，也会包含原生阻塞和OS抢占；thread CPU仅在平台时钟支持时提供，含collector扰动，不能用elapsed冒充。父子函数inclusive值重叠，不能相加当进程总CPU。",
+        "函数按源码范围分组、ID仅在会话内有效，不强持Lua闭包/旧版本。递归activation独立。普通coroutine与managed task通过切换观察去重；无法观测的切换或溢出明确标记。",
+        "当前固定采集上限：同时登记256个coroutine（退役slot复用、ID单调增加），metadata历史环512条，深度128、4096 symbols、1024 samples、4096 invocation、4096 trace。控制协议导出最多512 frames、128 samples、256 invocation和256 trace；超出则export_truncated=true并PARTIAL。metadata淘汰也标PARTIAL，不承诺无限原始trace持久化。"
+      ],
+      "params": [
+        {
+          "name": "mode",
+          "type": "string",
+          "required": true,
+          "description": "runtime/lua-samples/calls。"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "description": "COMPLETE或PARTIAL。"
+        },
+        {
+          "name": "thread_cpu_available",
+          "type": "boolean",
+          "required": true,
+          "description": "当前平台支持CLOCK_THREAD_CPUTIME_ID；false时CPU字段不可用。"
+        },
+        {
+          "name": "count_interval",
+          "type": "integer",
+          "required": true,
+          "description": "指令采样间隔，10000。"
+        },
+        {
+          "name": "memory_bytes",
+          "type": "integer bytes",
+          "required": true,
+          "description": "固定collector C分配大小，不含输出Lua/报告内存。"
+        },
+        {
+          "name": "dropped/truncated_stacks/incomplete/tail_replaced",
+          "type": "integer",
+          "required": true,
+          "description": "丢弃、截断、未完整调用、尾调用替换数量。"
+        },
+        {
+          "name": "export_truncated/export_*_limit",
+          "type": "boolean / integer",
+          "required": true,
+          "description": "导出是否截断及实际容量。"
+        },
+        {
+          "name": "frames/invocations/traceEvents/speedscope",
+          "type": "table",
+          "required": true,
+          "description": "有界符号、完整/不完整调用记录、Chrome事件及样本导出；不同模式可缺失部分字段。"
+        },
+        {
+          "name": "frames[].max_ns",
+          "type": "integer ns",
+          "required": true,
+          "description": "完整调用的最大elapsed；不包括尾调用替换/不完整窗口。"
+        },
+        {
+          "name": "frames[].max_incomplete_ns",
+          "type": "integer ns",
+          "required": true,
+          "description": "尚未完成、异常或窗口结束时的最大已观测区间，不是完整调用耗时。"
+        },
+        {
+          "name": "frames[].max_observed_ns",
+          "type": "integer ns",
+          "required": true,
+          "description": "完整与不完整区间的最大观测值，不可当完整调用分位。"
+        },
+        {
+          "name": "snapshot_omitted_for_memory",
+          "type": "boolean",
+          "required": false,
+          "description": "在线RSS/profile内存告警时可为true：collector先释放，只返回小PARTIAL结果，省略frames/trace等大快照。",
+          "default": "false"
+        }
+      ],
+      "returns": [
+        {
+          "name": "diagnostic",
+          "type": "table",
+          "description": "用于显式HTML/JSON产物，不是业务可修改的调度状态。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "火焰图表示累计栈权重；逐次曲线横轴调用开始时刻。窗口曲线按调用完成时刻分入1秒窗，空窗不补零，PARTIAL只代表保留片段。P99需要每窗至少1000完整调用；当前导出最多256条，因此不会显示该分位曲线。",
+        "尚不提供详细任务状态分解的精确全量仪表盘；当前runtime事件与运行片段是后续MQ/等待曲线的基础。"
+      ],
+      "examples": [
+        {
+          "title": "内部结果导出",
+          "language": "c",
+          "code": "/* Called inside an owner-thread protected Lua output boundary. */\nws_profiler_push_result(collector, output);"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/diagnostics/profiler.c",
+      "language": "Data"
+    },
+    {
+      "id": "profile-report",
+      "name": "PerformanceReport",
+      "signature": "--report-dir DIR → index.html + summary.json + cases/...",
+      "category": "报告与导出",
+      "summary": "显式生成可离线查看的测试与性能报告。",
+      "description": [
+        "只有用户传--report-dir才创建产物，目录直接使用指定路径。HTML与JSON包含运行/用例状态、错误预览、日志和benchmark数据；每case/repetition完整详情在cases子目录，顶层保留有界摘要与artifact链接。",
+        "HTML内置本地脚本、SVG图表和有界数据，不依赖CDN，不使用file:// fetch。展开性能区才构图：指令火焰图、函数排行、逐次调用散点、1秒窗口mean/P50/P95及样本足够时P99、coroutine运行时间线。P99当前受256条导出上限而不显示。",
+        "有样本时导出speedscope sampled profile，单位none、权重样本数；运行事件导出Chrome Trace JSON，可用于Perfetto。没有采集的视图显示未采集，不显示为0。报告默认不上传数据、不调用在线查看器。"
+      ],
+      "params": [
+        {
+          "name": "DIR",
+          "type": "path",
+          "required": true,
+          "description": "显式报告目录，相对命令启动目录；可递归创建。"
+        },
+        {
+          "name": "summary.schema_version",
+          "type": "integer",
+          "required": true,
+          "description": "当前1。"
+        },
+        {
+          "name": "summary.results",
+          "type": "array",
+          "required": true,
+          "description": "每case/repetition有id/status/duration_ms/phase/log预览/artifact等。"
+        },
+        {
+          "name": "cases/<case>/",
+          "type": "directory",
+          "required": true,
+          "description": "完整结构化信息和性能导出，具体文件名由生成器给出。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "files",
+          "type": "offline artifacts",
+          "description": "index.html、summary.json及按需case和profile导出；默认没有任何报告文件。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_IO / REPORT_DIRECTORY",
+          "description": "目录、文件写入或序列化失败，命令返回2；不承诺所有文件事务回滚。"
+        }
+      ],
+      "notes": [
+        "错误/日志按数据转义，不作为HTML或脚本执行。",
+        "已实现ws report只读摘要、显式重渲染和保守基线比较；JUnit、完整内存/分配GC分析仍为后续。比较只支持下述显式micro ns/op双门槛，不是通用统计置信度承诺。",
+        "重渲染不复制原case/profile；只保留安全且当前输出目录下存在的artifact链接，原报告位置另列source_run。"
+      ],
+      "examples": [
+        {
+          "title": "显式报告",
+          "language": "sh",
+          "code": "build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples --report-dir build/test-report\n# 离线打开 build/test-report/index.html"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/diagnostics/report.c",
+      "language": "Shell"
+    },
+    {
+      "id": "monitor-enable",
+      "name": "ws --admin-socket",
+      "signature": "ws [--admin-socket PATH] [--max-steps N] CONFIG.lua",
+      "category": "命令行",
+      "summary": "显式启用本地在线性能诊断控制入口。",
+      "description": [
+        "未设置--admin-socket时不创建监听socket，也不安装用于在线控制的COUNT hook。设置后在owner线程的scheduler/指令安全点轮询控制请求，只允许一个active client。",
+        "socket创建为0600，拒绝覆盖任何已存在路径。生产执行器始终不提供ws.test。线上控制与测试case状态分离，但启用admin后即使未采集也会增加控制轮询/COUNT安全点开销，应按实际业务测量。",
+        "CPU长循环可在COUNT安全点处理控制；任意不可返回的C调用/原生阻塞期间无法响应启动或停止，也不能通过另一个线程并发读取Lua栈。入口不会把当前短生命周期执行器改造成NIO daemon。"
+      ],
+      "params": [
+        {
+          "name": "--admin-socket PATH",
+          "type": "Unix socket path",
+          "required": false,
+          "description": "本地套接字路径，必须未存在且长度符合sockaddr_un.sun_path；相对启动目录。",
+          "default": "关闭在线控制"
+        },
+        {
+          "name": "CONFIG.lua",
+          "type": "path",
+          "required": true,
+          "description": "正常业务启动配置。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "runtime",
+          "type": "process",
+          "description": "业务运行语义不变，额外允许本地ws monitor控制会话；socket随owner退出回收。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "socket exists / bind / permissions",
+          "description": "无法安全创建admin socket，启动失败；不会删除用户已有文件。"
+        }
+      ],
+      "notes": [
+        "同一UID可访问0600控制入口；当前仅本地Unix socket，不提供TCP监听。",
+        "--max-steps仍是调度轮次预算，不抢占C；在线会话资源阈值只停止采集，不杀业务进程。"
+      ],
+      "examples": [
+        {
+          "title": "启用控制入口",
+          "language": "sh",
+          "code": "build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.lua"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/main.c",
+      "language": "Shell"
+    },
+    {
+      "id": "monitor-cli",
+      "name": "ws monitor",
+      "signature": "ws monitor --socket PATH [--profile MODE] [--duration-ms N] [--slow-ms N] [--report-dir DIR] [resource limits]",
+      "category": "命令行",
+      "summary": "向已启用admin socket的正常运行进程请求有界采集。",
+      "description": [
+        "通过独立Unix socket协议请求采集并接收结果；默认只打印模式、完整性和停止原因，不写报告文件。显式--report-dir才在本地生成离线HTML/JSON。",
+        "CPU/RSS阈值在采集前检查，已经超限则拒绝；采集中超限只终止诊断会话、保留partial结果，业务继续。CPU使用进程总CPU的500ms滚动观察窗，一个逻辑核满载为100%，多线程进程可超过100%。RSS为平台读取的当前驻留字节，不是Lua heap。",
+        "collector为固定预分配C缓冲，须小于max-profile预算；此外monitor控制Lua state和响应分别有4MiB上限，请求8KiB。max-profile不是整个业务进程的内存配额，也不包括所有输出临时内存。",
+        "RSS_LIMIT/PROFILE_MEMORY_LIMIT触发停采时优先降低服务内存：先分离并释放collector，再返回snapshot_omitted_for_memory=true的小PARTIAL结果，不在内存告警时构建大snapshot；慢函数列表/frames/trace此时可能缺失。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "required": true,
+          "description": "正在运行ws的--admin-socket路径。"
+        },
+        {
+          "name": "--profile MODE",
+          "type": "enum",
+          "required": false,
+          "description": "runtime/lua-samples/calls；指定--slow-ms且未显式profile时自动calls。",
+          "default": "lua-samples"
+        },
+        {
+          "name": "--duration-ms N",
+          "type": "integer",
+          "required": false,
+          "description": "10..60000ms诊断时长，单调计时。",
+          "default": "1000"
+        },
+        {
+          "name": "--slow-ms N",
+          "type": "integer ms",
+          "required": false,
+          "description": "1..60000慢调用阈值；未显式profile时自动calls，显式非calls报参数错误。输出已导出符号中Top20，完整max_complete_ns与不完整max_incomplete_ns分开，不按累计耗时判慢。",
+          "default": "不筛慢函数"
+        },
+        {
+          "name": "--profile-filter GLOB",
+          "type": "string",
+          "required": false,
+          "description": "source_root相对路径:定义行，最长767字节。",
+          "default": "不筛选"
+        },
+        {
+          "name": "--report-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "显式生成离线报告。",
+          "default": "不生成"
+        },
+        {
+          "name": "--require-complete-profile",
+          "type": "flag",
+          "required": false,
+          "description": "PARTIAL结果不可返回成功。",
+          "default": "允许PARTIAL并提示"
+        },
+        {
+          "name": "--max-cpu-percent N",
+          "type": "finite number",
+          "required": false,
+          "description": "0..100000，进程总CPU；0关闭阈值。",
+          "default": "0"
+        },
+        {
+          "name": "--max-rss-mb N",
+          "type": "integer MiB",
+          "required": false,
+          "description": "0..1048576，当前进程RSS；0关闭。",
+          "default": "0"
+        },
+        {
+          "name": "--max-profile-mb N",
+          "type": "integer MiB",
+          "required": false,
+          "description": "1..16，collector固定分配上限，采集前校验。",
+          "default": "16"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：获得可用结果（可明确PARTIAL）；2：CLI/传输/协议/报告错误；3：CPU/RSS/profile memory拒绝，或require-complete未满足。"
+        },
+        {
+          "name": "stop_reason",
+          "type": "string",
+          "description": "完成、断开、CPU_LIMIT、RSS_LIMIT等实际停止原因。"
+        },
+        {
+          "name": "profile.slow_threshold_ms",
+          "type": "integer ms",
+          "description": "--slow-ms阈值。"
+        },
+        {
+          "name": "profile.slow_functions",
+          "type": "array ≤20",
+          "description": "保留符号中的慢函数Top20，name/file/line、max_complete_ns、max_incomplete_ns及说明；不保证全程序未保留符号排名。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CPU_LIMIT / RSS_LIMIT",
+          "description": "采前超限拒绝，采中超限停止会话；不杀服务。"
+        },
+        {
+          "code": "PROFILE_MEMORY_LIMIT",
+          "description": "固定collector分配超过允许值，采前拒绝。"
+        },
+        {
+          "code": "protocol/transport timeout",
+          "description": "服务退出或C阻塞无法处理安全点等，客户端有界等待后返回错误。"
+        }
+      ],
+      "notes": [
+        "--help/-h列出子命令选项；默认资源阈值CPU/RSS关闭，可按部署显式设置。",
+        "COMPLETE仅表示本采集器/导出范围完整，不表示任意原生C栈已被观察。"
+      ],
+      "examples": [
+        {
+          "title": "按需采集与报告",
+          "language": "sh",
+          "code": "build/bin/ws monitor --socket /tmp/ws-app.sock --duration-ms 1000\nbuild/bin/ws monitor --socket /tmp/ws-app.sock --profile calls \\\n  --max-cpu-percent 90 --max-rss-mb 512 --max-profile-mb 16 \\\n  --report-dir build/online-profile"
+        },
+        {
+          "title": "查找慢函数",
+          "language": "sh",
+          "code": "build/bin/ws monitor --socket /tmp/ws-app.sock --slow-ms 10 --duration-ms 1000\n# 自动calls；如需保存再加--report-dir build/slow-profile"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell"
+    },
+    {
+      "id": "c-profiler-type",
+      "name": "WsProfiler",
+      "signature": "typedef struct WsProfiler WsProfiler",
+      "category": "内部C接口",
+      "summary": "有界采集器句柄。",
+      "description": [
+        "C分配对象，不强持业务Lua闭包。一个worker线程上的collector通过register/resume/suspend和hook观察Lua。关闭时先停止/卸载观察，再destroy。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "opaque pointer",
+          "description": "由create返回，destroy释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "/* owner-thread internal use: WsProfiler */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profile-source",
+      "name": "WsProfileSource",
+      "signature": "const char *(*WsProfileSource)(void *context, const char *source_tag)",
+      "category": "内部C接口",
+      "summary": "将原始Lua source tag映射到规范化源码路径。",
+      "description": [
+        "回调返回借用字符串，必须不执行Lua、不分配、不抛错、不留存输入指针；由loader只读元数据提供。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "调用者保持存活的resolver上下文。"
+        },
+        {
+          "name": "source_tag",
+          "type": "const char *",
+          "required": true,
+          "description": "当前Lua debug source标记，借用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "path",
+          "type": "const char * | NULL",
+          "description": "规范化路径，或未知NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "/* owner-thread internal use: WsProfileSource */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-create",
+      "name": "ws_profiler_create",
+      "signature": "WsProfiler *ws_profiler_create(const char *mode, const char *filter)",
+      "category": "内部C接口",
+      "summary": "固定预分配采集器。",
+      "description": [
+        "模式runtime/lua-samples/calls；filter小于768字节。分配失败、未知模式或过滤器过长返回NULL；collector开始记录单调epoch。"
+      ],
+      "params": [
+        {
+          "name": "mode",
+          "type": "const char *",
+          "required": true,
+          "description": "有效模式。"
+        },
+        {
+          "name": "filter",
+          "type": "const char * | NULL",
+          "required": false,
+          "description": "规范化路径:定义行glob。",
+          "default": "无过滤"
+        }
+      ],
+      "returns": [
+        {
+          "name": "collector",
+          "type": "WsProfiler * | NULL",
+          "description": "调用者独占、最终必须destroy。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "WsProfiler *p = ws_profiler_create(\"lua-samples\", NULL);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-memory",
+      "name": "ws_profiler_memory_required",
+      "signature": "size_t ws_profiler_memory_required(void)",
+      "category": "内部C接口",
+      "summary": "返回固定collector分配预算。",
+      "description": [
+        "返回sizeof(WsProfiler)，包括预分配事件/符号/协程缓冲；不分配内存，不包含输出Lua table和报告生成内存。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "bytes",
+          "type": "size_t",
+          "description": "创建前资源guard使用的字节数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "if (ws_profiler_memory_required() > limit) return PROFILE_MEMORY_LIMIT;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-destroy",
+      "name": "ws_profiler_destroy",
+      "signature": "void ws_profiler_destroy(WsProfiler *profiler)",
+      "category": "内部C接口",
+      "summary": "释放采集器固定缓冲。",
+      "description": [
+        "调用者先确保没有线程执行其hook，并正确恢复/卸载关联hook和状态；NULL为空操作。不得在当前collector hook仍执行时销毁。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler * | NULL",
+          "required": true,
+          "description": "独占采集器。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_destroy(p);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-register",
+      "name": "ws_profiler_register_coroutine",
+      "signature": "void ws_profiler_register_coroutine(WsProfiler *, lua_State *co, lua_State *main_vm, const char *module, uint64_t incarnation, uint64_t task_id, WsProfileSource resolver, void *context)",
+      "category": "内部C接口",
+      "summary": "登记协程身份与来源。",
+      "description": [
+        "在首次resume前调用；main_vm用于VM关闭时批量退役。不会建立Lua强引用。直接collector模式会装hook；有组合hook的runtime应随后安装multiplexer。超过固定容量明确标partial/unknown。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "当前owner采集器。"
+        },
+        {
+          "name": "co/main_vm",
+          "type": "lua_State *",
+          "required": true,
+          "description": "借用协程与主VM指针。"
+        },
+        {
+          "name": "module",
+          "type": "const char *",
+          "required": true,
+          "description": "精确实例名，内部有界复制。"
+        },
+        {
+          "name": "incarnation/task_id",
+          "type": "uint64_t",
+          "required": true,
+          "description": "实例世代和managed TaskID；普通协程不伪造TaskID。"
+        },
+        {
+          "name": "resolver/context",
+          "type": "WsProfileSource / void *",
+          "required": false,
+          "description": "借用来源解析器及上下文。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_register_coroutine(p, co, vm, \"room#1\", incarnation, task_id, source, module);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-resume",
+      "name": "ws_profiler_resume",
+      "signature": "void ws_profiler_resume(WsProfiler *profiler, lua_State *coroutine)",
+      "category": "内部C接口",
+      "summary": "开始协程实际运行片段。",
+      "description": [
+        "支持嵌套resume：暂停父coroutine的CPU/run记账，子执行仍属于task总片段，避免重复相加。必须与suspend配对。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "当前采集器。"
+        },
+        {
+          "name": "coroutine",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前owner线程将执行的协程。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_resume(p, co);\nint status=lua_resume(co,NULL,0,&nresults);\nws_profiler_suspend(p,co,status);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-suspend",
+      "name": "ws_profiler_suspend",
+      "signature": "void ws_profiler_suspend(WsProfiler *profiler, lua_State *coroutine, int status)",
+      "category": "内部C接口",
+      "summary": "结束运行片段，记录yield或终止。",
+      "description": [
+        "LUA_YIELD保留逻辑activation；完成/错误结算或标记不完整。恢复嵌套父协程记账。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "当前采集器。"
+        },
+        {
+          "name": "coroutine",
+          "type": "lua_State *",
+          "required": true,
+          "description": "刚停止的协程。"
+        },
+        {
+          "name": "status",
+          "type": "int",
+          "required": true,
+          "description": "lua_resume返回状态。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_suspend(p, co, status);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-hook",
+      "name": "ws_profiler_hook",
+      "signature": "void ws_profiler_hook(WsProfiler *profiler, lua_State *coroutine, lua_Debug *event)",
+      "category": "内部C接口",
+      "summary": "组合hook的collector观察入口。",
+      "description": [
+        "仅在Lua owner线程以匹配的mask/count调用；NULL collector无操作。不可在信号处理函数或其他线程读取Lua栈。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler * | NULL",
+          "required": true,
+          "description": "当前collector。"
+        },
+        {
+          "name": "coroutine",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前执行协程。"
+        },
+        {
+          "name": "event",
+          "type": "lua_Debug *",
+          "required": true,
+          "description": "Lua提供的当前hook事件，借用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "static void hook(lua_State *L,lua_Debug *ar) { ws_profiler_hook(current,L,ar); }"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-mask",
+      "name": "ws_profiler_hook_mask",
+      "signature": "int ws_profiler_hook_mask(const WsProfiler *profiler)",
+      "category": "内部C接口",
+      "summary": "返回组合hook需要的事件mask。",
+      "description": [
+        "runtime或NULL为0；lua-samples为COUNT；calls为CALL|RET|COUNT。runtime控制hook另可组合COUNT安全点。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "const WsProfiler * | NULL",
+          "required": true,
+          "description": "当前collector。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "mask",
+          "type": "int",
+          "description": "传给lua_sethook/multiplexer的事件集合。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "int mask=ws_profiler_hook_mask(p);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-count",
+      "name": "ws_profiler_hook_count",
+      "signature": "int ws_profiler_hook_count(const WsProfiler *profiler)",
+      "category": "内部C接口",
+      "summary": "返回COUNT事件的指令间隔。",
+      "description": [
+        "有hook时10000，否则0。是Lua指令数，不是微秒或CPU采样频率。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "const WsProfiler * | NULL",
+          "required": true,
+          "description": "当前collector。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "COUNT间隔或0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "int count=ws_profiler_hook_count(p);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-unregister",
+      "name": "ws_profiler_unregister_coroutine / ws_profiler_unregister_vm",
+      "signature": "void ws_profiler_unregister_coroutine(WsProfiler *, lua_State *co); void ws_profiler_unregister_vm(WsProfiler *, lua_State *main_vm)",
+      "category": "内部C接口",
+      "summary": "退役C侧协程/VM记账。",
+      "description": [
+        "不读取已经关闭的Lua state，可在lua_close后调用。不得对当前正在运行的协程退役；释放VM前仍需完成hook/执行边界管理。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "当前collector。"
+        },
+        {
+          "name": "co/main_vm",
+          "type": "lua_State *",
+          "required": true,
+          "description": "要退役的协程或VM身份，借用地址。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "lua_close(vm);\nws_profiler_unregister_vm(p,vm);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C",
+      "aliases": [
+        "ws_profiler_unregister_coroutine",
+        "ws_profiler_unregister_vm"
+      ]
+    },
+    {
+      "id": "c-profiler-event",
+      "name": "ws_profiler_event",
+      "signature": "void ws_profiler_event(WsProfiler *, const char *name, const char *module, uint64_t task_id, uint64_t call_id)",
+      "category": "内部C接口",
+      "summary": "记录有界runtime瞬时事件。",
+      "description": [
+        "复制名称与module，不保留传入字符串。容量达到上限计dropped/partial，不无限扩容。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "当前collector。"
+        },
+        {
+          "name": "name/module",
+          "type": "const char *",
+          "required": true,
+          "description": "事件名与精确实例名，内部有界复制。"
+        },
+        {
+          "name": "task_id/call_id",
+          "type": "uint64_t",
+          "required": true,
+          "description": "关联task/call，未知可0。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_event(p,\"rpc-send\",\"room#1\",task_id,call_id);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-profiler-output",
+      "name": "ws_profiler_push_result",
+      "signature": "void ws_profiler_push_result(WsProfiler *profiler, lua_State *output)",
+      "category": "内部C接口",
+      "summary": "输出有界纯数据profile与标准导出。",
+      "description": [
+        "在output压入一个table，NULL collector压nil。输出可能分配/抛错，必须有保护边界；包含固定导出上限和截断标识，不保证全部原始事件导出。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler * | NULL",
+          "required": true,
+          "description": "存活collector，输出期间借用。"
+        },
+        {
+          "name": "output",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前线程独占的输出state。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stack",
+          "type": "one value",
+          "description": "profile table或nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_profiler_push_result(p,L);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/profiler.h",
+      "language": "C"
+    },
+    {
+      "id": "c-report-write",
+      "name": "ws_report_write",
+      "signature": "int ws_report_write(lua_State *L, int summary, const char *directory)",
+      "category": "内部C接口",
+      "summary": "写显式要求的离线报告。",
+      "description": [
+        "summary是含results数组的plain table，各result可有profile。写index.html、summary.json及按需导出，不执行报告中的用户字符串。默认无调用即无报告。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "调用线程拥有的data state。"
+        },
+        {
+          "name": "summary",
+          "type": "int",
+          "required": true,
+          "description": "summary table的栈索引。"
+        },
+        {
+          "name": "directory",
+          "type": "const char *",
+          "required": true,
+          "description": "显式输出目录，调用期间借用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "成功1；目录/序列化/写文件失败0，可能已有部分文件。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "if (!ws_report_write(L,summary,\"build/test-report\")) return 2;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/report.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-type",
+      "name": "WsMonitor",
+      "signature": "typedef struct WsMonitor WsMonitor",
+      "category": "内部C接口",
+      "summary": "单owner线程的本地诊断控制器。",
+      "description": [
+        "管理0600 Unix监听socket、单client、有界协议和资源guard；业务runtime拥有，destroy时回收自身socket和buffer，不覆盖外部已有路径。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "opaque pointer",
+          "description": "由create返回，destroy释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "/* owner-thread internal use: WsMonitor */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-start-callback",
+      "name": "WsMonitorStart",
+      "signature": "int (*WsMonitorStart)(void *context,const char *mode,const char *filter,char *error,size_t capacity)",
+      "category": "内部C接口",
+      "summary": "owner安全点启动collector的回调。",
+      "description": [
+        "控制器完成请求和资源guard后调用；创建collector、登记现存coroutine并装组合hook，不执行用户Lua回调。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用runtime上下文。"
+        },
+        {
+          "name": "mode/filter",
+          "type": "const char *",
+          "required": true,
+          "description": "已验证采集参数。"
+        },
+        {
+          "name": "error/capacity",
+          "type": "char * / size_t",
+          "required": true,
+          "description": "失败诊断输出缓冲。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "成功非0，失败0并写错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "/* owner-thread internal use: WsMonitorStart */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-finish-callback",
+      "name": "WsMonitorFinish",
+      "signature": "int (*WsMonitorFinish)(void *context,lua_State *output,const char *stop_reason)",
+      "category": "内部C接口",
+      "summary": "停止/卸载后输出profile的回调。",
+      "description": [
+        "必须先从runtime分离collector并恢复控制hook，再构建结果；即使输出Lua分配失败也要释放collector。成功压入plain {profile=...}并返回1。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用runtime上下文。"
+        },
+        {
+          "name": "output",
+          "type": "lua_State *",
+          "required": true,
+          "description": "有界monitor输出state。"
+        },
+        {
+          "name": "stop_reason",
+          "type": "const char *",
+          "required": true,
+          "description": "会话终止原因。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功1个table；Lua错误由控制器保护。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "/* owner-thread internal use: WsMonitorFinish */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-create",
+      "name": "ws_monitor_create",
+      "signature": "WsMonitor *ws_monitor_create(const char *path,char *error,size_t capacity)",
+      "category": "内部C接口",
+      "summary": "创建有界本地控制socket。",
+      "description": [
+        "拒绝任何已存在路径，bind前后按自身inode管理；监听socket0600。仅创建线程可poll/destroy或调用Lua回调。"
+      ],
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "未存在的Unix socket路径。"
+        },
+        {
+          "name": "error/capacity",
+          "type": "char * / size_t",
+          "required": true,
+          "description": "失败缓冲及容量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "monitor",
+          "type": "WsMonitor * | NULL",
+          "description": "成功独占句柄，失败NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "WsMonitor *m=ws_monitor_create(path,error,sizeof error);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-poll",
+      "name": "ws_monitor_poll",
+      "signature": "void ws_monitor_poll(WsMonitor *,void *context,WsMonitorStart start,WsMonitorFinish finish)",
+      "category": "内部C接口",
+      "summary": "在scheduler/指令安全点非阻塞处理在线请求。",
+      "description": [
+        "单client状态机，处理请求、采集前/中资源guard、deadline和结果发送。客户端断开结束会话。不得从任意其他线程触碰Lua。"
+      ],
+      "params": [
+        {
+          "name": "monitor",
+          "type": "WsMonitor *",
+          "required": true,
+          "description": "存活控制器。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用runtime。"
+        },
+        {
+          "name": "start/finish",
+          "type": "callbacks",
+          "required": true,
+          "description": "在owner线程启动、卸载并输出collector。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_monitor_poll(m,rt,start_profile,finish_profile);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-destroy",
+      "name": "ws_monitor_destroy",
+      "signature": "void ws_monitor_destroy(WsMonitor *monitor)",
+      "category": "内部C接口",
+      "summary": "释放控制器和自身socket路径。",
+      "description": [
+        "调用者先停止活跃采集、卸载collector；destroy关闭client/listener并清理monitor拥有的内存/state和自身socket。"
+      ],
+      "params": [
+        {
+          "name": "monitor",
+          "type": "WsMonitor * | NULL",
+          "required": true,
+          "description": "当前线程独占句柄。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "ws_monitor_destroy(m);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-monitor-main",
+      "name": "ws_monitor_main",
+      "signature": "int ws_monitor_main(int argc,char **argv)",
+      "category": "内部C接口",
+      "summary": "执行ws monitor客户端子命令。",
+      "description": [
+        "argv不含ws monitor；解析选项、发有界请求、等待响应，只有显式report-dir才生成离线报告。"
+      ],
+      "params": [
+        {
+          "name": "argc/argv",
+          "type": "int / char **",
+          "required": true,
+          "description": "剩余命令参数，借用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "int",
+          "description": "见ws monitor的0/2/3。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "return ws_monitor_main(argc-2,argv+2);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/monitor.h",
+      "language": "C"
+    },
+    {
+      "id": "c-runtime-monitored",
+      "name": "ws_runtime_run_monitored",
+      "signature": "int ws_runtime_run_monitored(const char *configuration_path,unsigned long long max_steps,const char *socket_path)",
+      "category": "内部C接口",
+      "summary": "运行正常业务执行器并显式启用本地诊断。",
+      "description": [
+        "与ws_runtime_run共用生产核心，不编译测试状态。socket_path非NULL时创建控制入口、登记coroutine并安装COUNT控制安全点；NULL为普通生产路径。"
+      ],
+      "params": [
+        {
+          "name": "configuration_path",
+          "type": "const char *",
+          "required": true,
+          "description": "受信任业务配置。"
+        },
+        {
+          "name": "max_steps",
+          "type": "unsigned long long",
+          "required": true,
+          "description": "正数调度轮次，不抢占C。"
+        },
+        {
+          "name": "socket_path",
+          "type": "const char * | NULL",
+          "required": true,
+          "description": "显式本地控制路径，NULL不创建监听。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "0成功、非0业务/配置/控制初始化失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "allocation / Lua error",
+          "description": "创建/输出可能失败；调用Lua API的路径必须由owner线程在保护边界执行。"
+        }
+      ],
+      "notes": [
+        "内部接口，不承诺稳定外部HostABI。collector及Lua state均不可跨线程并发操作。"
+      ],
+      "examples": [
+        {
+          "title": "内部使用",
+          "language": "c",
+          "code": "return ws_runtime_run_monitored(\"runtime.lua\",1000000,\"/tmp/ws-app.sock\");"
+        }
+      ],
+      "status": "internal",
+      "source": "src/runtime.h",
+      "language": "C"
+    },
+    {
+      "id": "report-cli",
+      "name": "ws report",
+      "signature": "ws report RUN [--baseline BASE] [--report-dir DIR] [--compare-variable code|runtime] [--max-regression-percent N --min-regression-ns N]",
+      "category": "命令行",
+      "summary": "只读摘要、显式离线重渲染及保守性能基线比较。",
+      "description": [
+        "RUN/BASE可为报告目录（读取summary.json）或JSON文件。只解析数据，不执行业务Lua。默认只输出终端摘要/比较，不写新文件；显式--report-dir才写新的HTML/JSON。不复制原case/profile目录；重渲染显示source_run，指向不存在或不安全URL的artifact不生成链接。",
+        "严格UTF-8 JSON：文件≤16MiB、单字符串≤4MiB、深度≤48、节点≤1000000；拒绝重复对象键、非有限数、非法转义和Lua源码。验证schema_version=1和最多10000条结果，不把数据当HTML或脚本执行。",
+        "按benchmark ID去掉repeat后缀分组，至少3次独立repetition，比较中位数与范围。环境OS/CPU/编译标志/worker/seed/GC日志策略一致且profile=off；场景、配置和fixture数据摘要一致才自动比较。缺失/不同数据、无基准或样本不足输出INCONCLUSIVE并返回3。",
+        "默认compare-variable=code只允许业务源码作为变化因素，ws/Lua/VM ABI与二进制指纹需一致；显式runtime允许ws/Lua实现版本变化，但其余环境/场景仍需一致。未配置门槛仅COMPARABLE，不宣称性能达标。",
+        "门禁必须同时给百分比和绝对ns门槛，目前仅micro ns/op。两种差值都严格超过预算且repetition范围未超过相应噪声预算才判REGRESSION；噪声过大或用ns门槛比较RPC为INCONCLUSIVE。原测试/测量错误仍失败，不被比较成功覆盖。"
+      ],
+      "params": [
+        {
+          "name": "RUN",
+          "type": "path",
+          "required": true,
+          "description": "当前报告目录或summary.json。"
+        },
+        {
+          "name": "--baseline BASE",
+          "type": "path",
+          "required": false,
+          "description": "基线目录或JSON。",
+          "default": "仅校验/摘要"
+        },
+        {
+          "name": "--report-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "显式输出重渲染/比较HTML及summary.json。",
+          "default": "只读，不写文件"
+        },
+        {
+          "name": "--compare-variable code|runtime",
+          "type": "enum",
+          "required": false,
+          "description": "code要求相同ws实现；runtime显式允许实现版本变化。",
+          "default": "code"
+        },
+        {
+          "name": "--max-regression-percent N",
+          "type": "finite number",
+          "required": false,
+          "description": "0..1e18百分比，必须与min-regression-ns及baseline同时使用。",
+          "default": "无门禁"
+        },
+        {
+          "name": "--min-regression-ns N",
+          "type": "finite number ns/op",
+          "required": false,
+          "description": "0..1e18绝对ns/op退化门槛，与百分比门槛共同生效。",
+          "default": "无门禁"
+        }
+      ],
+      "returns": [
+        {
+          "name": "comparison.status",
+          "type": "string",
+          "description": "COMPARABLE / WITHIN_CONFIGURED_GATE / REGRESSION / INCONCLUSIVE / ERROR；无门槛不是性能PASS。"
+        },
+        {
+          "name": "comparison.items",
+          "type": "array",
+          "description": "每个benchmark的中位数/范围、绝对差、回归百分比、状态和不可比原因。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0校验/可比或在显式门槛内；1原结果失败或确认回归；2参数、JSON、schema、读写等错误；3不可比/样本或噪声证据不足。"
+        },
+        {
+          "name": "summary.source_run",
+          "type": "string",
+          "description": "离线重渲染所读取的原报告位置；保留原目录以查看完整case/profile。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_READ / REPORT_JSON / REPORT_SCHEMA",
+          "description": "输入路径、大小、UTF-8/JSON/schema失败。"
+        },
+        {
+          "code": "INCONCLUSIVE",
+          "description": "不足3次独立repetition、缺元数据、环境/数据不同、profile开启、过大噪声或不支持的门禁指标。"
+        },
+        {
+          "code": "REGRESSION",
+          "description": "micro ns/op同时超过显式绝对与相对门槛。"
+        }
+      ],
+      "notes": [
+        "首次要用ws bench --report-dir显式保存无profiler实验，才能作为以后baseline。",
+        "当前使用中位数/范围与保守噪声检查，不提供统计置信区间、自动硬件隔离或coordinated-omission修正。"
+      ],
+      "examples": [
+        {
+          "title": "只读对比与显式门禁",
+          "language": "sh",
+          "code": "build/bin/ws report build/bench-current --baseline build/bench-baseline\n# 显式生成比较页\nbuild/bin/ws report build/bench-current --baseline build/bench-baseline --report-dir build/compare\n# 只有两个阈值都满足才确认micro回归\nbuild/bin/ws report build/bench-current --baseline build/bench-baseline \\\n  --max-regression-percent 5 --min-regression-ns 100"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/diagnostics/report.c",
+      "language": "Shell"
+    },
+    {
+      "id": "c-report-main",
+      "name": "ws_report_main",
+      "signature": "int ws_report_main(int argc, char **argv)",
+      "category": "内部C接口",
+      "summary": "执行只读/显式输出的离线报告CLI。",
+      "description": [
+        "argv从ws report之后开始。使用可信内置report_tools解析有界JSON及比较元数据，绝不装载用户Lua代码。默认不创建文件，report-dir显式启用writer。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "required": true,
+          "description": "剩余参数数量。"
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "required": true,
+          "description": "借用剩余参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "0/1/2/3，具体语义见ws report。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_* / INCONCLUSIVE / REGRESSION",
+          "description": "读写/格式/证据/回归状态。"
+        }
+      ],
+      "notes": [
+        "内部CLI入口，不是供业务Lua调用的接口。"
+      ],
+      "examples": [
+        {
+          "title": "子命令分派",
+          "language": "c",
+          "code": "return ws_report_main(argc-2,argv+2);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/report.h",
+      "language": "C"
+    },
+    {
+      "id": "report-tools-decode",
+      "name": "report_tools.decode",
+      "signature": "report_tools.decode(input) → data",
+      "category": "内部Lua工具",
+      "summary": "严格解析有界UTF-8 JSON数据。",
+      "description": [
+        "可信嵌入实现，无load/eval。保留null和空数组/对象类型；以私有元数据供writer区分，不执行输入元方法。"
+      ],
+      "params": [
+        {
+          "name": "input",
+          "type": "string",
+          "required": true,
+          "description": "≤16MiB UTF-8 JSON，深度≤48、节点≤1M、字符串≤4MiB。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "data",
+          "type": "JSON value",
+          "description": "严格解析结果，包含内部null/数组标识。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_JSON",
+          "description": "重复key、非法语法/UTF-8/转义/数值或超限。"
+        }
+      ],
+      "notes": [
+        "仅离线报告CLI使用，不通过ws.*暴露给业务。"
+      ],
+      "examples": [
+        {
+          "title": "内部解析",
+          "language": "lua",
+          "code": "local value = tools.decode([[{\"schema_version\":1,\"results\":[]} ]])"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/report_tools.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "report-tools-validate",
+      "name": "report_tools.validate",
+      "signature": "report_tools.validate(summary) → has_failed_results",
+      "category": "内部Lua工具",
+      "summary": "验证报告schema和有界结果记录。",
+      "description": [
+        "要求schema_version=1、results数组≤10000，各项有受限ID和已知status；扫描原测试失败。benchmark分组同时检查独立repeat、同场景、正数测量和错误计数。"
+      ],
+      "params": [
+        {
+          "name": "summary",
+          "type": "table",
+          "required": true,
+          "description": "decode后的报告数据。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "has_failed_results",
+          "type": "boolean",
+          "description": "是否含非PASS/SKIP/MEASURED结果；无基线时决定原测试失败退出码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_SCHEMA",
+          "description": "不符合受支持报告结构。"
+        }
+      ],
+      "notes": [
+        "不是对任意不可信Lua table的安全执行器。"
+      ],
+      "examples": [
+        {
+          "title": "内部验证",
+          "language": "lua",
+          "code": "local failed = tools.validate(summary)"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/report_tools.lua",
+      "language": "Lua"
+    },
+    {
+      "id": "report-tools-compare",
+      "name": "report_tools.compare",
+      "signature": "report_tools.compare(current, baseline [, options]) → comparison",
+      "category": "内部Lua工具",
+      "summary": "计算有元数据校验的中位数/范围对比。",
+      "description": [
+        "按ID分组独立repetitions，默认要求至少3次；环境、场景、数据不一致会INCONCLUSIVE。显式micro双阈值门禁与噪声范围保守检查。"
+      ],
+      "params": [
+        {
+          "name": "current/baseline",
+          "type": "table",
+          "required": true,
+          "description": "已decode的报告。"
+        },
+        {
+          "name": "options.variable",
+          "type": "\"code\" | \"runtime\"",
+          "required": false,
+          "description": "被比较变量。",
+          "default": "code"
+        },
+        {
+          "name": "options.gate",
+          "type": "boolean",
+          "required": false,
+          "description": "是否使用双门槛，true需传两个非负预算。",
+          "default": "false"
+        },
+        {
+          "name": "options.max_regression_percent/min_regression_ns",
+          "type": "finite number",
+          "required": false,
+          "description": "相对百分比/绝对ns预算，CLI先校验。",
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "comparison",
+          "type": "table",
+          "description": "status/items/warnings/variable/gate/exit_code。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REPORT_SCHEMA",
+          "description": "输入报告无效。"
+        }
+      ],
+      "notes": [
+        "无gate的COMPARABLE不是性能通过；原失败优先ERROR。"
+      ],
+      "examples": [
+        {
+          "title": "内部对比",
+          "language": "lua",
+          "code": "local result=tools.compare(now,old,{variable=\"code\",gate=false})"
+        }
+      ],
+      "status": "internal",
+      "source": "src/diagnostics/report_tools.lua",
+      "language": "Lua"
+    }
+  ]
+}

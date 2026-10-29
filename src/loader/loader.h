@@ -2,6 +2,7 @@
 #define WS_LOADER_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "lua.h"
 
 /* A loader owns one immutable source capture and belongs to one Lua VM.
@@ -21,6 +22,10 @@ void ws_loader_install(lua_State *L, WsLoader *loader);
 /* Success pushes exactly one entry export. Failure pushes an error string.
  * Returns LUA_OK or a Lua error status. relative_path is source-root relative.
  * Entries must belong to loader's definition, and may not be public scripts.
+ * The production loader rejects *_test.lua in both the captured relative path
+ * and canonical target before compiling/executing or returning cached exports.
+ * Its controlled require also reserves ws.test (TEST_MODE_REQUIRED) before
+ * invoking a native resolver. The separately compiled test loader permits it.
  */
 int ws_loader_load_entry(lua_State *L, WsLoader *loader,
                           const char *relative_path);
@@ -33,5 +38,23 @@ const char *ws_loader_root(const WsLoader *loader);
 const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag);
 size_t ws_loader_source_count(const WsLoader *loader);
 size_t ws_loader_source_bytes(const WsLoader *loader);
+
+/* Test planning metadata. Owner is borrowed until loader destruction; public,
+ * declaration, missing and invalid paths have no private owner. Fingerprint is
+ * a deterministic FNV-1a identity of the captured paths, declarations and bytes,
+ * independent of the loader address and its definition. It is not a security
+ * digest. Neither function executes Lua or reads the current filesystem. */
+const char *ws_loader_source_owner(const WsLoader *loader, const char *relative_path);
+uint64_t ws_loader_fingerprint(const WsLoader *loader);
+
+/* Test-mode import override. Resolves the actual caller and source using normal
+ * ownership rules before installing a VM-local replacement. Rejects native
+ * ws.* names, nil replacements, cached imports and duplicate canonical sources.
+ * Preserves the Lua stack and returns 0; raises a Lua error on failure. The
+ * runtime must separately restrict this operation to unit-test setup. */
+#ifdef WS_LOADER_TESTING
+int ws_loader_mock_import(lua_State *L, WsLoader *loader, const char *name,
+                          int replacement_index, int setup_allowed);
+#endif
 
 #endif
