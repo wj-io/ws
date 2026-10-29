@@ -34,7 +34,7 @@ void ws_shared_attach(WsSharedRegistry *registry, const char *instance_name,
                       uint64_t incarnation);
 void ws_shared_revoke(WsSharedRegistry *registry, const char *instance_name,
                       uint64_t incarnation);
-/* Push runtime.shared for the actual VM identity; never take identity from Lua. */
+/* Push ws.shared for the actual VM identity; never take identity from Lua. */
 int ws_shared_push_api(lua_State *L, WsSharedRegistry *registry,
                        const char *instance_name, uint64_t incarnation);
 /* Per independent Lua state, shared by its coroutines. NULL allows access.

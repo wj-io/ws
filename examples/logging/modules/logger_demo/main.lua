@@ -1,4 +1,4 @@
-local log = require "runtime.log"
+local log = require "ws.log"
 
 return {init = function()
     _G.application = {region = "local"}

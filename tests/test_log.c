@@ -1,3 +1,6 @@
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
 #include "log/log.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -5,6 +8,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,16 +96,19 @@ static void test_filter_order(const char *path) {
 typedef struct Worker {
     WsLogger *logger;
     Scope scope;
+    const char *safety_patch;
 } Worker;
 
 static void *write_worker(void *context) {
     Worker *worker = context;
     lua_State *L = new_state(worker->logger, &worker->scope);
+    run(L, worker->safety_patch);
     run(L,
         "for i=1,200 do\n"
         " if i%37==0 then\n"
         "  assert(log.set_format('{sys.moduleid}|{sys.thread}|{fields}'))\n"
         "  assert(log.set_name_level('concurrent','debug'))\n"
+        "  assert(log.set_limits(safety_patch))\n"
         " end\n"
         " assert(log.info('concurrent','i',i,'data',string.rep('x',96)))\n"
         "end\n");
@@ -116,19 +123,30 @@ static void test_concurrent_lines(const char *path) {
     Scope setup = {"setup", true, 0};
     lua_State *L = new_state(logger, &setup);
     output_file(L, path);
-    run(L, "assert(log.set_format('{sys.moduleid}|{sys.thread}|{fields}'))");
+    run(L,
+        "assert(log.set_format('{sys.moduleid}|{sys.thread}|{fields}'))\n"
+        "assert(log.set_limits({max_record_bytes=2048,max_nodes=300,max_string_bytes=2000,max_table_items=50}))\n");
     Worker workers[COUNT];
     pthread_t threads[COUNT];
     const char *names[] = {"worker#1", "worker#2", "worker#3", "worker#4"};
+    const char *patches[] = {
+        "safety_patch={max_depth=5}", "safety_patch={max_nodes=512}",
+        "safety_patch={max_string_bytes=1024}", "safety_patch={max_table_items=24}",
+    };
     for (int i = 0; i < COUNT; ++i) {
-        workers[i] = (Worker){logger, {names[i], true, 0}};
+        workers[i] = (Worker){logger, {names[i], true, 0}, patches[i]};
         assert(!pthread_create(&threads[i], NULL, write_worker, &workers[i]));
     }
     for (int i = 0; i < COUNT; ++i) {
         assert(!pthread_join(threads[i], NULL));
         assert(workers[i].scope.collected == 200);
     }
-    run(L, "assert(log.flush())");
+    run(L,
+        "local limits=log.get_limits()\n"
+        "assert(limits.max_depth==5 and limits.max_nodes==512)\n"
+        "assert(limits.max_string_bytes==1024 and limits.max_table_items==24)\n"
+        "assert(limits.max_record_bytes==2048)\n"
+        "assert(log.flush())\n");
     lua_close(L);
     ws_log_destroy(logger);
     FILE *file = fopen(path, "r");
@@ -195,7 +213,10 @@ static void test_allocation_failures(const char *path) {
         }
         output_file(L, path);
         run(L, "log.set_format('{sys.coroutine}|{global.business.region}|{fields}'); _G.business={region='cn'}");
-        assert(luaL_loadstring(L, "return coroutine.wrap(function() return log.info(nil,'value',{nested={1,2,3}}) end)()") == LUA_OK);
+        assert(luaL_loadstring(L,
+            "log.set_limits({max_depth=4,max_record_bytes=2048})\n"
+            "local limits=log.get_limits(); assert(limits.max_depth==4)\n"
+            "return coroutine.wrap(function() return log.info(nil,'value',{nested={1,2,3}}) end)()") == LUA_OK);
         allocator.enabled = true;
         allocator.remaining = allowance;
         result = lua_pcall(L, 0, 1, 0);
@@ -209,6 +230,59 @@ static void test_allocation_failures(const char *path) {
     ws_log_destroy(logger);
 }
 
+static void test_broken_console(void) {
+    struct sigaction inherited, desired = {0};
+    desired.sa_handler = SIG_DFL;
+    sigemptyset(&desired.sa_mask);
+    assert(!sigaction(SIGPIPE, &desired, &inherited));
+    sigset_t inherited_mask, test_mask;
+    assert(!pthread_sigmask(SIG_SETMASK, NULL, &inherited_mask));
+    test_mask = inherited_mask;
+    sigdelset(&test_mask, SIGPIPE);
+    assert(!pthread_sigmask(SIG_SETMASK, &test_mask, NULL));
+    WsLogger *logger = ws_log_create();
+    assert(logger);
+    Scope scope = {"pipe", true, 0};
+    lua_State *L = new_state(logger, &scope);
+    run(L, "assert(log.set_output(nil,{type='console',stream='stdout'}))");
+    assert(!fflush(stdout));
+    int saved = dup(STDOUT_FILENO), descriptors[2];
+    assert(saved >= 0 && !pipe(descriptors));
+    assert(!close(descriptors[0]));
+    assert(dup2(descriptors[1], STDOUT_FILENO) == STDOUT_FILENO);
+    assert(!close(descriptors[1]));
+    struct sigaction action_before, action_after;
+    assert(!sigaction(SIGPIPE, NULL, &action_before));
+    sigset_t mask_before, mask_after, blocked, previous, pending;
+    assert(!pthread_sigmask(SIG_SETMASK, NULL, &mask_before));
+    run(L,
+        "local ok,err=log.info(nil,'broken',true)\n"
+        "assert(ok==nil and err:find('LOG_IO',1,true),tostring(err))\n");
+    assert(!pthread_sigmask(SIG_SETMASK, NULL, &mask_after));
+    assert(sigismember(&mask_before, SIGPIPE) == sigismember(&mask_after, SIGPIPE));
+    assert(!sigaction(SIGPIPE, NULL, &action_after));
+    assert(action_before.sa_handler == action_after.sa_handler);
+    assert(action_before.sa_flags == action_after.sa_flags);
+
+    /* A signal deliberately blocked by the host remains the host's signal. */
+    sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
+    assert(!pthread_sigmask(SIG_BLOCK, &blocked, &previous));
+    assert(!raise(SIGPIPE));
+    run(L, "local ok,err=log.info(nil,'blocked',true); assert(ok==nil and err:find('LOG_IO',1,true))");
+    assert(!sigpending(&pending) && sigismember(&pending, SIGPIPE));
+    int signal_number;
+    assert(!sigwait(&blocked, &signal_number) && signal_number == SIGPIPE);
+    assert(!pthread_sigmask(SIG_SETMASK, &previous, NULL));
+
+    assert(dup2(saved, STDOUT_FILENO) == STDOUT_FILENO);
+    assert(!close(saved));
+    clearerr(stdout);
+    lua_close(L);
+    ws_log_destroy(logger);
+    assert(!sigaction(SIGPIPE, &inherited, NULL));
+    assert(!pthread_sigmask(SIG_SETMASK, &inherited_mask, NULL));
+}
+
 int main(void) {
     char directory[] = "/tmp/ws-log-c-XXXXXX";
     assert(mkdtemp(directory));
@@ -219,8 +293,9 @@ int main(void) {
     test_filter_order(filter);
     test_concurrent_lines(concurrent);
     test_allocation_failures(oom);
+    test_broken_console();
     assert(!unlink(filter)); assert(!unlink(concurrent)); assert(!unlink(oom));
     assert(!rmdir(directory));
-    puts("log: deferred context, 800 concurrent complete lines, 48 Lua OOM boundaries passed");
+    puts("log: deferred context, 800 concurrent complete lines, 48 Lua OOM boundaries and SIGPIPE recovery passed");
     return 0;
 }

@@ -196,7 +196,7 @@ modules = {
 
 ```lua
 -- modules/account.lua
-local module = require "runtime.module" -- 固定框架库
+local module = require "ws.module" -- 固定框架库
 local accounts = require "account_state" -- 受管理业务脚本单元
 local rules = require "account_rules"
 
@@ -227,7 +227,7 @@ return { dispatch = dispatch }
 | --- | --- |
 | 目录声明归属当前 module 的脚本 | 允许，正常函数调用访问本实例状态 |
 | 目录声明 public=true 的公共脚本 | 允许，在本 VM 建立本地闭包/状态，不取得其他实例的对象 |
-| 固定框架库，如 runtime.module | 由框架受控装载，不接受业务任意替换 |
+| 固定框架库，如 ws.module | 由框架受控装载，不接受业务任意替换 |
 | 另一个业务 module 的入口或私有脚本 | 拒绝，返回 IMPORT_NOT_ALLOWED；应改为消息调用或明确抽取公共库 |
 
 ```lua
@@ -686,7 +686,7 @@ flowchart LR
 
 ```lua
 -- 以下在启动后的普通任务中执行，不放在隔离的代码 prepare 中
-local shared = require "runtime.shared"
+local shared = require "ws.shared"
 
 -- 只有配置登记的发布者能取得写句柄
 local writer = shared.writer("global_config")
@@ -851,7 +851,7 @@ src/diagnostics/         module、任务、资源、版本/引用/回收
 src/loader/              源码根、目录声明、受控 require 与 SourceSnapshot
 src/shared/              命名数据集、不可变原生树、只读视图、发布与安全回收
 compiler/                运行时加载/编译接点、自动身份与依赖元数据
-lualib/runtime/          module、timer、socket、hot 等 Lua API
+lualib/ws/          module、timer、socket、hot 等 Lua API
 tests/scenarios/         同一组 module 与热更新验收
 ```
 

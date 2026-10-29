@@ -7,12 +7,14 @@ CPPFLAGS ?=
 LDFLAGS ?=
 WARN = -Wall -Wextra -Wpedantic -Werror
 COMMON = -std=c17 -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -DLUA_USE_APICHECK -pthread
-INCLUDES = -I$(BUILD)/lua/src -Isrc -I$(BUILD)/include
+INCLUDES = -I$(BUILD)/lua/src -Isrc -I$(BUILD)/include -I$(BUILD)/yaml/include
 LIBS = -lm -pthread
 LUA_NAMES = $(filter-out lua luac,$(basename $(notdir $(wildcard vendor/lua/5.5.1/src/*.c))))
 LUA_OBJS = $(addprefix $(BUILD)/obj/lua/,$(addsuffix .o,$(LUA_NAMES)))
-RUNTIME_NAMES = runtime main message/codec loader/loader shared/shared log/log
+RUNTIME_NAMES = runtime main message/codec loader/loader shared/shared log/log conf/conf conf/yaml
 RUNTIME_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(RUNTIME_NAMES)))
+YAML_NAMES = api reader scanner parser writer emitter loader dumper
+YAML_OBJS = $(addprefix $(BUILD)/obj/yaml/,$(addsuffix .o,$(YAML_NAMES)))
 LOCK_INPUTS = tools/prepare_lua.py vendor/lua/upstream.lock patches/lua/series.json $(wildcard patches/lua/backports/*.patch)
 
 .PHONY: all prepare verify-vendor docs check-docs test test-unit test-runtime test-upstream sanitize demo clean FORCE
@@ -36,7 +38,24 @@ $(BUILD)/obj/%.o: src/%.c $(BUILD)/lua/.prepared
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) -MMD -MP -c $< -o $@
 
-$(BUILD)/bin/ws: $(RUNTIME_OBJS) $(BUILD)/lib/liblua.a
+$(BUILD)/include/ws_conf_lua.h: lualib/ws/conf.lua tools/embed_lua.py
+	$(PYTHON) tools/embed_lua.py $< $@
+
+$(BUILD)/obj/conf/conf.o: $(BUILD)/include/ws_conf_lua.h
+$(BUILD)/obj/conf/yaml.o: $(BUILD)/yaml/.prepared
+
+$(BUILD)/yaml/.prepared: tools/prepare_yaml.py vendor/libyaml/upstream.lock vendor/libyaml/upstream-depth-51843fe.patch FORCE
+	$(PYTHON) tools/prepare_yaml.py --build '$(BUILD)'
+
+$(BUILD)/obj/yaml/%.o: vendor/libyaml/0.2.5/src/%.c $(BUILD)/yaml/.prepared $(BUILD)/lua/.prepared
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) -DHAVE_CONFIG_H=1 -I$(BUILD)/yaml/include -I$(BUILD)/yaml/src -MMD -MP -c $(BUILD)/yaml/src/$*.c -o $@
+
+$(BUILD)/lib/libyaml.a: $(YAML_OBJS)
+	@mkdir -p $(@D)
+	$(AR) rcs $@ $^
+
+$(BUILD)/bin/ws: $(RUNTIME_OBJS) $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LIBS) -o $@
 
@@ -56,16 +75,23 @@ $(BUILD)/tests/test_log: tests/test_log.c $(BUILD)/obj/log/log.o $(BUILD)/lib/li
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
-test-unit: $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_log
+$(BUILD)/tests/test_conf_native: tests/test_conf_native.c $(BUILD)/obj/conf/conf.o $(BUILD)/obj/conf/yaml.o $(BUILD)/obj/shared/shared.o $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+test-unit: $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_log $(BUILD)/tests/test_conf_native
 	$(BUILD)/tests/test_shared
 	$(BUILD)/tests/test_loader
 	$(BUILD)/tests/test_log
+	$(BUILD)/tests/test_conf_native
 	$(BUILD)/tools/lua tests/test_hot_model.lua
 	$(BUILD)/tools/lua tests/test_upstream_fixes.lua
 
 test-runtime: $(BUILD)/bin/ws
 	$(PYTHON) tests/test_runtime.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_log.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_conf.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_conf_load.py --binary $(BUILD)/bin/ws
 
 docs:
 	$(PYTHON) tools/build_api_docs.py
@@ -77,6 +103,7 @@ test: verify-vendor check-docs test-unit test-runtime
 
 verify-vendor:
 	$(PYTHON) tools/prepare_lua.py --verify-only
+	$(PYTHON) tools/prepare_yaml.py --verify-only
 
 test-upstream: $(BUILD)/tools/lua
 	$(PYTHON) tools/run_upstream_tests.py --lua $(BUILD)/tools/lua

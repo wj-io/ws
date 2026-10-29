@@ -15,7 +15,7 @@ build/tools/lua tests/test_hot_model.lua
 
 ```lua
 package.path = "lualib/?.lua;" .. package.path
-local hot = require "runtime.hot_model"
+local hot = require "ws.hot_model"
 local realm = hot.new()
 
 local prepared = realm:prepare({

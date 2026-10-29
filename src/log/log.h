@@ -24,7 +24,7 @@ typedef int (*WsLogContextFn)(lua_State *L, void *context, WsLogContext *out);
 WsLogger *ws_log_create(void);
 /* Close all Lua states using this logger before destroying it. */
 void ws_log_destroy(WsLogger *logger);
-/* Push a runtime.log API table. Configuration and outputs belong to logger,
+/* Push a ws.log API table. Configuration and outputs belong to logger,
  * not to the calling VM. The caller must protect this Lua-allocating function.
  * A NULL guard/context callback permits access/uses unknown caller metadata.
  */

@@ -1,5 +1,5 @@
 package.path = "lualib/?.lua;" .. package.path
-local hot = require "runtime.hot_model"
+local hot = require "ws.hot_model"
 local passed = 0
 
 local function check(name, fn)

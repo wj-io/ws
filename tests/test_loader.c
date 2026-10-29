@@ -102,7 +102,7 @@ static void call_error(lua_State *L, const char *name, const char *expected) {
 }
 
 static int native_library(lua_State *L, const char *name, void *context) {
-    if (strcmp(name, "runtime.fixture")) return 0;
+    if (strcmp(name, "ws.fixture")) return 0;
     ++*(int *)context;
     lua_newtable(L);
     lua_pushliteral(L, "native-value");
@@ -164,7 +164,7 @@ static void make_fixture(const char *root) {
         " cycle=function() return require 'cycle1' end,\n"
         " added=function() return require 'added' end,\n"
         " binary=function() return require 'binary' end,\n"
-        " native=function() return require('runtime.fixture').value end,\n"
+        " native=function() return require('ws.fixture').value end,\n"
         "}\n");
     write_file(root, "b/main.lua",
         "return {nested=function() return require('common.owned.data').value end}\n");

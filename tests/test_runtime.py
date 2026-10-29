@@ -111,7 +111,7 @@ return { dispatch = function(command, ...)
 end }
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { init = function()
     local binary = "a" .. string.char(0) .. "b"
     local result = table.pack(module.call("echo", "lua", "echo", nil, 42, false, binary, {a={1,2}}, nil))
@@ -131,7 +131,7 @@ end }
         result = self.run_fixture(
             {
                 "server/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local entered = false
 return { dispatch = function(command)
     if command == "inner" then assert(entered); return 41 end
@@ -143,7 +143,7 @@ return { dispatch = function(command)
 end }
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { init = function()
     assert(module.call("server", "lua", "outer") == 42)
     print("SELF_CALL_OK")
@@ -168,7 +168,7 @@ return { dispatch = function(command)
 end }
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { init = function()
     local ok, err = pcall(module.call, "server", "lua", "bad_argument", {nested=function() end})
     assert(not ok and tostring(err):find("BAD_PAYLOAD", 1, true), tostring(err))
@@ -189,11 +189,11 @@ end }
         result = self.run_fixture(
             {
                 "room/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { dispatch = function() return module.self() end }
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { init = function()
     local ok, err = pcall(module.call, "room#999", "lua", "who")
     assert(not ok and tostring(err):find("NO_INSTANCE", 1, true), tostring(err))
@@ -212,14 +212,14 @@ end }
         result = self.run_fixture(
             {
                 "room/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { dispatch = function() return module.self() end }
 ''',
                 "single/main.lua": r'''
 return {dispatch=function() return true end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return { init = function()
     local before = module.status("single").incarnation
     local ok, name, err = pcall(module.start, "single")
@@ -271,6 +271,12 @@ return { steal = function() return require "private.secret" end }
                 "client/main.lua": r'''
 local helper = require "public.helper"
 return { init = function()
+    for name, entry in pairs({module="call", shared="open", log="info", conf="load"}) do
+        local api = require("ws." .. name)
+        assert(type(api[entry]) == "function", "missing ws." .. name .. "." .. entry)
+        local ok = pcall(require, "runtime." .. name)
+        assert(not ok, "old framework namespace is still exported: runtime." .. name)
+    end
     local ok, err = pcall(require, "private.secret")
     assert(not ok and tostring(err):find("IMPORT_NOT_ALLOWED", 1, true), tostring(err))
     ok, err = pcall(helper.steal)
@@ -306,7 +312,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.send("server", "lua", "increment"))
     assert(module.send("server", "lua", "increment"))
@@ -327,11 +333,11 @@ end}
         result = self.run_fixture(
             {
                 "room/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {dispatch=function() return module.self() end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.send("room#1", "lua", "who"))
     local accepted, err = module.send("room#1", "lua", "who")
@@ -350,7 +356,7 @@ end}
         result = self.run_fixture(
             {
                 "queued/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local executed = 0
 return {dispatch=function(command)
     if command == "hold" then module.sleep(30); return true end
@@ -360,7 +366,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "claimed/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local completed = 0
 return {dispatch=function(command)
     if command == "slow" then module.sleep(10); completed=completed+1; return "late reply" end
@@ -369,7 +375,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.send("queued", "lua", "hold"))
     local ok, err = pcall(module.call_timeout, 1, "queued", "lua", "queued")
@@ -396,7 +402,7 @@ end}
         result = self.run_fixture(
             {
                 "pool/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local active, completed = 0, 0
 local function consume(command, value)
     if command == "pause" then
@@ -421,7 +427,7 @@ end, dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.call("pool#1", "lua", "pause"))
     assert(module.call("pool#17", "lua", "pause"))
@@ -470,7 +476,7 @@ end}
         result = self.run_fixture(
             {
                 "pool/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local old_count, new_count = 0, 0
 local function newer(command)
     if command == "counts" then return old_count,new_count end
@@ -491,13 +497,13 @@ return {init=function() module.consume{handler=original,max_inflight=2} end,
 dispatch=function() error("pull work reached ordinary dispatch") end}
 ''',
                 "single/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     module.consume{handler=function(command) assert(command == "job"); return "singleton-consumer" end}
 end,dispatch=function() error("singleton pull work reached ordinary dispatch") end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.send("pool", "lua", "job"))
     assert(module.call("pool#1", "lua", "replace"))
@@ -524,8 +530,8 @@ end}
         result = self.run_fixture(
             {
                 "config/main.lua": r'''
-local module = require "runtime.module"
-local shared = require "runtime.shared"
+local module = require "ws.module"
+local shared = require "ws.shared"
 local writer
 return {init=function()
     writer = shared.writer("global_config")
@@ -537,8 +543,8 @@ end, dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
-local shared = require "runtime.shared"
+local module = require "ws.module"
+local shared = require "ws.shared"
 return {init=function()
     local handle = shared.open("global_config")
     local original <close> = handle:snapshot()
@@ -573,11 +579,11 @@ end}
         result = self.run_fixture(
             {
                 "server/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {dispatch=function() module.fail("EXPECTED_STOP_DURING_BACKOFF") end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     local before = module.status("server").incarnation
     assert(not pcall(module.call, "server", "lua", "crash"))
@@ -607,7 +613,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     for _=1,20 do
         local ok, err = pcall(module.call, "server", "lua", "fail")
@@ -637,7 +643,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     local ok = pcall(table.sort, {3,2,1}, function(a,b)
         module.call("server", "lua", "increment")
@@ -673,7 +679,7 @@ return setmetatable({}, {__index=function() error("EXPECTED_ENTRY_LOOKUP_FAILURE
         result = self.run_fixture(
             {
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     local managed = coroutine.running()
     local finished = false
@@ -707,8 +713,8 @@ end}
         result = self.run_fixture(
             {
                 "client/main.lua": r'''
-local module = require "runtime.module"
-local shared = require "runtime.shared"
+local module = require "ws.module"
+local shared = require "ws.shared"
 return {init=function()
     local writer = shared.writer("global_config")
     writer:publish({value=41}, 0)
@@ -754,7 +760,7 @@ end}
         result = self.run_fixture(
             {
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     local closed, spawned, sibling = false, false, false
     module.spawn_child(function()
@@ -786,7 +792,7 @@ end}
         result = self.run_fixture(
             {
                 "gate/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 local released, started, done = false, 0, 0
 return {dispatch=function(command)
     if command == "mark_started" then started=started+1; return started end
@@ -800,7 +806,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "pool/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     module.consume{max_inflight=1,handler=function(command)
         assert(command == "job")
@@ -812,7 +818,7 @@ return {init=function()
 end}
 ''',
                 "client/main.lua": r'''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     assert(module.send("pool", "lua", "job"))
     for _=1,100 do
@@ -854,7 +860,7 @@ end}
                 result = self.run_fixture(
                     {
                         "pool/main.lua": '''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {dispatch=function(command)
     if command == "wait" then module.sleep(1); return end
     if command == "touch" then return end
@@ -863,7 +869,7 @@ return {dispatch=function(command)
 end}
 ''',
                         "client/main.lua": '''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     -- All four sends are admitted before this task yields. #1 has both
     -- more bytes and more queued work. The last exact send is to #17,
@@ -894,7 +900,7 @@ return {dispatch=function(command)
 end}
 ''',
                 "client/main.lua": '''
-local module = require "runtime.module"
+local module = require "ws.module"
 return {init=function()
     local before = module.stats().messages_accepted
     local nul = string.char(0)

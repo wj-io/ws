@@ -1,0 +1,1131 @@
+{
+  "system": "配置系统",
+  "module": "ws.conf",
+  "description": "YAML/INI 配置文件、默认对象绑定与 shared 发布。conf.load 直接更新传入对象，支持原子重载和轮询更新；按扩展名选择格式，失败保留最后成功配置。",
+  "entries": [
+    {
+      "id": "conf-format",
+      "name": "ConfigFormat",
+      "signature": "INI: [ENV] / [CONF] / [SETTING] / [registered section]",
+      "category": "格式与转换",
+      "summary": "INI 配置语法、变量展开和转换规则；YAML 规则见 YamlConfigFormat。",
+      "description": [
+        "conf.load/conf.open 按文件名扩展名选择格式：.yaml/.yml 不区分大小写，其余扩展名或无扩展名按 INI。conf.parse 没有文件名，默认 INI；parse/open 可用 options.format 显式指定 ini 或 yaml。配置始终作为数据解析，不执行代码。",
+        "配置是纯文本，不执行 Lua。空行和去空白后以 # 开头的整行注释被忽略；以第一个 = 分成键和值并去掉两端空白。conf.load 允许文件开头不写 [CONF]，此前的键直接属于根对象；conf.parse/conf.open 仍要求键位于分段内。不支持 include、续行、分号注释或行尾注释；值内 # 保留为普通字符。",
+        "分段名不区分大小写。根分段默认 [CONF]；额外分段通过 options.sections 映射到结果中的点路径。重复分段按文件顺序合并，重复完整键后值覆盖前值；父子路径与标量冲突会失败。 当 section 选择其他根分段时，[CONF] 仍被识别但不绑定到结果。",
+        "[ENV] 无论出现在哪里都先处理，内部按出现顺序展开。它只建立本次加载的局部变量环境，不修改进程环境，也不自动作为 shared 数据发布。${name} 按 vars、文件 ENV、options.env、宿主环境顺序查找；USER_HOME_DIR 可从 HOME 提供回退。替换得到的文本不递归展开。 没有结束花括号的 ${ 开头文本按字面量保留。",
+        "结果从 defaults 开始，绑定根/自定义分段，再应用环境中的 CFG_* 覆盖，最后检查 required 并调用 validate。CFG_server.port 对应结果 server.port；环境覆盖使用同一 types 规则。 CFG_* 的值同样会执行本模块的 ${} 展开；这与 Go 版本的部分环境绑定细节不同。",
+        "[SETTING] 保存到结果的 settings 子树，作为普通配置数据；不会写入 Lua 全局变量或 Go 包级指针，也不执行 Go conf.* 控制项。",
+        "conf.parse/conf.open 处理 INI 时，未在 types 登记的值保持 string。conf.load 则从传入对象的默认值推断 integer、number、boolean、string 及数组元素类型；原来是字符串的字段不会因内容像数字而自动改成 number。无默认值的新字段按有限数字、布尔或字符串推断。INI 数组以逗号分列、竖线分行，支持双引号保护逗号；字符串仅剥离外围双引号并处理反斜杠双引号，不执行 Lua 转义或表达式。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "conf.parse/conf.open 和 File 方法的无效参数抛 CONF_ARGUMENT；conf.load 将参数与加载失败转换为 false,error。生命周期 guard 的禁止访问仍直接抛 PREPARE_EFFECT_FORBIDDEN。"
+        },
+        {
+          "code": "CONF_PARSE",
+          "description": "key=value、点路径、值转换或目标结构存在错误。返回 nil,error，不返回半成品。"
+        },
+        {
+          "code": "CONF_VARIABLE",
+          "description": "${name} 引用未定义变量。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "文本、展开量、数据节点或递归深度超过限制。"
+        },
+        {
+          "code": "CONF_VALIDATE",
+          "description": "validate 返回 false 或校验函数抛错/尝试 yield。"
+        },
+        {
+          "code": "CONF_SECTION",
+          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+        },
+        {
+          "code": "CONF_REQUIRED",
+          "description": "required 点路径缺失，包括 validate 修改后缺失；返回 nil,error。"
+        }
+      ],
+      "notes": [
+        "数据最大深度 32；构建阶段累计最多 100000 节点和 4 MiB 字符串，重复赋值也保守计入工作预算，达到预算提前停止，不只检查最终小结果。累计变量展开文本另限 4 MiB，文件输入受 max_bytes 限制，发布再受 shared 数据集容量约束。",
+        "boolean 接受大小写不敏感的 true/false、yes/no、y/n、1/0。整数仅十进制；number 必须有限。duration_ms 使用 ns、us/µs、ms、s、m、h、d、M、y 组合，d=24h、M=30d、y=365d，结果单位为毫秒。",
+        "参考 wtools/conf 的文本及变量机制；Go 反射绑定、结构体标签、setter、加密 codec 和静态变量注册不属于此接口。",
+        "二维数组按竖线分行，空行组忽略；单行数组按逗号分列，整个列表只有一对外围双引号时先去引号再分列，带引号的多个字段可保护各自逗号。"
+      ],
+      "examples": [
+        {
+          "title": "分段、变量、嵌套字段和显式类型",
+          "language": "lua",
+          "code": "-- app.conf 内容\n-- [ENV]\n-- REGION=local\n-- [CONF]\n-- server.port=8080\n-- server.region=${REGION}\n-- names=alpha,beta\n-- timeout=1m30s\n-- [DATABASE]\n-- host=127.0.0.1\n-- [SETTING]\n-- feature.enabled=yes\nlocal conf = require \"ws.conf\"\nreturn {init=function()\n    local file, err = conf.open(\"app.conf\", {\n        sections = {DATABASE=\"database\"},\n        types = {[\"server.port\"]=\"integer\", names=\"string[]\",\n            timeout=\"duration_ms\", [\"settings.feature.enabled\"]=\"boolean\"},\n    })\n    assert(file, err)\n    assert(file:get(\"server\", \"port\") == 8080)\n    assert(file:get(\"timeout\") == 90000)\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-yaml-format",
+      "name": "YamlConfigFormat",
+      "signature": "YAML: root mapping | CONF mapping + named sections",
+      "category": "格式与转换",
+      "summary": "支持嵌套对象和数组的 YAML 配置子集及其与 INI 的对应关系。",
+      "description": [
+        "按 YAML 映射、序列和标量表达配置，支持缩进与流式写法、单/双引号、多行字符串和注释。默认根映射直接对应 obj；也可用 CONF 映射明确包住根配置，ENV/SETTING 与已登记分段作为顶层保留项。分段匹配不区分大小写；无 CONF 包裹时，其他顶层键就是根对象字段。 若显式使用 CONF 包裹，顶层只能包含 CONF、ENV、SETTING 与已登记命名分段，不能再混入普通根字段。",
+        "嵌套映射自然对应 Lua table，序列对应从 1 开始的稠密数组。键须为字符串；支持 a.b.c 这样的点路径键。配置中的重复键、重复点路径以及点路径与嵌套映射产生的歧义均拒绝，不静默选择其一。",
+        "无 types 或默认值约束时，未加引号的小写 true/false 解析为 boolean；十进制整数、浮点数及指数写法解析为有限 number，0x/0o 不作隐式数值转换，.nan/.inf 等非有限数字拒绝。null、~ 或空标量用于清除映射字段。引号内标量保持字符串；显式标准标量标签按对应类型处理。提供 types 或非 nil 默认值时优先按该类型转换，字符串默认值可保留看似数字的文本。拒绝自定义对象标签，不构造任意原生对象或执行代码。",
+        "提供默认值时，字段按目标默认类型检查/转换；映射递归覆盖，数组整体替换，不把新数组元素逐项拼进旧数组。未配置字段继续使用默认值。YAML null 显式清除字段，与缺省不同；数组中的 null 拒绝，以保持连续索引。",
+        "锚点与后向别名支持有界深复制；别名不是共享 Lua table 引用。拒绝重复锚点、尚未定义的前向别名、循环别名及 << 合并键；展开结果受相同节点、字符串与深度预算约束。",
+        "YAML 更适合层次化对象、多行字符串与数组；INI 更适合简单键值、人工快速修改和已有配置迁移。两种格式最终走同一候选验证、默认值覆盖和 shared 发布流程。",
+        "YAML 字符串同样支持 ${name} 变量展开，包括引号字符串与键名；ENV 顶层映射先按文件顺序建立局部变量，CFG_* 最后覆盖根配置。需要字面量 ${ 时，不存在的变量仍会导致 CONF_VARIABLE；不递归展开替换结果。"
+      ],
+      "status": "implemented",
+      "language": "YAML",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "CONF_YAML",
+          "description": "YAML 文本语法、多文档或底层解析错误；parse/open 返回 nil,error，load 返回 false,error。"
+        },
+        {
+          "code": "CONF_PARSE",
+          "description": "根/分段不是映射、非法或重复键、点路径与嵌套歧义、目标类型、自定义/不匹配标签、前向/循环别名或 << 合并键不符合配置规则。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "输入/标量文本、数据节点、别名展开量或递归深度超过预算。"
+        }
+      ],
+      "notes": [
+        "只接受一个 YAML 文档，根必须是映射；空文件视为空映射。不是 YAML 的任意对象序列化接口。",
+        "底层 libyaml 静态链接到 ws，部署不要求系统安装 YAML 解析器；Lua 前端负责配置类型与变量语义。",
+        "共享发布仍受数据集容量约束；文件输入默认上限 1 MiB，可通过 parse/open 的 max_bytes 提高到 4 MiB，数据深度最多 32。"
+      ],
+      "examples": [
+        {
+          "title": "同一对象使用 YAML 或 INI 覆盖",
+          "language": "lua",
+          "code": "-- app.yaml:\n-- a:\n--   b:\n--     c: 13\n-- peers: [alpha, beta]\n-- 对应 app.ini:\n-- a.b.c=13\n-- peers=alpha,beta\nlocal conf = require \"ws.conf\"\nlocal obj = {a={b={c=12}}, peers={\"fallback\"}, enabled=true}\nreturn {init=function()\n    local ok, err = conf.load(\"app.yaml\", obj)\n    assert(ok, err)\n    assert(obj.a.b.c == 13)\n    assert(obj.enabled == true) -- 文件未配置，保留默认值。\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-parse",
+      "name": "conf.parse",
+      "signature": "conf.parse(text [, options]) -> data | nil, error",
+      "category": "解析与加载",
+      "summary": "将配置文本解析成独立普通 Lua 数据 table。",
+      "description": [
+        "同步读取传入字符串，按 ConfigFormat 的规则构造完整候选，不读配置文件，不执行配置内容，也不发布 shared 数据。变量展开仍读取本次宿主环境快照；需要与环境隔离时显式提供变量。",
+        "所有阶段成功才返回完整结果；parse/type/required/validate 失败返回 nil,error。返回 table 由调用 VM 拥有，修改它不会影响其他 VM。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "text",
+          "type": "string",
+          "required": true,
+          "description": "INI 或 YAML 配置文本，由 options.format 选择；不能含 NUL，长度不得超过 max_bytes。"
+        },
+        {
+          "name": "options",
+          "type": "table | nil",
+          "required": false,
+          "description": "解析规则。文件对象会复制其中的数据配置；只有 validate 回调作为本 VM 函数保留。未知选项拒绝。 选项及其中映射表须为无 metatable 的普通 table；读取不调用元方法。",
+          "default": "{}"
+        },
+        {
+          "name": "options.format",
+          "type": "\"ini\" | \"yaml\"",
+          "required": false,
+          "default": "parse: \"ini\"；open: 按扩展名",
+          "description": "显式指定解析格式。open 未指定时 .yaml/.yml（不区分大小写）选 YAML，其余名称选 INI；parse 无文件名，默认 INI。选项值必须是小写 ini 或 yaml。"
+        },
+        {
+          "name": "options.section",
+          "type": "string",
+          "required": false,
+          "description": "绑定到结果根 table 的分段名称，匹配不区分大小写；INI 对应 [CONF] 等分段，YAML 可使用同名根映射。",
+          "default": "CONF"
+        },
+        {
+          "name": "options.sections",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "额外分段到输出点路径的映射，例如 {DATABASE=\"database\"}。只接受显式登记的额外分段，避免拼写错误被忽略。",
+          "default": "{}"
+        },
+        {
+          "name": "options.types",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "输出完整点路径到转换类型的映射，例如 {[\"server.port\"]=\"integer\",names=\"string[]\"}。支持 string、integer、number、boolean、duration_ms 以及其 []、[][] 数组形式。INI 未登记叶子保持字符串，YAML 未登记叶子采用 YAML 配置标量类型。",
+          "default": "{}"
+        },
+        {
+          "name": "options.vars",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "${name} 的最高优先级额外变量；值必须是字符串，空字符串是已定义值。",
+          "default": "{}"
+        },
+        {
+          "name": "options.env",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "本次加载的环境覆盖表，覆盖宿主环境快照，不写进程环境。之后文件 [ENV] 仍可覆盖此层；vars 优先级最高。",
+          "default": "{}"
+        },
+        {
+          "name": "options.defaults",
+          "type": "plain table",
+          "required": false,
+          "description": "初始结果默认值，以 Lua 数据类型直接提供；文件字段和 CFG_* 可覆盖同一叶子值。数据必须无元表、无环，不含函数、thread、userdata 或非有限数字。",
+          "default": "{}"
+        },
+        {
+          "name": "options.required",
+          "type": "string[]",
+          "required": false,
+          "description": "必须存在的输出点路径；只检查 nil，false、0 和空字符串都算存在。types 未出现的字段不会自动变成必填。",
+          "default": "{}"
+        },
+        {
+          "name": "options.validate",
+          "type": "function(candidate) -> accepted?, message?",
+          "required": false,
+          "description": "候选全部解析/覆盖/required 检查完成后调用。可修改候选以归一化数据；返回 false,message 或抛错拒绝本次结果，返回 true 或 nil 接受。通过不允许 yield 的原生调用执行，结束后再次复制和检查纯数据，回调保留的候选引用不能更改已接受值。",
+          "default": "无"
+        },
+        {
+          "name": "options.max_bytes",
+          "type": "integer",
+          "required": false,
+          "description": "文件或传入文本的输入字节预算，范围 1..4194304。不是 shared 的原生内存容量；发布还受数据集 max_bytes 约束。",
+          "default": "1048576（1 MiB）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "data",
+          "type": "plain table | nil",
+          "description": "成功为本 VM 独立结果。INI 未指定 types 的叶子为 string；YAML 按配置标量类型解析。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "失败为带 CONF_* 前缀的诊断，成功无第二返回值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_PARSE",
+          "description": "key=value、点路径、值转换或目标结构存在错误。返回 nil,error，不返回半成品。"
+        },
+        {
+          "code": "CONF_VARIABLE",
+          "description": "${name} 引用未定义变量。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "文本、展开量、数据节点或递归深度超过限制。"
+        },
+        {
+          "code": "CONF_VALIDATE",
+          "description": "validate 返回 false 或校验函数抛错/尝试 yield。"
+        },
+        {
+          "code": "CONF_SECTION",
+          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+        },
+        {
+          "code": "CONF_REQUIRED",
+          "description": "required 点路径缺失，包括 validate 修改后缺失；返回 nil,error。"
+        },
+        {
+          "code": "CONF_YAML",
+          "description": "YAML 语法、多文档或底层解析错误，返回 nil,error；标签、根结构等配置语义错误为 CONF_PARSE。"
+        }
+      ],
+      "notes": [
+        "不 yield；validate 中调用 module.sleep/call 等等待操作会拒绝。",
+        "验证回调可能产生的业务外部副作用不受配置回滚保护；应只验证或归一化候选。",
+        "选项中的 vars/env/types/sections 每个字符串映射最多 100000 项，键和值合计最多 4 MiB；required 最多 100000 个路径且总路径文本最多 4 MiB。超过这些选项预算抛 CONF_ARGUMENT。"
+      ],
+      "examples": [
+        {
+          "title": "解析文本并校验",
+          "language": "lua",
+          "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local data, err = conf.parse(\"[CONF]\\nport=8080\\nenabled=yes\\n\", {\n        types={port=\"integer\",enabled=\"boolean\"}, required={\"port\"},\n        validate=function(candidate)\n            return candidate.port > 0 and candidate.port < 65536, \"port out of range\"\n        end,\n    })\n    assert(data, err)\n    assert(data.port == 8080 and data.enabled)\nend}"
+        },
+        {
+          "title": "直接解析 YAML 文本",
+          "language": "lua",
+          "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local data, err = conf.parse(\"server:\\n  port: 8080\\n\", {format=\"yaml\"})\n    assert(data, err)\n    assert(data.server.port == 8080)\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-load",
+      "name": "conf.load",
+      "signature": "conf.load(filename, obj [, section1, sectionobj1, ...]) -> true, nil, ConfigFile | false, error",
+      "category": "解析与加载",
+      "summary": "用对象现有值作为默认配置，成功后直接原地更新所有传入对象。",
+      "description": [
+        "主入口面向已有默认值的 Lua 对象。文件根配置加载到 obj；可继续成对传入分段名与目标对象。只需读取第一个返回值判断成功，失败为 false,error，不需要通过 get 访问字段。",
+        "按扩展名自动选择 YAML 或 INI；相对路径基于 runtime.lua 所在目录，也接受绝对路径。加载在当前 VM 内同步完成，不 yield，不执行文件内容，不自动发布 shared，也不自动启动监控。",
+        "先完整读取、解析、类型转换并构造所有对象候选，成功后一次提交。文件仅覆盖出现的字段，未出现字段保留初始默认值；例如 obj.a.b.c 原为整数 12，INI 的 a.b.c=13 加载后可直接读取 obj.a.b.c==13。 INI 可以直接从 a.b.c=13 开始，不必额外添加 [CONF]；后续显式分段仍可正常使用。",
+        "从默认值推断 INI 字段类型：integer、有限 number、boolean、string 及非空数组元素；已有字符串字段仍保留字符串。无默认值的新字段自动识别小写 true/false、有限十进制数字、逗号/竖线数组，其他值保留字符串，双引号可保持字符串。嵌套映射递归覆盖，数组整体替换。",
+        "根 [CONF]/YAML 根映射绑定 obj；命名分段匹配不区分大小写，例如 \"DATABASE\", database。可选 ConfigFile 的完整数据以 obj 字段为根，命名分段作为使用调用时原始 section 名称的子树。未登记 INI 分段会失败，ENV、CONF、SETTING 为保留名。",
+        "成功返回的第三项可选句柄保留本次初始默认值、文件位置及对象绑定；用于 publish/reload/watch。使用同一句柄重载时，文件删除的字段会恢复到本次 load 开始时的默认值；重新调用 conf.load 则以对象当时的内容作为新的默认值。",
+        "文件/解析/类型/绑定失败不修改任何传入对象；绑定句柄重载发布失败也保留全部对象和 shared 旧版本。原有根 table 与可复用嵌套 table 保持身份，业务缓存的子表引用在重载后仍可读取更新。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "filename",
+          "type": "string",
+          "required": true,
+          "description": "非空、不含 NUL 的配置路径。.yaml/.yml 不区分大小写选择 YAML，其余按 INI；默认输入限制 1 MiB。"
+        },
+        {
+          "name": "obj",
+          "type": "plain table",
+          "required": true,
+          "description": "根配置映射对象及默认值，不接受非空稠密数组作为根。目标树须无元表、无环且没有重复子表引用；键允许 string 或正 integer，嵌套稠密正整数表按数组处理，叶子为 string、boolean、有限 number。成功时原地更新。"
+        },
+        {
+          "name": "section1, sectionobj1, ...",
+          "type": "string, plain table, ...",
+          "required": false,
+          "default": "不绑定额外分段",
+          "description": "零组或多组名称/映射对象。名称非空、不含 NUL 且无首尾空白，分段匹配不区分大小写；对象规则同 obj，不能使用非空稠密数组作为分段根。分段名不可重复或使用 ENV/CONF/SETTING；合成数据中的分段键是调用时原名的单个字面量键（不拆分其中的点），不能与根字段冲突。所有目标树必须相互独立，不允许同一 table 出现在多个目标位置。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "true 表示读盘和全部对象提交已完成；false 表示失败且对象未更改。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "成功为 nil；失败为诊断字符串，通常带 CONF_* 前缀。生命周期 guard 或保护边界外的 Lua 内存错误仍可能直接抛出。"
+        },
+        {
+          "name": "file",
+          "type": "ConfigFile | nil",
+          "description": "仅成功时提供，当前 VM 所有；不需要 shared/重载时可以忽略。保留它可 publish、reload、watch、close；不能跨 VM 发送。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "加载/prepare、VM 关闭或运行器退出阶段禁止配置访问，直接抛错。require 可放在文件顶部，load 放入 init 或消息任务。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "文件名、名称/对象对数量、分段名称等参数无效，返回 false,error；目标对象结构错误一般为 CONF_BINDING。"
+        },
+        {
+          "code": "CONF_BINDING",
+          "description": "目标对象树共享/重复引用、命名分段与根字段冲突或重载时绑定结构不再满足约定，返回 false,error；所有对象保持原值。"
+        },
+        {
+          "code": "CONF_IO / CONF_SOURCE_CHANGED",
+          "description": "路径不可读、不是普通文件或捕获过程中变动，返回 false,error。"
+        },
+        {
+          "code": "CONF_PARSE / CONF_YAML / CONF_SECTION / CONF_VARIABLE",
+          "description": "格式、类型转换、配置路径、分段或变量错误，返回 false,error。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "输入、节点、展开文本、递归深度超过预算，返回 false,error。"
+        },
+        {
+          "code": "Lua 内存错误",
+          "description": "受保护加载阶段的分配错误通常返回 false,error；进入保护调用前或构造结果等保护边界外仍可能抛 Lua 原生错误。对象事务保证不留下部分更新。"
+        }
+      ],
+      "notes": [
+        "目标对象不应使用共享子表形成多个配置位置；即使没有环，重复引用也拒绝，避免一个目标字段同时表示两处独立配置。业务在绑定之外缓存子表引用不受此限制。",
+        "load 的简单签名不接受 options；需要显式格式、types、vars、required 或 validate 时使用 conf.open。",
+        "ConfigFile 的已接受快照与业务对象分开保存；直接写 obj 只改变本 VM 对象，不自动写文件或发布 shared。重载重新根据初始默认值和文件构造结果。",
+        "关闭句柄会解除自动更新并释放其本地状态；传入对象保留最后成功值，已发布 shared 也保留最后版本。",
+        "INI 自动数组最多二维；有默认数组时按对应索引元素推断，新增元素沿用第一个默认元素的类型，空默认数组的元素自动推断。"
+      ],
+      "examples": [
+        {
+          "title": "INI 点路径覆盖默认值，直接读取对象",
+          "language": "lua",
+          "code": "-- app.ini:\n-- a.b.c=13\n-- enabled=false\n-- [DATABASE]\n-- port=5433\nlocal conf = require \"ws.conf\"\nlocal obj = {a={b={c=12}}, enabled=true, timeout=30}\nlocal database = {host=\"127.0.0.1\", port=5432}\nreturn {init=function()\n    local ok, err = conf.load(\"app.ini\", obj, \"DATABASE\", database)\n    assert(ok, err)\n    assert(obj.a.b.c == 13 and obj.timeout == 30)\n    assert(obj.enabled == false)\n    assert(database.port == 5433 and database.host == \"127.0.0.1\")\nend}"
+        },
+        {
+          "title": "可选句柄负责 shared 发布与自动重载",
+          "language": "lua",
+          "code": "-- runtime.lua 需声明当前实例 config 为发布者：\n-- shared={app_config={publisher=\"config\",max_bytes=16777216}}\nlocal conf = require \"ws.conf\"\nlocal obj = {server={port=8080}, enabled=true}\nlocal cfg -- 保留句柄以执行后续手动管理。\nreturn {init=function()\n    local ok, err\n    ok, err, cfg = conf.load(\"app.yaml\", obj)\n    assert(ok, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\n    local task, watch_err = cfg:watch({interval_ms=1000})\n    assert(task, watch_err)\n    print(obj.server.port)\nend}\n-- 其他 VM 在任务中使用 shared.open(\"app_config\"):get(\"server\",\"port\")。"
+        }
+      ]
+    },
+    {
+      "id": "conf-open",
+      "name": "conf.open",
+      "signature": "conf.open(path [, options]) -> ConfigFile | nil, error",
+      "category": "解析与加载",
+      "summary": "读取配置文件并建立可发布、重载和监控的本 VM 句柄。",
+      "description": [
+        "path 相对 runtime.lua 所在目录解释，也接受绝对路径；不相对工作目录或业务 source_root。每次读取按原始路径重新打开，因此编辑器原子替换文件或软链接目标更新可被后续 reload 看到。",
+        "只接受普通文件，同步完成两次有界捕获并比较内容与文件身份/元数据。读取期间检测到变化会失败；文件不会作为业务源码封存，也不执行其中的代码。",
+        "成功时仅建立本地配置对象；必须显式 publish 才发布 shared，显式 watch 才开始定时监控。传入选项的数据配置会复制保存，后续修改原 options 不改变此句柄。",
+        "需要直接以现有 Lua 对象的字段作为默认值并原地更新时，优先使用 conf.load；open 仍适合显式 defaults/types/required/validate 的独立配置快照。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "description": "非空、不含 NUL 的路径；普通文件父目录需已存在。"
+        },
+        {
+          "name": "options",
+          "type": "table | nil",
+          "required": false,
+          "description": "解析规则。文件对象会复制其中的数据配置；只有 validate 回调作为本 VM 函数保留。未知选项拒绝。",
+          "default": "{}"
+        },
+        {
+          "name": "options.format",
+          "type": "\"ini\" | \"yaml\"",
+          "required": false,
+          "default": "parse: \"ini\"；open: 按扩展名",
+          "description": "显式指定解析格式。open 未指定时 .yaml/.yml（不区分大小写）选 YAML，其余名称选 INI；parse 无文件名，默认 INI。选项值必须是小写 ini 或 yaml。"
+        },
+        {
+          "name": "options.section",
+          "type": "string",
+          "required": false,
+          "description": "绑定到结果根 table 的分段名称，匹配不区分大小写；INI 对应 [CONF] 等分段，YAML 可使用同名根映射。",
+          "default": "CONF"
+        },
+        {
+          "name": "options.sections",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "额外分段到输出点路径的映射，例如 {DATABASE=\"database\"}。只接受显式登记的额外分段，避免拼写错误被忽略。",
+          "default": "{}"
+        },
+        {
+          "name": "options.types",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "输出完整点路径到转换类型的映射，例如 {[\"server.port\"]=\"integer\",names=\"string[]\"}。支持 string、integer、number、boolean、duration_ms 以及其 []、[][] 数组形式。INI 未登记叶子保持字符串，YAML 未登记叶子采用 YAML 配置标量类型。",
+          "default": "{}"
+        },
+        {
+          "name": "options.vars",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "${name} 的最高优先级额外变量；值必须是字符串，空字符串是已定义值。",
+          "default": "{}"
+        },
+        {
+          "name": "options.env",
+          "type": "table<string,string>",
+          "required": false,
+          "description": "本次加载的环境覆盖表，覆盖宿主环境快照，不写进程环境。之后文件 [ENV] 仍可覆盖此层；vars 优先级最高。",
+          "default": "{}"
+        },
+        {
+          "name": "options.defaults",
+          "type": "plain table",
+          "required": false,
+          "description": "初始结果默认值，以 Lua 数据类型直接提供；文件字段和 CFG_* 可覆盖同一叶子值。数据必须无元表、无环，不含函数、thread、userdata 或非有限数字。",
+          "default": "{}"
+        },
+        {
+          "name": "options.required",
+          "type": "string[]",
+          "required": false,
+          "description": "必须存在的输出点路径；只检查 nil，false、0 和空字符串都算存在。types 未出现的字段不会自动变成必填。",
+          "default": "{}"
+        },
+        {
+          "name": "options.validate",
+          "type": "function(candidate) -> accepted?, message?",
+          "required": false,
+          "description": "候选全部解析/覆盖/required 检查完成后调用。可修改候选以归一化数据；返回 false,message 或抛错拒绝本次结果，返回 true 或 nil 接受。通过不允许 yield 的原生调用执行，结束后再次复制和检查纯数据，回调保留的候选引用不能更改已接受值。",
+          "default": "无"
+        },
+        {
+          "name": "options.max_bytes",
+          "type": "integer",
+          "required": false,
+          "description": "文件或传入文本的输入字节预算，范围 1..4194304。不是 shared 的原生内存容量；发布还受数据集 max_bytes 约束。",
+          "default": "1048576（1 MiB）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "file",
+          "type": "ConfigFile | nil",
+          "description": "本 VM 的配置对象；包含最后一次成功接受的内容及规则，不保留打开的文件描述符。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "读取、解析或验证失败的 CONF_* 诊断。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_PARSE",
+          "description": "key=value、点路径、值转换或目标结构存在错误。返回 nil,error，不返回半成品。"
+        },
+        {
+          "code": "CONF_VARIABLE",
+          "description": "${name} 引用未定义变量。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "文本、展开量、数据节点或递归深度超过限制。"
+        },
+        {
+          "code": "CONF_VALIDATE",
+          "description": "validate 返回 false 或校验函数抛错/尝试 yield。"
+        },
+        {
+          "code": "CONF_IO",
+          "description": "文件不存在、不可访问或不是普通文件。"
+        },
+        {
+          "code": "CONF_SOURCE_CHANGED",
+          "description": "两次捕获或读取前后身份/元数据不同，请在下一轮重试。"
+        },
+        {
+          "code": "CONF_SECTION",
+          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+        },
+        {
+          "code": "CONF_REQUIRED",
+          "description": "required 点路径缺失，包括 validate 修改后缺失；返回 nil,error。"
+        },
+        {
+          "code": "CONF_YAML",
+          "description": "YAML 语法、多文档或底层解析错误，返回 nil,error；标签、根结构等配置语义错误为 CONF_PARSE。"
+        }
+      ],
+      "notes": [
+        "每次文件读取与解析都同步执行，不 yield。文件描述符在向 Lua 分配结果字符串前已关闭。",
+        "ConfigFile 不能经跨 VM MQ 发送；消费者通过 shared.open 读取已发布数据。",
+        "双次捕获只能发现观察到的内容/元数据变化，不能判断原地写入者是否暂时停在半份文件。生产更新应写临时文件后原子 rename，并用 required/validate 检查业务完整性；shared 发布本身仍是整版本原子切换。",
+        "选项中的 vars/env/types/sections 每个字符串映射最多 100000 项，键和值合计最多 4 MiB；required 最多 100000 个路径且总路径文本最多 4 MiB。超过这些选项预算抛 CONF_ARGUMENT。"
+      ],
+      "examples": [
+        {
+          "title": "打开并读取配置",
+          "language": "lua",
+          "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    print(cfg:get(\"server\", \"port\"))\n    cfg:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-get",
+      "name": "ConfigFile:get",
+      "signature": "file:get(path1, ...) -> value | nil, error",
+      "category": "本地配置读取",
+      "summary": "读取最后一次成功接受的本地配置值。",
+      "description": [
+        "依次按路径段读取当前本地数据，路径缺失得到 nil；table 结果做有界深复制，不返回可更改内部已接受数据的引用。",
+        "这里只读本文件对象的本地快照，不重新读盘，也不自动从 shared 获取其他发布者的更新。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "path1, ...",
+          "type": "string | positive integer...",
+          "required": false,
+          "description": "逐层键；字符串用于配置键，整数用于数组索引。使用 file:get(\"server\",\"port\")，不把单个含点字符串自动拆分。",
+          "default": "无路径时返回根值的副本"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "plain data",
+          "description": "标量原值，table 为独立副本；缺失为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "关闭时第二返回值为 CONF_CLOSED；路径缺失正常返回 nil，不附错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_CLOSED",
+          "description": "文件句柄已经关闭，不能继续读取、发布或重载。"
+        }
+      ],
+      "notes": [
+        "不 yield、不经过 MQ；复制仅发生在拥有 ConfigFile 的 VM。其他 VM 应使用 shared 只读句柄以避免整树复制。",
+        "conf.load 的绑定对象可直接通过 obj.a.b.c 读取；get 主要用于独立句柄快照或临时副本，不是绑定对象的必经访问入口。"
+      ],
+      "examples": [
+        {
+          "title": "安全读取数组与子树",
+          "language": "lua",
+          "code": "-- cfg 是在 init 中成功打开的 ConfigFile\nlocal port = cfg:get(\"server\", \"port\")\nlocal database = cfg:get(\"database\")\nif database then database.host = \"local-only\" end\n-- 不会修改 cfg 内部配置或 shared 已发布版本。"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-values",
+      "name": "ConfigFile:values",
+      "signature": "file:values() -> table | nil, error",
+      "category": "本地配置读取",
+      "summary": "取得完整本地配置的独立副本。",
+      "description": [
+        "复制最后一次成功接受的完整数据，不读取文件。适合发布者进行检查或导出；修改返回值不会改变文件对象，也不会写入 shared。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "values",
+          "type": "plain table",
+          "description": "调用 VM 拥有的深复制结果。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "关闭时返回 nil,CONF_CLOSED。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_CLOSED",
+          "description": "文件句柄已经关闭，不能继续读取、发布或重载。"
+        }
+      ],
+      "notes": [
+        "不 yield；复制成本与结果大小相关，受配置数据节点/深度限制。面向其他 module 的高频查询请用 shared.open。",
+        "conf.load 绑定多个对象时，返回根对象字段与以调用时 section 原名为键的分段数据；直接修改绑定对象不会更改此已接受快照。"
+      ],
+      "examples": [
+        {
+          "title": "检查本地快照",
+          "language": "lua",
+          "code": "-- cfg 已打开\nlocal copy = cfg:values()\ncopy.debug = \"only this copy\"\nassert(cfg:get(\"debug\") ~= \"only this copy\")"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-publish",
+      "name": "ConfigFile:publish",
+      "signature": "file:publish(data_name) -> version | nil, error",
+      "category": "共享发布与重载",
+      "summary": "将已接受配置原子发布为一个 shared 数据集。",
+      "description": [
+        "数据集必须预先登记在 runtime.lua 的 shared 中，publisher 必须是当前实际 module 实例名。配置模块取得当前实例的 WriterHandle，按 shared CAS 规则发布纯数据树。",
+        "一个文件对象绑定一个数据集。首次发布取得现有版本，后续发布/重载使用该对象最后成功发布的版本作为 expected，防止覆盖同一实例中其他写句柄的更新。",
+        "发布成功后其他 VM 的 SharedHandle 下一次 get 可读到新版本；已有 SharedSnapshot/SharedView 保持原版本。发布失败不改变本地已接受数据，也不替换 shared 当前版本。",
+        "conf.load 句柄发布其完整已接受配置：根对象字段直接位于根，命名分段以调用时传入的 section 名为键。直接修改业务 obj 不会自动改变发布内容。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "data_name",
+          "type": "string",
+          "required": true,
+          "description": "shared 启动配置中的数据集名称，不是 module 路由名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "version",
+          "type": "integer | nil",
+          "description": "成功提交的新 DataVersion。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "失败诊断；常见为 publisher、CAS 或 shared 容量错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_CLOSED",
+          "description": "文件句柄已经关闭，不能继续读取、发布或重载。"
+        },
+        {
+          "code": "CONF_BOUND",
+          "description": "同一文件对象已经绑定其他数据集。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "对象正执行另一项变更，拒绝可重入发布。"
+        },
+        {
+          "code": "shared 发布错误",
+          "description": "NO_SHARED_DATA、NOT_DATA_PUBLISHER、STALE_WRITER、DATA_VERSION_CONFLICT、SHARED_BUDGET_EXCEEDED 等由共享数据层返回。"
+        }
+      ],
+      "notes": [
+        "同步完成，不 yield；成功表示 shared 原子提交已完成。发布者 VM 中的解析数据仍是本地副本，跨 VM 读取共享的是原生不可变树。",
+        "shared 预算包括当前版本、构建候选和仍被读者持有的历史版本；容量不足时保留旧配置。",
+        "同一发布者另一个 WriterHandle 已更新数据时，本对象的旧 expected 会持续冲突；应先协调写入归属，再显式重新 open/publish 建立新基线，不会自动以最新版本覆盖他人更新。"
+      ],
+      "examples": [
+        {
+          "title": "具名发布者和其他 VM 直接读取",
+          "language": "lua",
+          "code": "-- runtime.lua:\n-- shared={app_config={publisher=\"config\",max_bytes=16777216}}\nlocal conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\nend}\n-- 另一个 module 的任务中：\n-- local shared=require \"ws.shared\"\n-- local live=shared.open(\"app_config\")\n-- local port, version=live:get(\"server\",\"port\")"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-reload",
+      "name": "ConfigFile:reload",
+      "signature": "file:reload([force]) -> changed, version | nil, error",
+      "category": "共享发布与重载",
+      "summary": "重新读取配置，成功后同时更新本地数据和绑定的 shared 版本。",
+      "description": [
+        "重新按当前磁盘路径捕获文件。默认与最后成功接受的文件字节比较，完全相同则返回 false 与当前已发布版本，不重新解析或增加版本。",
+        "文件变化或 force=true 时完整解析、环境展开、转换、required 和 validate，再向绑定的数据集执行 CAS 发布。所有可失败阶段成功后才提交文件对象状态；若来自 conf.load，同步原地更新全部绑定对象。未绑定数据集时仅提交本地对象与快照。",
+        "文件不存在、读取中变化、语法/校验失败、CAS 冲突或共享内存预算不足都返回 nil,error，旧数据继续可读，后续 reload 可以恢复。",
+        "conf.load 句柄每次从首次加载前保存的默认值构造候选；删除文件配置项会恢复初始默认值。原有根与可复用嵌套 table 保持身份，数组按整组结果更新。失败保留所有绑定对象、已接受文件字节及 shared 旧版本。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "force",
+          "type": "boolean",
+          "required": false,
+          "description": "true 时即使字节相同也重新解析并发布，可用于刷新环境变量或校验逻辑；成功会产生新版本。",
+          "default": "false"
+        }
+      ],
+      "returns": [
+        {
+          "name": "changed",
+          "type": "boolean | nil",
+          "description": "true 为新内容/强制重载已提交；false 为字节未变；nil 为失败。"
+        },
+        {
+          "name": "version / error",
+          "type": "integer | nil | string",
+          "description": "成功第二返回值为已绑定数据集版本，未绑定为 nil；失败第二返回值为错误字符串。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_PARSE",
+          "description": "key=value、点路径、值转换或目标结构存在错误。返回 nil,error，不返回半成品。"
+        },
+        {
+          "code": "CONF_VARIABLE",
+          "description": "${name} 引用未定义变量。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "文本、展开量、数据节点或递归深度超过限制。"
+        },
+        {
+          "code": "CONF_VALIDATE",
+          "description": "validate 返回 false 或校验函数抛错/尝试 yield。"
+        },
+        {
+          "code": "CONF_CLOSED",
+          "description": "文件句柄已经关闭，不能继续读取、发布或重载。"
+        },
+        {
+          "code": "CONF_IO / CONF_SOURCE_CHANGED",
+          "description": "文件读取失败或捕获不一致，保留上一份成功数据。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "验证回调等路径可重入调用变更操作。"
+        },
+        {
+          "code": "shared 发布错误",
+          "description": "CAS、世代、纯数据或原生预算校验失败，旧 shared 数据不变。"
+        },
+        {
+          "code": "CONF_SECTION",
+          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+        },
+        {
+          "code": "CONF_REQUIRED",
+          "description": "required 点路径缺失，包括 validate 修改后缺失；返回 nil,error。"
+        },
+        {
+          "code": "CONF_YAML",
+          "description": "YAML 语法或配置结构错误，保留旧值。"
+        },
+        {
+          "code": "CONF_BINDING",
+          "description": "conf.load 的目标表结构或分段绑定出现冲突；拒绝重载并保留对象与共享数据旧值。"
+        },
+        {
+          "code": "Lua 内存错误",
+          "description": "受保护操作内通常返回 nil,error，保护边界外仍可能抛错；绑定对象、已接受快照和 shared 版本不会部分提交。"
+        }
+      ],
+      "notes": [
+        "不 yield；配置数据更新不属于业务 Lua 源码热更新，不替换 module VM、函数或 require 缓存。",
+        "未改变字节时不会重新读取环境展开结果；需要显式 force=true。"
+      ],
+      "examples": [
+        {
+          "title": "手动重新加载并处理失败",
+          "language": "lua",
+          "code": "-- cfg 已打开并 publish 到 app_config\nlocal changed, version_or_error = cfg:reload()\nif changed == nil then\n    -- 旧配置仍然有效，记录错误后可稍后重试。\n    print(\"reload failed\", version_or_error)\nelseif changed then\n    print(\"new shared version\", version_or_error)\nend"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-watch",
+      "name": "ConfigFile:watch",
+      "signature": "file:watch([options]) -> task_id | nil, error",
+      "category": "更新监控与生命周期",
+      "summary": "启动一个框架任务，定时检查并重新发布变化文件。",
+      "description": [
+        "要求文件已经成功 publish。每个对象最多有一个当前监控循环；重复 watch 返回已有任务身份。通过 module.spawn_child 创建本 VM 的普通框架任务，每轮 module.sleep 后调用 reload，不使用额外 OS 线程或系统文件监控。",
+        "加载失败会保留旧 shared 数据并继续下一轮。last_error 记录当前失败；错误发生变化时使用日志名 config 输出警告，并在提供 on_error 时调用它。回调抛错会额外记录 CONF_CALLBACK 诊断，不终止下一轮。",
+        "监控任务属于当前 module VM。停止/重启该 VM 会结束旧监控；新 VM 需要重新 open/publish/watch。活动监控包含定时等待，会使运行器保持有工作可等待，直到 unwatch、close、module 排空停止或进程退出；仍受全局 --max-steps 调度预算约束。",
+        "对于 conf.load 返回的句柄，每次成功重载还会同步更新最初绑定的所有对象；失败时对象与 shared 均保留上一份成功值。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [
+        {
+          "name": "options",
+          "type": "table | nil",
+          "required": false,
+          "description": "监控选项；不改变 open 时的解析规则。",
+          "default": "{}"
+        },
+        {
+          "name": "options.interval_ms",
+          "type": "integer",
+          "required": false,
+          "description": "轮询间隔，单位毫秒，范围 10..3600000；不是从文件写入到发布的严格延迟保证。",
+          "default": "1000"
+        },
+        {
+          "name": "options.on_error",
+          "type": "function(error, file)",
+          "required": false,
+          "description": "错误通知回调，参数为诊断及当前文件对象；返回值忽略，回调失败不会提交配置或停止后续轮询。",
+          "default": "使用 ws.log 的 config 警告"
+        }
+      ],
+      "returns": [
+        {
+          "name": "task_id",
+          "type": "integer | nil",
+          "description": "框架监控任务身份；仅用于诊断，不是 module 地址。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "任务创建或监控配置失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_CLOSED",
+          "description": "文件句柄已经关闭，不能继续读取、发布或重载。"
+        },
+        {
+          "code": "CONF_NOT_PUBLISHED",
+          "description": "尚未绑定并发布 shared 数据集。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "另一项变更正在处理。"
+        },
+        {
+          "code": "任务创建错误",
+          "description": "module.spawn_child 的 BACKPRESSURE 或创建失败；监控占用一个 active task 额度。"
+        }
+      ],
+      "notes": [
+        "watch 调用本身不等待首轮间隔；异步循环会 yield。on_error 运行在监控任务内，不能把其结果当成发布事务。",
+        "文件变化检测按当前字节与最后成功字节比较；不是仅比较 mtime，因此可发现时间戳相同的内容变化。",
+        "重复 watch 不更改已运行任务的 interval_ms 或 on_error；需要先 unwatch 再 watch 才应用新的监控选项。",
+        "on_error 是普通监控任务内的 Lua 回调，可按任务规则 yield；它不属于提交校验阶段。validate 回调则不允许 yield。",
+        "等待按最多 100ms 的片段检查关闭、监控世代及 module 的 QUIESCING 状态，实际文件轮询仍只在完整 interval_ms 到期时执行。退出检查不保证受负载影响时的严格墙钟期限。"
+      ],
+      "examples": [
+        {
+          "title": "发布后持续监控",
+          "language": "lua",
+          "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\n    local task_id, watch_err = cfg:watch({interval_ms=500})\n    assert(task_id, watch_err)\n    -- 保留 cfg 供管理 dispatch 调用 cfg:reload()/cfg:unwatch()/cfg:status()。\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-unwatch",
+      "name": "ConfigFile:unwatch",
+      "signature": "file:unwatch() -> boolean | nil, error",
+      "category": "更新监控与生命周期",
+      "summary": "请求停止当前文件监控，保留本地及 shared 数据。",
+      "description": [
+        "使当前监控循环失效，不再进行后续重载。已经进入 sleep 的任务会在下个最多 100ms 的检查片段后退出，active task 额度在任务实际结束后返还。",
+        "这是监控控制，不关闭配置对象，也不删除已发布数据；之后可手动 reload 或重新 watch。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "stopped",
+          "type": "boolean",
+          "description": "原先有活动监控时为 true，否则 false。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "CONF_BUSY 时的诊断。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "对象正在变更时返回 nil,error；关闭对象调用 unwatch 返回 false。"
+        }
+      ],
+      "notes": [
+        "不 yield，不提供任务强制抢占或取消正在执行的业务外部效果。"
+      ],
+      "examples": [
+        {
+          "title": "暂停自动更新",
+          "language": "lua",
+          "code": "-- 管理 dispatch 中，cfg 已保存\nlocal was_watching = cfg:unwatch()\nlocal changed, version_or_error = cfg:reload() -- 仍可手动操作"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-status",
+      "name": "ConfigFile:status",
+      "signature": "file:status() -> table",
+      "category": "更新监控与生命周期",
+      "summary": "查询文件对象与自动重载状态的独立快照。",
+      "description": [
+        "读取本 VM 维护的状态，不访问磁盘、不请求其他 module，也不复制配置值。可用于管理接口显示最近成功版本与最近错误。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "path",
+          "type": "string",
+          "description": "打开时使用的配置源路径，按 runtime.lua 目录解析。"
+        },
+        {
+          "name": "dataset",
+          "type": "string | nil",
+          "description": "成功绑定的数据集名称；尚未发布为 nil。"
+        },
+        {
+          "name": "version",
+          "type": "integer | nil",
+          "description": "该对象最后成功发布的 DataVersion；不随其他 WriterHandle 的写入自动刷新。"
+        },
+        {
+          "name": "watching",
+          "type": "boolean",
+          "description": "当前是否登记活动监控循环。"
+        },
+        {
+          "name": "interval_ms",
+          "type": "integer",
+          "description": "最近采用的监控间隔，单位毫秒，尚未 watch 时默认 1000；unwatch/close 后保留该值。"
+        },
+        {
+          "name": "last_error",
+          "type": "string | nil",
+          "description": "最近 publish/reload/watch 或监控重载失败。成功的 publish/reload/watch 会清除（包括未变更的 reload）；get/status/unwatch/close 不清除。on_error 回调自身的错误只记录日志。"
+        },
+        {
+          "name": "reloads",
+          "type": "integer",
+          "description": "成功提交的重载次数，不包含首次 open/load 和未变更轮询。"
+        },
+        {
+          "name": "closed",
+          "type": "boolean",
+          "description": "对象是否已经关闭。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare、VM 关闭或运行器正在退出时，生命周期 guard 禁止配置访问；require 本身可放在文件顶部。请在 init、dispatch 或其他运行任务中使用。close 作为本地清理不执行该检查。"
+        },
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        }
+      ],
+      "notes": [
+        "返回 table 由调用者独立持有，修改不影响监控；不 yield。"
+      ],
+      "examples": [
+        {
+          "title": "读取监控状态",
+          "language": "lua",
+          "code": "-- cfg 是当前 VM 保存的 ConfigFile\nlocal status = cfg:status()\nprint(status.path, status.version, status.watching, status.last_error)"
+        }
+      ]
+    },
+    {
+      "id": "conf-file-close",
+      "name": "ConfigFile:close",
+      "signature": "file:close() -> boolean | nil, error",
+      "category": "更新监控与生命周期",
+      "summary": "停止监控并释放本地配置状态，不删除 shared 最后版本。",
+      "description": [
+        "关闭本地句柄，使监控循环失效并释放所持本地数据及发布句柄。已发布原生数据由 shared Registry 管理，其他 module 仍能读取最后成功版本。",
+        "支持 Lua 5.5 的 <close> 局部变量；关闭为本地清理，不要求再次执行文件 I/O。重复 close 可以安全调用。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "lualib/ws/conf.lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "closed_now",
+          "type": "boolean",
+          "description": "首次从未关闭状态关闭时 true，重复关闭 false。"
+        },
+        {
+          "name": "error",
+          "type": "string | nil",
+          "description": "CONF_BUSY 时的诊断。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "参数、选项、类型名或对象身份无效时抛 Lua 错误。其他已识别的加载/解析/发布失败采用 nil,error 返回。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "对象正在变更时返回 nil,error，不关闭本地状态。"
+        }
+      ],
+      "notes": [
+        "关闭后 get/values/publish/reload/watch 不再可用。睡眠中的旧监控任务会在下个分段唤醒检查时退出；VM 关闭也会回收其任务。",
+        "close 与 shared 数据集删除不同，不收回已经交给其他 VM 的原生快照。",
+        "conf.load 绑定的业务对象保留当前内容；close 不清空或恢复默认值，也不继续更新这些对象。"
+      ],
+      "examples": [
+        {
+          "title": "作用域关闭本地配置",
+          "language": "lua",
+          "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg <close> = assert(conf.open(\"app.conf\"))\n    assert(cfg:publish(\"app_config\"))\nend} -- cfg 关闭，shared 的最后版本继续可读。"
+        }
+      ],
+      "aliases": [
+        "ConfigFile (__close)"
+      ]
+    }
+  ]
+}

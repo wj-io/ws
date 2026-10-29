@@ -1,6 +1,6 @@
 {
   "system": "Module 运行系统",
-  "module": "runtime.module",
+  "module": "ws.module",
   "description": "当前 C 运行框架实际注册的 17 个 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。",
   "entries": [
     {
@@ -26,7 +26,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -34,7 +34,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有参数。实例名称是公开地址，不能用它判断某次旧 RPC 是否属于重启后的世代；RPC 世代校验由框架处理。"
       ],
@@ -42,7 +42,7 @@
         {
           "title": "在启动任务中打印当前身份",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        print(\"current instance:\", module.self())\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        print(\"current instance:\", module.self())\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -89,7 +89,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -149,7 +149,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "当前默认超时来自启动配置 call_timeout_ms，默认 5000 ms；单次覆盖使用 module.call_timeout。",
         "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
@@ -161,7 +161,7 @@
         {
           "title": "客户端在启动任务中查询已就绪的 room#17",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\n-- 前提：room#17 已启动并进入 READY。\nreturn {\n    init = function()\n        local ok, result = pcall(module.call, \"room#17\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"query failed:\", result)\n            return\n        end\n        print(\"query result:\", result)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\n-- 前提：room#17 已启动并进入 READY。\nreturn {\n    init = function()\n        local ok, result = pcall(module.call, \"room#17\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"query failed:\", result)\n            return\n        end\n        print(\"query result:\", result)\n    end,\n}"
         },
         {
           "title": "对应目标的处理器",
@@ -219,7 +219,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -279,7 +279,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "本次超时不修改全局 call_timeout_ms。",
         "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
@@ -291,7 +291,7 @@
         {
           "title": "为一次组查询设置 100 ms 上限",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local ok, value = pcall(module.call_timeout, 100, \"room\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"request failed or timed out:\", value)\n            return\n        end\n        print(value)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local ok, value = pcall(module.call_timeout, 100, \"room\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"request failed or timed out:\", value)\n            return\n        end\n        print(value)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -343,7 +343,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -367,7 +367,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "不需要等待当前处理器，因此本函数本身不 yield；仍受加载期和关闭期限制。",
         "true 不是业务成功确认；目标的 EVENT 处理器异常不会通过返回值发给发送者。",
@@ -378,7 +378,7 @@
         {
           "title": "检查接纳结果",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local accepted, err = module.send(\"room#17\", \"lua\", \"notify\", {text = \"hello\"})\n        if not accepted then\n            print(\"not accepted:\", err)\n        end\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local accepted, err = module.send(\"room#17\", \"lua\", \"notify\", {text = \"hello\"})\n        if not accepted then\n            print(\"not accepted:\", err)\n        end\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -407,7 +407,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -427,7 +427,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有正常返回值。延迟是最早可恢复时间，不是硬实时定时保证；长 Lua 循环或阻塞 C 调用仍会拖住 worker。"
       ],
@@ -435,7 +435,7 @@
         {
           "title": "等待 10 ms 后继续同一任务",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        print(\"before\")\n        module.sleep(10)\n        print(\"after\")\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        print(\"before\")\n        module.sleep(10)\n        print(\"after\")\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -476,7 +476,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -500,7 +500,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "本函数返回后，子任务由调度器执行，不 inline 调用 fn。父任务需要 yield/返回，worker 才能继续执行新任务。",
         "当前没有 join API，子任务的正常返回值会被丢弃；可用共享的本 VM table 或业务消息显式协调。",
@@ -510,7 +510,7 @@
         {
           "title": "子任务保留本地 table 身份",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local state = {done = false}\n        local id = module.spawn_child(function(s)\n            s.answer = 42\n            s.done = true\n        end, state)\n        while not state.done do module.sleep(0) end\n        print(id, state.answer)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local state = {done = false}\n        local id = module.spawn_child(function(s)\n            s.answer = 42\n            s.done = true\n        end, state)\n        while not state.done do module.sleep(0) end\n        print(id, state.answer)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -545,7 +545,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -577,7 +577,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "本函数不 yield 等待 READY；可用 module.status 查询并在当前任务内 sleep 让启动任务运行。",
         "对 QUIESCING 的现有单例调用 start 仍返回该记录，不撤销已请求的停止。",
@@ -587,7 +587,7 @@
         {
           "title": "启动并等待单例就绪",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local name = module.start(\"config\")\n        while true do\n            local info = module.status(name)\n            if info.state == \"READY\" then break end\n            assert(info.state ~= \"FAILED\" and info.state ~= \"CLOSED\", info.state)\n            module.sleep(1)\n        end\n        print(\"ready:\", name)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local name = module.start(\"config\")\n        while true do\n            local info = module.status(name)\n            if info.state == \"READY\" then break end\n            assert(info.state ~= \"FAILED\" and info.state ~= \"CLOSED\", info.state)\n            module.sleep(1)\n        end\n        print(\"ready:\", name)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -643,7 +643,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -687,7 +687,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "自动游标跳过已保留编号，默认不回填旧空洞；当前没有 remove API。",
         "返回完整字符串地址，不能以公开编号替代内部 Incarnation；框架自行拒绝迟到旧世代响应。",
@@ -697,7 +697,7 @@
         {
           "title": "创建指定编号及自动编号的 room",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local exact = module.spawn(\"room\", {id = 17, args = {region = \"east\"}})\n        local automatic = module.spawn(\"room\", {args = {region = \"west\"}})\n        print(exact, automatic)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local exact = module.spawn(\"room\", {id = 17, args = {region = \"east\"}})\n        local automatic = module.spawn(\"room\", {args = {region = \"west\"}})\n        print(exact, automatic)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -763,7 +763,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -775,7 +775,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "返回表是本次查询结果，之后不会自动刷新；再次查询才能得到最新数据。",
         "本接口没有把 FAILED 自动转换为重启成功；结合 state 与 incarnation 判断监督状态。"
@@ -784,7 +784,7 @@
         {
           "title": "查看当前实例与精确 room 状态",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local own = module.status()\n        print(own.name, own.state, own.incarnation)\n        local room = module.status(\"room#17\")\n        if room then print(room.state, room.active, room.queued) end\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local own = module.status()\n        print(own.name, own.state, own.incarnation)\n        local room = module.status(\"room#17\")\n        if room then print(room.state, room.active, room.queued) end\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -819,7 +819,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -831,7 +831,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "这是一次查询副本；之后 spawn/stop/restart 不会修改已返回的数组。",
         "列表不提供集群范围枚举，当前仅限一个框架进程。"
@@ -840,7 +840,7 @@
         {
           "title": "逐个查询 room 实例",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        for _, name in ipairs(module.list(\"room\")) do\n            local info = module.status(name)\n            print(name, info.state)\n        end\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        for _, name in ipairs(module.list(\"room\")) do\n            local info = module.status(name)\n            print(name, info.state)\n        end\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -875,7 +875,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -891,7 +891,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "调用本身不等待排空，也不 yield；通过 status 观察 CLOSED。",
         "活动任务可能仍在等待 RPC/sleep，非 yield 长循环会延迟停止；当前不提供强制杀死任务的停止策略。",
@@ -902,7 +902,7 @@
         {
           "title": "停止 room#17 并等待排空",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        assert(module.stop(\"room#17\"))\n        while module.status(\"room#17\").state ~= \"CLOSED\" do\n            module.sleep(1)\n        end\n        print(\"stopped\")\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        assert(module.stop(\"room#17\"))\n        while module.status(\"room#17\").state ~= \"CLOSED\" do\n            module.sleep(1)\n        end\n        print(\"stopped\")\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -937,7 +937,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -961,7 +961,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "这不是热更新：不保留旧 VM 的 Lua 堆、Cell、闭包或活动调用栈，也不重放旧 RPC。",
         "当前重建使用该实例已捕获的源码，磁盘上的后续编辑不会因此混入；没有提供替换捕获源码的生产热更 API。",
@@ -971,7 +971,7 @@
         {
           "title": "从管理 module 重建已停止的实例",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.stop(\"room#17\")\n        while module.status(\"room#17\").state ~= \"CLOSED\" do module.sleep(1) end\n        local old = module.status(\"room#17\").incarnation\n        local name = module.restart(\"room#17\")\n        assert(module.status(name).incarnation ~= old)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.stop(\"room#17\")\n        while module.status(\"room#17\").state ~= \"CLOSED\" do module.sleep(1) end\n        local old = module.status(\"room#17\").incarnation\n        local name = module.restart(\"room#17\")\n        assert(module.status(name).incarnation ~= old)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1001,7 +1001,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -1017,7 +1017,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有正常返回值。pcall 捕获错误不会撤销已经设置的 fatal 标记。",
         "监督动作需要当前 Lua 执行片段让出/结束后才能处理，不能在非 yield 长循环中保证即时关闭或重建。",
@@ -1027,7 +1027,7 @@
         {
           "title": "由命令显式触发监督重建",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    dispatch = function(command)\n        if command == \"fatal\" then\n            module.fail(\"configuration loader cannot continue\")\n        end\n        return \"ok\"\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    dispatch = function(command)\n        if command == \"fatal\" then\n            module.fail(\"configuration loader cannot continue\")\n        end\n        return \"ok\"\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1076,7 +1076,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -1096,7 +1096,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有正常返回值。通常在 init 中登记，init 成功后框架开始领取；登记操作不会在 STARTING 状态提前执行业务。",
         "只有 pull 模式的分发路径使用该登记；push 模式仍按入口 dispatch 处理消息。",
@@ -1108,7 +1108,7 @@
         {
           "title": "登记一个最多4个在途任务的消费者",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\n-- 启动配置中，该定义需设置 routing = {mode = \"pull\"}。\nlocal function handle(command, value)\n    assert(command == \"double\")\n    return value * 2\nend\nreturn {\n    init = function()\n        module.consume {protocol = \"lua\", handler = handle, max_inflight = 4}\n    end,\n}"
+          "code": "local module = require \"ws.module\"\n-- 启动配置中，该定义需设置 routing = {mode = \"pull\"}。\nlocal function handle(command, value)\n    assert(command == \"double\")\n    return value * 2\nend\nreturn {\n    init = function()\n        module.consume {protocol = \"lua\", handler = handle, max_inflight = 4}\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1130,7 +1130,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -1138,7 +1138,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有参数和正常返回值。不暂停整个 VM，也不阻止普通框架子任务或在途完成处理。",
         "暂停后新消息仍可在容量允许时被队列接纳；暂停不是关闭接纳入口，排队 RPC 仍可能超时。",
@@ -1148,7 +1148,7 @@
         {
           "title": "暂停领取，并用本 VM 子任务恢复",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.spawn_child(function()\n            module.sleep(10)\n            module.resume_consumer()\n        end)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.spawn_child(function()\n            module.sleep(10)\n            module.resume_consumer()\n        end)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1170,7 +1170,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -1178,7 +1178,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有参数和正常返回值。未登记 consume 时，仅清除暂停标记不会产生可用 handler。",
         "调用仅作用于当前实例；不会恢复同定义下的其他编号实例。"
@@ -1187,7 +1187,7 @@
         {
           "title": "在当前实例任务中结束维护暂停",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.sleep(10)\n        module.resume_consumer()\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.sleep(10)\n        module.resume_consumer()\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1235,7 +1235,7 @@
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 runtime.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
         },
         {
           "code": "MODULE_STOPPING",
@@ -1243,7 +1243,7 @@
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"runtime.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
+        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "没有参数。统计不是内存完整持有图；当前 API 不提供逐 Task、共享数据 Lease 关联链或跨进程统计。"
       ],
@@ -1251,7 +1251,7 @@
         {
           "title": "查看进程级计数",
           "language": "lua",
-          "code": "local module = require \"runtime.module\"\nreturn {\n    init = function()\n        local s = module.stats()\n        print(\"accepted\", s.messages_accepted, \"RPCs\", s.rpcs_started)\n        print(\"instances\", s.instances, \"live calls\", s.live_calls)\n    end,\n}"
+          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local s = module.stats()\n        print(\"accepted\", s.messages_accepted, \"RPCs\", s.rpcs_started)\n        print(\"instances\", s.instances, \"live calls\", s.live_calls)\n    end,\n}"
         }
       ],
       "source": "src/runtime.c"

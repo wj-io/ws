@@ -3,6 +3,7 @@
 #include "message/codec.h"
 #include "shared/shared.h"
 #include "log/log.h"
+#include "conf/conf.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -111,6 +112,7 @@ struct Task {
 
 struct Runtime {
     char source_root[PATH_MAX];
+    char config_directory[PATH_MAX];
     Definition *definitions;
     Module *modules, *modules_tail;
     Task *tasks, *tasks_tail;
@@ -314,6 +316,8 @@ static int log_context(lua_State *L, void *context, WsLogContext *out) {
         if (!strcmp(frame.what, "C")) continue;
         const char *path = ws_loader_source_path(m->loader, frame.source);
         if (path) out->file = path;
+        else if (!strcmp(frame.source, "@builtin/ws/conf.lua"))
+            out->file = "builtin/ws/conf.lua";
         out->line = frame.currentline > 0 ? frame.currentline : 0;
         break;
     }
@@ -836,10 +840,21 @@ static int push_module_api(lua_State *L, Module *m) {
 
 static int native_require(lua_State *L, const char *name, void *context) {
     Module *m = context;
-    if (!strcmp(name, "runtime.module")) return push_module_api(L, m);
-    if (!strcmp(name, "runtime.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
-    if (!strcmp(name, "runtime.log"))
+    if (!strcmp(name, "ws.module")) return push_module_api(L, m);
+    if (!strcmp(name, "ws.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
+    if (!strcmp(name, "ws.log"))
         return ws_log_push_api(L, m->rt->logger, log_guard, log_context, m);
+    if (!strcmp(name, "ws.conf")) {
+        int first = lua_gettop(L) + 1;
+        push_module_api(L, m);
+        ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
+        ws_log_push_api(L, m->rt->logger, log_guard, log_context, m);
+        ws_conf_push_api(L, m->rt->config_directory, shared_guard, m,
+                        first + 1, first, first + 2);
+        lua_replace(L, first);
+        lua_settop(L, first);
+        return 1;
+    }
     return 0;
 }
 
@@ -1225,7 +1240,9 @@ static int configure(lua_State *L) {
     char config_path[PATH_MAX], root_path[PATH_MAX];
     if (!realpath(path, config_path)) { free(root_spec); return luaL_error(L, "INVALID_CONFIG: %s", strerror(errno)); }
     char *slash = strrchr(config_path, '/');
-    if (slash) *slash = 0;
+    if (slash == config_path) slash[1] = 0;
+    else if (slash) *slash = 0;
+    snprintf(rt->config_directory, sizeof rt->config_directory, "%s", config_path);
     if (root_spec[0] == '/') snprintf(root_path, sizeof root_path, "%s", root_spec);
     else if (snprintf(root_path, sizeof root_path, "%s/%s", config_path, root_spec) >= (int)sizeof root_path) {
         free(root_spec); return luaL_error(L, "INVALID_CONFIG: source_root path too long");

@@ -1,6 +1,6 @@
 {
   "system": "共享数据系统",
-  "module": "runtime.shared",
+  "module": "ws.shared",
   "description": "进程原生不可变数据层：单个精确实例发布，所有 VM 通过只读句柄直接查询；加载/prepare 期间禁止 live 读写。以下 Lua 功能已实现，配置、格式、预算和生命周期均按当前源码说明。",
   "entries": [
     {
@@ -48,7 +48,7 @@
         {
           "title": "取得句柄并读取",
           "language": "lua",
-          "code": "-- runtime.lua 需要配置：\n-- shared = {global_config = {publisher = \"config\", max_bytes = 1048576}}\n-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal value, version = config:get(\"limits\", \"online\")\nprint(value, version)"
+          "code": "-- runtime.lua 需要配置：\n-- shared = {global_config = {publisher = \"config\", max_bytes = 1048576}}\n-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\nlocal value, version = config:get(\"limits\", \"online\")\nprint(value, version)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -106,7 +106,7 @@
         {
           "title": "发布者启动后获取令牌",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal current = writer:version()\nprint(\"current version\", current)"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal current = writer:version()\nprint(\"current version\", current)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -196,7 +196,7 @@
         {
           "title": "查看保留版本",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal info = shared.info(\"global_config\")\nprint(info.current_version, info.live_versions)\nprint(info.current_bytes, info.allocated_bytes, info.leases)"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal info = shared.info(\"global_config\")\nprint(info.current_version, info.live_versions)\nprint(info.current_bytes, info.allocated_bytes, info.leases)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -269,7 +269,7 @@
         {
           "title": "最新标量与固定子树",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal online, version = config:get(\"limits\", \"online\")\nlocal limits = config:get(\"limits\") -- SharedView，固定本次读取版本\nlocal missing, same_read_version = config:get(\"not_present\")\nassert(missing == nil)\nprint(online, version, limits.online, same_read_version)"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\nlocal online, version = config:get(\"limits\", \"online\")\nlocal limits = config:get(\"limits\") -- SharedView，固定本次读取版本\nlocal missing, same_read_version = config:get(\"not_present\")\nassert(missing == nil)\nprint(online, version, limits.online, same_read_version)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -324,7 +324,7 @@
         {
           "title": "一次读取多个字段",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\ndo\n    local snapshot <close> = config:snapshot()\n    local online = snapshot:get(\"limits\", \"online\")\n    local rooms = snapshot:get(\"limits\", \"rooms\")\n    print(snapshot:version(), online, rooms)\nend"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\ndo\n    local snapshot <close> = config:snapshot()\n    local online = snapshot:get(\"limits\", \"online\")\n    local rooms = snapshot:get(\"limits\", \"rooms\")\n    print(snapshot:version(), online, rooms)\nend"
         }
       ],
       "source": "src/shared/shared.c"
@@ -370,7 +370,7 @@
         {
           "title": "读取基线",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nprint(\"publish baseline\", baseline)"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nprint(\"publish baseline\", baseline)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -452,7 +452,7 @@
         {
           "title": "发布与显式处理冲突",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nlocal ok, version_or_error = pcall(function()\n    return writer:publish({limits = {online = 12000, rooms = 2400}}, baseline)\nend)\nif not ok then\n    error(\"configuration was not published: \" .. tostring(version_or_error))\nend\nprint(\"published\", version_or_error)"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal writer = shared.writer(\"global_config\")\nlocal baseline = writer:version()\nlocal ok, version_or_error = pcall(function()\n    return writer:publish({limits = {online = 12000, rooms = 2400}}, baseline)\nend)\nif not ok then\n    error(\"configuration was not published: \" .. tostring(version_or_error))\nend\nprint(\"published\", version_or_error)"
         }
       ],
       "source": "src/shared/shared.c"
@@ -506,7 +506,7 @@
         {
           "title": "固定读取与缺失值",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nprint(snapshot:get(\"limits\", \"online\"))\nassert(snapshot:get(\"not_present\") == nil)\nlocal root = snapshot:get() -- 不传路径返回根视图"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nprint(snapshot:get(\"limits\", \"online\"))\nassert(snapshot:get(\"not_present\") == nil)\nlocal root = snapshot:get() -- 不传路径返回根视图"
         }
       ],
       "source": "src/shared/shared.c"
@@ -548,7 +548,7 @@
         {
           "title": "访问与方法同名的数据键",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal root = snapshot:root()\nprint(root.limits.online)\nprint(root[\"close\"]) -- 若配置包含 close 字段，可正常读取该数据键"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal root = snapshot:root()\nprint(root.limits.online)\nprint(root[\"close\"]) -- 若配置包含 close 字段，可正常读取该数据键"
         }
       ],
       "source": "src/shared/shared.c"
@@ -587,7 +587,7 @@
         {
           "title": "在日志中记录一致版本",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal version = snapshot:version()\nprint(\"configuration version\", version, snapshot:get(\"limits\", \"online\"))"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal config = shared.open(\"global_config\")\nlocal snapshot <close> = config:snapshot()\nlocal version = snapshot:version()\nprint(\"configuration version\", version, snapshot:get(\"limits\", \"online\"))"
         }
       ],
       "source": "src/shared/shared.c"
@@ -617,7 +617,7 @@
         {
           "title": "手动关闭与派生视图失效",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nlocal online = limits.online\nsnapshot:close()\nsnapshot:close() -- 幂等\nassert(not pcall(function() return limits.online end))\nprint(online) -- 普通本地值仍可用"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal snapshot = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nlocal online = limits.online\nsnapshot:close()\nsnapshot:close() -- 幂等\nassert(not pcall(function() return limits.online end))\nprint(online) -- 普通本地值仍可用"
         }
       ],
       "source": "src/shared/shared.c"
@@ -680,7 +680,7 @@
         {
           "title": "只读嵌套字段",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nprint(limits.online)\nassert(limits[\"missing\"] == nil)\nassert(not pcall(function() limits.online = 1 end))"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal limits = snapshot:root().limits\nprint(limits.online)\nassert(limits[\"missing\"] == nil)\nassert(not pcall(function() limits.online = 1 end))"
         }
       ],
       "source": "src/shared/shared.c"
@@ -740,7 +740,7 @@
         {
           "title": "遍历固定根",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nfor key, value in pairs(snapshot:root()) do\n    print(key, value)\nend"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nfor key, value in pairs(snapshot:root()) do\n    print(key, value)\nend"
         }
       ],
       "source": "src/shared/shared.c"
@@ -793,7 +793,7 @@
         {
           "title": "读取数组长度",
           "language": "lua",
-          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"runtime.shared\"\n-- 假设发布内容含 {servers = {\"a\", \"b\"}}\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal servers = snapshot:get(\"servers\")\nprint(#servers)\nfor key, value in pairs(servers) do print(key, value) end"
+          "code": "-- 在 init 或 dispatch 等普通任务中执行\nlocal shared = require \"ws.shared\"\n-- 假设发布内容含 {servers = {\"a\", \"b\"}}\nlocal snapshot <close> = shared.open(\"global_config\"):snapshot()\nlocal servers = snapshot:get(\"servers\")\nprint(#servers)\nfor key, value in pairs(servers) do print(key, value) end"
         }
       ],
       "source": "src/shared/shared.c"

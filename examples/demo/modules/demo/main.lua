@@ -1,4 +1,4 @@
-local module = require "runtime.module"
+local module = require "ws.module"
 
 local function init()
     local first = module.call("room", "lua", "who")

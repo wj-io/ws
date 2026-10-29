@@ -10,7 +10,7 @@
       "category": "Runtime",
       "summary": "阻塞运行一个配置驱动的单 worker 框架。",
       "description": [
-        "创建独立受信任配置 state、共享 Registry 与 module VM，读取配置并运行调度循环。任务/MQ/等待耗尽时退出；退出前关闭 VM 并销毁原生资源。",
+        "创建独立受信任配置 state、共享 Registry、进程日志对象与 module VM，读取配置并运行调度循环。任务/MQ/等待耗尽时退出；退出前关闭 VM 并销毁原生资源，日志对象存活到 VM finalizer 结束之后。",
         "这是当前可执行入口使用的内部函数，不是完整的可嵌入 Runtime handle/step/post 宿主 ABI。配置会执行 Lua 启动代码，必须来自受信任来源。"
       ],
       "status": "internal",
@@ -504,7 +504,7 @@
       "name": "ws_shared_push_api",
       "signature": "int ws_shared_push_api(lua_State *L, WsSharedRegistry *registry, const char *instance_name, uint64_t incarnation)",
       "category": "Shared / Lua 绑定",
-      "summary": "向当前 Lua 栈压入 runtime.shared API table。",
+      "summary": "向当前 Lua 栈压入 ws.shared API table。",
       "description": [
         "创建/复用该 state 的只读 userdata 元表，构建带宿主实际身份的 open/writer/info 闭包。返回的模块 table 本身位于当前 VM，不是共享树副本。"
       ],
@@ -557,7 +557,7 @@
         {
           "title": "受控 native require 回调",
           "language": "c",
-          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Host *host = context; /* contains registry/name/incarnation */\n    if (strcmp(name, \"runtime.shared\") == 0)\n        return ws_shared_push_api(L, host->registry, host->name, host->incarnation);\n    return 0;\n}"
+          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Host *host = context; /* contains registry/name/incarnation */\n    if (strcmp(name, \"ws.shared\") == 0)\n        return ws_shared_push_api(L, host->registry, host->name, host->incarnation);\n    return 0;\n}"
         }
       ],
       "source": "src/shared/shared.c"
@@ -704,7 +704,7 @@
       "category": "类型 / Loader",
       "summary": "受控 require 的宿主原生库解析回调。",
       "description": [
-        "controlled require 在解析普通源码前调用它，使 runtime.module/runtime.shared/runtime.log 等保留原生入口可以被宿主直接提供。"
+        "controlled require 在解析普通源码前调用它，使 ws.module/ws.shared/ws.log 等保留原生入口可以被宿主直接提供。"
       ],
       "status": "internal",
       "language": "C",
@@ -753,7 +753,7 @@
         {
           "title": "提供一个固定原生入口",
           "language": "c",
-          "code": "static int native_library(lua_State *L, const char *name, void *context) {\n    (void)context;\n    if (strcmp(name, \"runtime.example\") != 0) return 0;\n    lua_newtable(L);\n    lua_pushliteral(L, \"example\"); lua_setfield(L, -2, \"name\");\n    return 1;\n}"
+          "code": "static int native_library(lua_State *L, const char *name, void *context) {\n    (void)context;\n    if (strcmp(name, \"ws.example\") != 0) return 0;\n    lua_newtable(L);\n    lua_pushliteral(L, \"example\"); lua_setfield(L, -2, \"name\");\n    return 1;\n}"
         }
       ],
       "source": "src/loader/loader.h"
@@ -914,7 +914,7 @@
       "errors": [],
       "notes": [
         "loader 的 callback/context 是可变字段，不应在另一个线程 require 时并发替换。",
-        "在正常 module 运行时由外层保留 runtime.* 名称，避免普通源码冒充框架库。"
+        "在正常 module 运行时由外层保留 ws.* 名称，避免普通源码冒充框架库。"
       ],
       "examples": [
         {
@@ -1455,7 +1455,8 @@
       "errors": [],
       "notes": [
         "先关闭所有使用此对象的 Lua state，再销毁日志对象；不能按值复制或从业务 Lua 访问内部字段。",
-        "原生互斥保护日志配置和输出，Lua state 仍只能由其 owner 线程访问。"
+        "原生互斥保护日志配置和输出，Lua state 仍只能由其 owner 线程访问。",
+        "终端通过 POSIX write 同步写入，文件使用日志对象拥有的无缓冲 FILE 并执行 fflush。终端 SIGPIPE 仅在写入线程内临时处理，不改变全局处理器，也不消费调用前已有的待处理信号；调用方原有屏蔽设置保持不变。"
       ],
       "examples": [
         {
@@ -1552,7 +1553,7 @@
       ],
       "errors": [],
       "notes": [
-        "应快速返回，不分配 Lua 对象、不抛 Lua 错误、不 yield。上下文寿命覆盖全部绑定 state。"
+        "应快速返回，不分配内存、不抛 Lua 错误、不 yield、不保留 Lua 拥有的指针。上下文寿命覆盖全部绑定 state。"
       ],
       "examples": [
         {
@@ -1598,12 +1599,18 @@
         {
           "name": "available",
           "type": "int",
-          "description": "非 0 表示上下文已填充；具体拒绝行为以绑定实现为准。"
+          "description": "非 0 表示上下文已填充；0 在本次写入中抛 LOG_ARGUMENT: caller context unavailable。"
         }
       ],
-      "errors": [],
+      "errors": [
+        {
+          "code": "回调约束",
+          "description": "不能分配内存、yield、抛错或保留 Lua 拥有的指针；结构中的借用字符串须在本次日志调用期间有效。"
+        }
+      ],
       "notes": [
-        "回调仅在需要输出时调用，不用于 filtered 调用。不得 yield 或保留 out 指针。"
+        "回调仅在需要输出时调用，不用于 filtered 调用。不得 yield 或保留 out 指针。",
+        "不配置此回调时使用 <unknown> module/文件、0 世代和行号；协程身份仍由日志绑定识别。"
       ],
       "examples": [
         {
@@ -1691,7 +1698,7 @@
       "name": "ws_log_push_api",
       "signature": "int ws_log_push_api(lua_State *L, WsLogger *logger,\n                    WsLogGuard guard, WsLogContextFn context_fn,\n                    void *context);",
       "category": "Log",
-      "summary": "向当前 Lua 栈压入绑定到宿主的 runtime.log API table。",
+      "summary": "向当前 Lua 栈压入绑定到宿主的 ws.log API table。",
       "description": [
         "建立 Lua C 闭包绑定，并压入包含配置、过滤、写入和 flush 函数的 table。函数本身不写日志，允许在加载期的受控 require 中取得 API；实际 API 调用再执行 guard。",
         "借用 logger 和 context，不接管宿主对象，不保存业务 table。Lua 分配可能失败，应在正确的 lua_pcall 保护边界内调用。"
@@ -1711,21 +1718,21 @@
         },
         {
           "name": "guard",
-          "type": "WsLogGuard",
+          "type": "WsLogGuard | NULL",
           "required": true,
-          "description": "阶段检查回调。"
+          "description": "阶段检查回调；NULL 不执行阶段限制。"
         },
         {
           "name": "context_fn",
-          "type": "WsLogContextFn",
+          "type": "WsLogContextFn | NULL",
           "required": true,
-          "description": "可信上下文收集回调。"
+          "description": "可信上下文收集回调；NULL 使用未知 module/文件与 0 世代/行号。"
         },
         {
           "name": "context",
-          "type": "void *",
+          "type": "void * | NULL",
           "required": true,
-          "description": "两个回调共用的宿主上下文，借用至 state 完全关闭。"
+          "description": "两个回调共用的宿主上下文；可为 NULL（回调须支持），否则借用至 state 完全关闭。"
         }
       ],
       "returns": [
@@ -1738,17 +1745,18 @@
       "errors": [
         {
           "code": "Lua 分配错误",
-          "description": "创建 table/闭包/协程标识注册表时可能抛 Lua 内存错误；原生对象仍由宿主拥有。"
+          "description": "创建 table/闭包时可能抛 Lua 内存错误；原生对象仍由宿主拥有。普通协程标识注册表在首次实际输出时按需创建。"
         }
       ],
       "notes": [
-        "每个 state 由其 owner 线程绑定；不能用此函数突破受控 loader 的归属校验或动态载入边界。"
+        "每个 state 由其 owner 线程绑定；不能用此函数突破受控 loader 的归属校验或动态载入边界。",
+        "生成的终端写入绑定不接管宿主 stdout/stderr 的 FILE 缓冲。log.flush 对终端为空操作，无法替宿主刷新 print 或其他 C stdio 输出。"
       ],
       "examples": [
         {
           "title": "受控原生 require 解析",
           "language": "c",
-          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Module *module = context;\n    if (strcmp(name, \"runtime.log\") == 0)\n        return ws_log_push_api(L, module->logger, log_guard, log_context, module);\n    return 0;\n}"
+          "code": "static int native_require(lua_State *L, const char *name, void *context) {\n    Module *module = context;\n    if (strcmp(name, \"ws.log\") == 0)\n        return ws_log_push_api(L, module->rt->logger, log_guard, log_context, module);\n    return 0;\n}"
         }
       ]
     },
@@ -1795,6 +1803,206 @@
           "title": "读取真实日志文件位置",
           "language": "c",
           "code": "lua_Debug frame;\nconst char *file = NULL;\nif (lua_getstack(L, 1, &frame) && lua_getinfo(L, \"Sl\", &frame))\n    file = ws_loader_source_path(loader, frame.source);\nif (!file) file = \"<unknown>\";"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-guard",
+      "name": "WsConfGuard",
+      "signature": "typedef int (*WsConfGuard)(void *context);",
+      "category": "配置",
+      "summary": "检查当前 VM 阶段是否允许配置操作。",
+      "description": [
+        "由配置绑定保留并在原生入口前检查。ws 使用 module 生命周期条件禁止加载/prepare 阶段访问实际配置、环境和发布操作；guard 返回 0 时抛 PREPARE_EFFECT_FORBIDDEN。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "ws_conf_push_api 提供的借用上下文；其寿命必须覆盖所有绑定 state/协程。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "allowed",
+          "type": "int",
+          "description": "非 0 允许调用，0 禁止。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "调用约束",
+          "description": "回调不得调用 Lua、分配、yield、抛错或保留 Lua 拥有的指针。"
+        }
+      ],
+      "notes": [
+        "NULL guard 表示允许访问。文件对象 close 是本地清理，可用于关闭阶段；具体 Lua 生命周期规则由受信任封装管理。"
+      ],
+      "examples": [
+        {
+          "title": "绑定 module 阶段检查",
+          "language": "c",
+          "code": "static int config_guard(void *context) {\n    Module *module = context;\n    return !module->loading && !module->closing;\n}"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-push-api",
+      "name": "ws_conf_push_api",
+      "signature": "int ws_conf_push_api(lua_State *L, const char *config_directory,\n                    WsConfGuard guard, void *context,\n                    int shared_index, int module_index, int log_index);",
+      "category": "配置",
+      "summary": "建立带当前 VM 身份的受信任 ws.conf 库。",
+      "description": [
+        "构造 VM 内原生助手，加载编译时嵌入 ws 的 lualib/ws/conf.lua 受信任工厂，传入助手、shared、module、log API table，最后压入对业务可见的配置 API table。绑定自身不读取配置文件，也不启动监控。",
+        "输入 API table 必须来自当前实际 VM 身份的框架绑定；配置发布的 publisher/Incarnation 来自传入 shared，监控任务归属来自传入 module。工厂及助手不向业务暴露通用 Lua load、io 或环境修改能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "由 owner 线程使用的目标 VM/协程，必须处于可捕获 Lua 错误的保护边界内。"
+        },
+        {
+          "name": "config_directory",
+          "type": "const char *",
+          "required": true,
+          "description": "runtime.lua 所在绝对目录。绑定时复制到 Lua 所有的上下文；调用返回后不继续借用传入字符串。路径须在平台 PATH_MAX 范围内。"
+        },
+        {
+          "name": "guard",
+          "type": "WsConfGuard | NULL",
+          "required": true,
+          "description": "生命周期检查回调；NULL 允许原生配置入口。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用宿主对象，必须存活到整个 VM（含所有 coroutine）关闭。"
+        },
+        {
+          "name": "shared_index",
+          "type": "int",
+          "required": true,
+          "description": "已压栈、具有当前 VM 实例身份的 ws.shared table 索引。"
+        },
+        {
+          "name": "module_index",
+          "type": "int",
+          "required": true,
+          "description": "当前 VM 的 ws.module table 索引。"
+        },
+        {
+          "name": "log_index",
+          "type": "int",
+          "required": true,
+          "description": "当前 VM 的 ws.log table 索引。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stack results",
+          "type": "int = 1",
+          "description": "保留调用前栈值，额外在栈顶压入配置 API table。Lua C 调用者可返回该单一顶层结果。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua 错误",
+          "description": "参数/栈索引无效、Lua 分配失败、嵌入源码加载或工厂执行失败可抛错；必须由调用方 pcall 等保护。"
+        }
+      ],
+      "notes": [
+        "shared/module/log 索引接受绝对或普通相对栈索引，不接受 pseudo-index。函数会在构造前固定其绝对位置。",
+        "该函数分配并执行受信任 Lua，不得在不能长跳转或持有外部未保护资源的区域调用。文件读取助手在产生 Lua 分配前关闭所有临时描述符。",
+        "配置文件每次重新从磁盘捕获；内嵌工厂源码属于 ws 构建物，不从业务目录动态替换。",
+        "不创建 OS 线程，监控由传入 module.spawn_child/sleep 实现；Lua state 仍只能由 owner 线程访问。"
+      ],
+      "examples": [
+        {
+          "title": "传入既有框架绑定",
+          "language": "c",
+          "code": "/* The stack already contains current-VM API tables. */\nint shared_index = lua_absindex(L, -3);\nint module_index = lua_absindex(L, -2);\nint log_index = lua_absindex(L, -1);\nreturn ws_conf_push_api(L, config_directory, config_guard, module,\n                        shared_index, module_index, log_index);"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-parse-yaml",
+      "name": "ws_conf_parse_yaml",
+      "signature": "int ws_conf_parse_yaml(lua_State *L);",
+      "category": "配置",
+      "summary": "私有 YAML 解析桥：从 Lua 字符串构造保留顺序的语法树。",
+      "description": [
+        "仅供受信任 ws.conf 工厂使用的 lua_CFunction；不是业务 VM 可直接 require 的 API。读取栈索引 1 的 YAML 字符串并返回一个 AST table，不做文件 I/O，不进行配置类型推断、变量展开、别名展开或业务对象更新。",
+        "节点公用字段为 kind、line、column；行列从 1 开始。map.items 是有序稠密数组，每项为 {keyNode,valueNode}；seq.items 是有序节点数组。scalar 包含 value 字节字符串、quoted 布尔和可选 tag；这里 quoted 表示非 plain 标量风格，包含块字符串。map/seq/scalar 可有 anchor，map/seq 可有 tag；alias 包含 name。",
+        "字符串在 parser 事件推进前复制为 Lua 所有；返回 AST 与原文、parser 生命周期独立。空流返回空 map；非空流只允许一个文档，根节点类型由 Lua 配置前端进一步验证。",
+        "原生 parser 与当前事件由可关闭 userdata 持有，Lua 错误或内存分配失败的栈展开会释放 parser/event；正常返回前也显式释放。无跨 VM 资源共享，不创建线程，不 yield。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/yaml.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前 owner 线程持有的 VM/协程；栈索引 1 必须是 string。需要调用方通过 lua_pcall 等捕获 Lua 长跳转错误。"
+        },
+        {
+          "name": "stack[1]",
+          "type": "string",
+          "required": true,
+          "description": "完整 YAML 文本，最多 4194304 字节（4 MiB）。此层不执行 ConfigFile 的较低 max_bytes 预算。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result count",
+          "type": "int = 1",
+          "description": "成功向 C 调用结果返回一棵 Lua AST；节点/元数据的所有权交给 Lua GC。"
+        },
+        {
+          "name": "AST",
+          "type": "plain table",
+          "description": "kind 为 map、seq、scalar 或 alias；kind 专属字段见详细说明。所有重复键和别名以语法节点保留，由 Lua 前端检查语义。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_ARGUMENT",
+          "description": "索引 1 不是 string，抛 Lua 错误。"
+        },
+        {
+          "code": "CONF_YAML",
+          "description": "libyaml 语法/原生分配失败、流/文档结构错误，抛带行列诊断的 Lua 错误。"
+        },
+        {
+          "code": "CONF_LIMIT",
+          "description": "输入或标量与元数据累计超过 4 MiB；parser 事件/语法节点超过 100000；容器深度超过 32；Lua 栈不足。"
+        },
+        {
+          "code": "Lua 内存错误",
+          "description": "构造 Lua AST 失败，抛 Lua 内存错误；parser/event 的关闭保护仍适用。"
+        }
+      ],
+      "notes": [
+        "绑定为私有 native.yaml；只有受信任 Lua 工厂可访问，不应直接向业务导出。",
+        "底层 libyaml 0.2.5 及上游嵌套深度修复静态编入 ws；vendor 基线、归档和补丁追溯信息见 vendor/libyaml。",
+        "不解析自定义对象，不对标签作实例化；配置允许的标准标签和别名规则由 Lua 前端决定。"
+      ],
+      "examples": [
+        {
+          "title": "受保护地调用内部解析桥",
+          "language": "c",
+          "code": "/* Internal host/test context only; not a ws business Lua API. */\nlua_pushcfunction(L, ws_conf_parse_yaml);\nlua_pushliteral(L, \"server:\\n  port: 8080\\n\");\nif (lua_pcall(L, 1, 1, 0) != LUA_OK) {\n    fprintf(stderr, \"%s\\n\", lua_tostring(L, -1));\n    lua_pop(L, 1);\n    return 1;\n}\n/* stack top is the Lua-owned map AST. */\nlua_pop(L, 1);"
         }
       ]
     }

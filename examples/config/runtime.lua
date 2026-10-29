@@ -1,0 +1,12 @@
+-- Run from any working directory after make:
+-- build/bin/ws examples/config/runtime.lua
+-- Edit app.yaml while this process runs; press Ctrl+C to exit.
+return {
+    source_root = "modules",
+    modules = {
+        config = {instance_mode = "singleton", entry_script = "config/main.lua", auto_restart = true},
+        consumer = {instance_mode = "singleton", entry_script = "consumer/main.lua"},
+    },
+    shared = {application = {publisher = "config", max_bytes = 1048576}},
+    start = {{name = "config"}, {name = "consumer"}},
+}

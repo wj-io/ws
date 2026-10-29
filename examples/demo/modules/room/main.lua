@@ -1,5 +1,5 @@
-local module = require "runtime.module"
-local shared = require "runtime.shared"
+local module = require "ws.module"
+local shared = require "ws.shared"
 local api = require "api"
 local config, original
 local busy = false

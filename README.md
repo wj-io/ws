@@ -43,6 +43,7 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 | 组路由 | round_robin、least_traffic、least_load；精确目标不可用时不转投其他实例 |
 | 主动消费 | 定义级组 MQ、消费者 credits、暂停/恢复；精确实例 MQ 单独归属，使用本实例 consumer 处理 |
 | 共享数据 | 单发布者、原生不可变树、最新读取/固定快照、嵌套只读、版本 CAS、容量与租约回收 |
+| 配置文件 | YAML/INI、默认对象绑定、点路径和分段；原子更新对象与 shared、手动重载和定时监控，失败保留旧数据 |
 | 日志 | 具名四级日志、自动 module/线程/协程/源码上下文、格式与全局变量、终端/文件输出、按日/小时及大小滚动和归档保留 |
 | 生命周期 | 启动、排空停止、停止后重启；单例失败退避重建；共享数据保留，实例世代变化 |
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
@@ -105,7 +106,7 @@ return {
 ## 业务 API
 
 ```lua
-local module = require "runtime.module"
+local module = require "ws.module"
 module.self()                             -- 如 room#17
 module.call("room#17", "lua", "query", id) -- 挂起并等待自动回复；失败抛 Lua 错误
 module.call_timeout(100, "room", "lua", "query", id)
@@ -141,7 +142,7 @@ module.resume_consumer()
 共享数据在普通任务中使用，加载业务源码期间读写会拒绝：
 
 ```lua
-local shared = require "runtime.shared"
+local shared = require "ws.shared"
 -- 只有配置指定的实际发布者能取得 WriterHandle
 local writer = shared.writer("global_config")
 writer:publish({limits = {online = 10000}}, writer:version())
@@ -158,18 +159,81 @@ end -- 显式关闭会使该快照的所有子视图/迭代器失效
 
 缓存 SharedHandle 仍读最新值；缓存子视图保持取出时的版本。父快照仅被 GC 时，仍存活的子视图继续保活旧版。发布者崩溃保留最后值，新实例取得新写世代。数据更新不跟随代码版本回退，不提供代码与全局数据的联合事务。
 
+## 配置文件与 shared 发布
+
+`ws.conf` 同时支持 YAML 和 INI，按扩展名自动选择：`.yaml/.yml` 不区分大小写，其余文件名使用 INI。YAML 适合嵌套对象和数组，INI 适合简单键值。两者都是纯数据，不执行 Lua；相对路径以 `runtime.lua` 所在目录为准。配置每次 reload 都从当前磁盘读取，可以发现编辑器原子替换后的文件。
+
+优先用 `conf.load(filename, obj, section1, sectionobj1, ...)`：对象先写默认值，文件只覆盖已配置字段，之后直接访问对象。下面两个文件表达相同覆盖：
+
+```yaml
+# app.yaml
+server:
+  port: 8081
+  region: local
+names: [alpha, beta]
+```
+
+```ini
+# app.ini
+[CONF]
+server.port=8081
+server.region=local
+names=alpha,beta
+```
+
+```lua
+local conf = require "ws.conf"
+local obj = {server={port=8080, region="default"}, names={"fallback"}, timeout=30}
+return {init=function()
+    local ok, err = conf.load("app.yaml", obj)
+    assert(ok, err)
+    assert(obj.server.port == 8081) -- number，按默认类型转换。
+    assert(obj.timeout == 30)     -- 未配置，保留默认值。
+end}
+```
+
+例如默认 `obj.a.b.c = 12`，INI 可直接写 `a.b.c=13`（不必加 `[CONF]`），加载后直接读取 `obj.a.b.c == 13`。额外分段使用 `conf.load("app.ini", obj, "DATABASE", database)` 绑定到另一个已有默认值的对象。映射递归覆盖、数组整体替换；加载失败时所有传入对象保持原值。根与分段对象必须是映射，目标树无元表、无环且没有重复子表引用，只包含有限的纯数据。
+
+需要 shared 发布或自动重载时，接收可选第三返回值并保存句柄：
+
+```lua
+local conf = require "ws.conf"
+local obj = {server={port=8080}, enabled=true}
+local cfg
+return {init=function()
+    local ok, err
+    ok, err, cfg = conf.load("app.yaml", obj)
+    assert(ok, err)
+    local version, publish_err = cfg:publish("app_config")
+    assert(version, publish_err)
+    local task, watch_err = cfg:watch({interval_ms=500})
+    assert(task, watch_err)
+end}
+-- runtime.lua 中需登记当前实例 config 为发布者：
+-- shared={app_config={publisher="config",max_bytes=16777216}}
+```
+
+其他 module 在任务中用 `shared.open("app_config"):get("server","port")` 直接读最新值，不通过 `module.call`，也不复制整棵配置。旧 SharedSnapshot/SharedView 保持原版本。命名分段在共享数据中使用调用时传入的分段名作为键。可运行示例见 [examples/config/runtime.lua](examples/config/runtime.lua)。
+
+`cfg:reload()` 返回 `changed,version`，失败返回 `nil,error`。只有完整读盘、解析、类型转换及 shared CAS 发布成功后，才同步提交所有绑定对象、本地快照与共享版本；失败保留上一份成功配置。对象的根与可复用嵌套 table 保持身份。每次重载从首次 `conf.load` 开始时的默认值构造结果，因此删除文件中的字段会恢复原默认值；重新调用 `conf.load` 则使用对象当前值作为新的默认值。字节未变不产生新版本，`cfg:reload(true)` 可强制重新解析环境并发布。
+
+`cfg:status()` 查看状态，`cfg:unwatch()` 停止监控，`cfg:close()` 关闭本地句柄；传入对象及已发布 shared 保留最后成功值。默认每秒轮询一次，一个文件使用一个 module 子任务，不创建 OS 线程。监控仍受 `--max-steps` 预算约束；停止监控或 module 排空时，等待任务在最多 100ms 的分段唤醒后退出，实际读盘仍按完整轮询间隔执行。
+
+`conf.parse`/`conf.open` 保留显式 `defaults`、`types`、`required`、`validate` 等高级选项；`parse` 默认 INI，可传 `{format="yaml"}`，`open` 按扩展名选择，也可显式指定格式。INI 未提供目标类型时保持原有字符串解析行为，YAML 按标量类型解析。完整参数、变量展开、YAML 子集与错误行为见 [配置 API](docs/api/index.html#system-conf)。
+
 ## 日志
 
-`runtime.log` 在各 VM 共用一份宿主配置，默认以 info 等级写入 stderr。日志名是逻辑分类，空字符串或 nil 使用默认名 default；文件路径另行配置。设置与写入请放在 init、dispatch 等任务中，源码加载/prepare 阶段禁止调用。
+`ws.log` 在各 VM 共用一份宿主配置，默认以 info 等级写入 stderr。日志名是逻辑分类，空字符串或 nil 使用默认名 default；文件路径另行配置。设置与写入请放在 init、dispatch 等任务中，源码加载/prepare 阶段禁止调用。
 
 可直接运行 [examples/logging/runtime.lua](examples/logging/runtime.lua)：在仓库根目录执行 `build/bin/ws examples/logging/runtime.lua`，终端可见默认日志，审计日志写入 `build/logging-example.log`。
 
 ```lua
-local log = require "runtime.log"
+local log = require "ws.log"
 return { init = function()
     _G.app = {region = "cn-east"}
     log.set_level("debug")
     log.set_name_level("audit", "info")
+    log.set_limits({max_depth = 3, max_table_items = 64, max_string_bytes = 1024})
     log.set_format("{sys.time} [{sys.level}] [{sys.name}] {sys.moduleid} "
         .. "thread={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} "
         .. "region={global.app.region} {fields}")
@@ -185,11 +249,19 @@ end }
 
 等级为 debug、info、warn、error，总等级和日志名等级都须通过才渲染对象。表和全局变量使用原始读取，不执行元方法。Lua 仍会先求值函数实参，昂贵对象构建可先用 `log.is_enabled(name, level)` 判断。moduleid 是 `room#17` 这样的实例名，系统还提供 VM 世代、进程号以及最近 Lua 调用的文件和行号。
 
-文件追加写入，大小条件与本地日历日/小时条件任一满足时在下一条写入前滚动；`max_bytes=0`、`interval="none"` 分别关闭对应条件。归档为 `.1`（最新）至 `.N`，`max_files` 不含当前文件，0 表示不保留归档。单条过大日志可完整写入空文件；渲染后的日志仍有 16 KiB 单行上限和可见截断标记。替换目标前会检查新配置，失败保留旧目标。
+默认展开 3 层 table（根 table 计第 1 层），每表最多 64 个键值对、每个业务字符串最多 1024 输入字节。一次写入的字段及全部 global 占位符共用 256 个值节点预算；整条物理记录（含换行）默认上限 16 KiB。达到上限会停止继续遍历或渲染并显示对应标记，避免巨型对象占用过多 CPU 和输出空间。
 
-当前同步写入并逐条 fflush，不 yield，不执行 fsync，也没有异步写盘线程。写入成功返回 true、被过滤返回 false、I/O 失败返回 nil,error；配置参数错误抛 Lua 错误。多个进程不要共同管理同一日志文件。完整格式占位符、输出选项和失败行为见 [日志 API](docs/api/index.html#system-log)。
+`log.set_limits` 可部分更新这些规则：深度 0..16、每表项数 1..1024、字符串字节 16..65536、总节点 1..4096、整行字节 128..65536。深度 0 隐藏全部 table 内容，其他规则不提供无限制模式。参数错误时整次更新不生效；`log.set_limits(nil)` 恢复全部默认值，`log.get_limits()` 返回当前配置的独立 table 快照。配置跨 VM 共用，每条日志取得格式和限制的一致快照。
+
+文件追加写入，大小条件与本地日历日/小时条件任一满足时在下一条写入前滚动；`max_bytes=0`、`interval="none"` 分别关闭对应条件。归档为 `.1`（最新）至 `.N`，`max_files` 不含当前文件，0 表示不保留归档。单条超过滚动阈值的日志可完整写入空文件，但仍受上述渲染限制约束。替换目标前会检查新配置，失败保留旧目标。`log.set_output("audit", nil)` 清除独立目标并恢复默认回退输出，`log.set_output(nil, nil)` 将默认目标重置为 stderr。
+
+当前同步输出：终端直接 write，文件逐条写入并 fflush；不 yield，不执行 fsync，也没有异步写盘线程。写入成功返回 true、被过滤返回 false、I/O 失败返回 nil,error；配置参数错误抛 Lua 错误。终端管道关闭时返回 LOG_IO，不因本次日志写入的 SIGPIPE 终止 ws，也不改变进程全局信号处理器。`log.flush` 对终端为空操作，不刷新宿主 print/C stdio 缓冲。多个进程不要共同管理同一日志文件。完整格式占位符、输出选项和失败行为见 [日志 API](docs/api/index.html#system-log)。
 
 ## 测试与来源
+
+业务侧内置测试入口的设计见 [ws 测试框架设计](ws_test_framework_design.md)：计划以 `ws test` 运行真实框架中的 Lua 用例，默认每条用例独立进程。`ws test` 和 `ws.test` 当前尚未实现。
+
+性能与报告扩展见 [ws 性能工具设计](ws_performance_tools_design.md)：规划基准/RPC 压力测试、离线 HTML、Lua 指令采样火焰图、函数耗时曲线、运行时 trace 和基线对比，均为尚未实现的设计。
 
 - [tests/test_runtime.py](tests/test_runtime.py)：独立进程黑盒验收，覆盖通信、队列、加载边界、共享数据、监督与错误路径。
 - [tests/test_shared.c](tests/test_shared.c)：跨 VM、并发 publish/acquire、快照回收、预算、世代和 Lua 分配失败注入。

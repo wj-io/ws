@@ -1036,7 +1036,7 @@ src/io/                  NIO driver、连接、缓冲和 blocking pool
 src/diagnostics/         引用图、预算、回收观测
 src/loader/              目录声明、realpath、受控 require 与不可变源码快照
 compiler/                运行时编译、自动身份 sidecar 与依赖元数据；离线工具可选
-lualib/runtime/          加载、发布政策、迁移、维护与 shared 受控入口
+lualib/ws/          加载、发布政策、迁移、维护与 shared 受控入口
 tools/                   独立启动器与管理 CLI
 tests/scenarios/         语义和失败注入场景
 bench/                   调用、发布、扫描与多代内存成本
