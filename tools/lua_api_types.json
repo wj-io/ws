@@ -1,0 +1,1812 @@
+{
+  "modules": {
+    "module": "WsModuleApi",
+    "log": "WsLogApi",
+    "conf": "WsConfApi",
+    "shared": "WsSharedApi",
+    "test": "WsTestApi"
+  },
+  "owners": {
+    "SharedHandle": "WsSharedHandle",
+    "WriterHandle": "WsSharedWriter",
+    "SharedSnapshot": "WsSharedSnapshot",
+    "ConfigFile": "WsConfigFile",
+    "t": "WsTestContext"
+  },
+  "aliases": {
+    "WsCodecValue": "nil|boolean|number|string|table",
+    "WsSharedValue": "nil|boolean|number|string|WsSharedView",
+    "WsLogLevel": "'debug'|'info'|'warn'|'error'",
+    "WsMessageHandler": "fun(...:any):any",
+    "WsTestCallback": "fun(t:WsTestContext)"
+  },
+  "classes": {
+    "WsModuleStatus": {
+      "fields": {
+        "name": "string",
+        "state": "string",
+        "incarnation": "integer",
+        "active": "integer",
+        "queued": "integer",
+        "sessions": "integer"
+      },
+      "entry": "module-status",
+      "prefix": "info.",
+      "rows": "returns"
+    },
+    "WsModuleStats": {
+      "fields": {
+        "messages_accepted": "integer",
+        "rpcs_started": "integer",
+        "instances": "integer",
+        "live_calls": "integer"
+      },
+      "entry": "module-stats",
+      "prefix": "statistics.",
+      "rows": "returns"
+    },
+    "WsSpawnOptions": {
+      "fields": {
+        "id": "integer|nil",
+        "args": "WsCodecValue"
+      },
+      "entry": "module-spawn",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsConsumeOptions": {
+      "fields": {
+        "protocol": "string|nil",
+        "handler": "WsMessageHandler",
+        "max_inflight": "integer|nil"
+      },
+      "entry": "module-consume",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsLogLimits": {
+      "fields": {
+        "max_depth": "integer|nil",
+        "max_table_items": "integer|nil",
+        "max_string_bytes": "integer|nil",
+        "max_nodes": "integer|nil",
+        "max_record_bytes": "integer|nil"
+      },
+      "entry": "log-set-limits",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsLogOutput": {
+      "fields": {
+        "type": "string|nil",
+        "stream": "string|nil",
+        "filename": "string|nil",
+        "max_bytes": "integer|nil",
+        "interval": "string|nil",
+        "max_files": "integer|nil"
+      },
+      "entry": "log-set-output",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsConfigOptions": {
+      "fields": {
+        "format": "string|nil",
+        "section": "string|nil",
+        "sections": "table<string,string>|nil",
+        "types": "table<string,string>|nil",
+        "vars": "table<string,string>|nil",
+        "env": "table<string,string>|nil",
+        "defaults": "table|nil",
+        "required": "string[]|nil",
+        "validate": "fun(candidate:table):boolean|nil,string|nil",
+        "max_bytes": "integer|nil"
+      },
+      "entry": "conf-open",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsConfigWatchOptions": {
+      "fields": {
+        "interval_ms": "integer|nil",
+        "on_error": "fun(error:string,file:WsConfigFile)"
+      },
+      "entry": "conf-file-watch",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsConfigStatus": {
+      "fields": {
+        "path": "string",
+        "dataset": "string|nil",
+        "version": "integer|nil",
+        "watching": "boolean",
+        "interval_ms": "integer",
+        "last_error": "string|nil",
+        "reloads": "integer",
+        "closed": "boolean"
+      },
+      "entry": "conf-file-status",
+      "prefix": "",
+      "rows": "returns"
+    },
+    "WsSharedInfo": {
+      "fields": {
+        "dataset_epoch": "integer",
+        "current_version": "integer",
+        "current_bytes": "integer",
+        "allocated_bytes": "integer",
+        "live_versions": "integer",
+        "leases": "integer",
+        "current_nodes": "integer",
+        "writer_epoch": "integer",
+        "publisher_active": "boolean"
+      },
+      "entry": "shared-info",
+      "prefix": "info.",
+      "rows": "returns"
+    },
+    "WsSharedHandle": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsSharedWriter": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsSharedSnapshot": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsConfigFile": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsTestCase": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsTestBenchmark": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsTestSuite": {
+      "fields": {},
+      "description": "WS 原生句柄或框架拥有的描述对象；生命周期与限制参见对应 API。"
+    },
+    "WsSharedView": {
+      "fields": {
+        "[string]": "WsSharedValue",
+        "[integer]": "WsSharedValue"
+      },
+      "description": "共享内存只读视图；它不是普通 table，不能写入；快照关闭后对应视图失效。"
+    },
+    "WsTestContext": {
+      "fields": {
+        "[string]": "any"
+      },
+      "description": "仅 ws test/bench 可用的测试上下文；业务运行时禁止 require ws.test。"
+    },
+    "WsTestCaseOptions": {
+      "fields": {
+        "timeout_ms": "integer|nil",
+        "skip": "string|nil"
+      },
+      "entry": "test-case",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsTestBenchOptions": {
+      "fields": {
+        "kind": "string|nil",
+        "warmup_ms": "integer|nil",
+        "measure_ms": "integer|nil",
+        "repeats": "integer|nil",
+        "concurrency": "integer|nil",
+        "timeout_ms": "integer|nil",
+        "skip": "string|nil"
+      },
+      "entry": "test-bench",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsTestSuiteSpec": {
+      "fields": {
+        "name": "string",
+        "cases": "WsTestCase[]|nil",
+        "benchmarks": "WsTestBenchmark[]|nil",
+        "before_each": "WsTestCallback|nil",
+        "after_each": "WsTestCallback|nil"
+      },
+      "entry": "test-suite",
+      "prefix": "spec.",
+      "rows": "params"
+    },
+    "WsTestEventuallyOptions": {
+      "fields": {
+        "timeout_ms": "integer|nil",
+        "interval_ms": "integer|nil"
+      },
+      "entry": "test-context-eventually",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsRuntimeConfig": {
+      "fields": {
+        "source_root": "string",
+        "modules": "table<string,WsModuleDefinition>",
+        "start": "WsStartItem[]|nil",
+        "shared": "table<string,WsSharedDefinition>|nil",
+        "call_timeout_ms": "integer|nil",
+        "max_instances": "integer|nil",
+        "logging": "WsRuntimeLoggingConfig|nil"
+      },
+      "entry": "config-root",
+      "prefix": "",
+      "rows": "params",
+      "extra_entries": [
+        "logging-startup"
+      ]
+    },
+    "WsModuleDefinition": {
+      "fields": {
+        "entry_script": "string",
+        "instance_mode": "string|nil",
+        "startup_export": "string|nil",
+        "dispatch_export": "string|nil",
+        "startup_args": "WsCodecValue",
+        "mq_capacity": "integer|nil",
+        "mq_bytes": "integer|nil",
+        "max_payload_bytes": "integer|nil",
+        "max_active": "integer|nil",
+        "max_sessions": "integer|nil",
+        "auto_restart": "boolean|nil",
+        "restart": "WsRestartPolicy|nil",
+        "routing": "WsRoutingPolicy|nil"
+      },
+      "entry": "config-module",
+      "prefix": "",
+      "rows": "params"
+    },
+    "WsRoutingPolicy": {
+      "fields": {
+        "mode": "string|nil",
+        "strategy": "string|nil"
+      },
+      "entry": "config-routing",
+      "prefix": "",
+      "rows": "params"
+    },
+    "WsRestartPolicy": {
+      "fields": {
+        "min_delay_ms": "integer|nil",
+        "max_delay_ms": "integer|nil",
+        "max_attempts": "integer|nil"
+      },
+      "entry": "config-restart",
+      "prefix": "",
+      "rows": "params"
+    },
+    "WsSharedDefinition": {
+      "fields": {
+        "publisher": "string",
+        "max_bytes": "integer|nil"
+      },
+      "entry": "config-shared",
+      "prefix": "",
+      "rows": "params",
+      "exclude_fields": [
+        "data_name"
+      ]
+    },
+    "WsStartItem": {
+      "fields": {
+        "name": "string",
+        "id": "integer|nil"
+      },
+      "entry": "config-start",
+      "prefix": "",
+      "rows": "params"
+    },
+    "WsModuleExports": {
+      "fields": {
+        "init": "fun(startup_args:WsCodecValue)",
+        "dispatch": "WsMessageHandler"
+      },
+      "description": "module 默认导出的入口对象；入口名可由启动配置覆盖。回调在框架任务中运行，可 yield。"
+    },
+    "WsLogRateLimit": {
+      "fields": {
+        "enabled": "boolean|nil",
+        "rate": "integer|nil",
+        "burst": "integer|nil",
+        "summary_interval_ms": "integer|nil",
+        "max_sites": "integer|nil"
+      },
+      "description": "调用位置限流配置；单位、上限和默认值见 log.configure。",
+      "entry": "log-configure",
+      "prefix": "config.rate_limit.",
+      "rows": "params"
+    },
+    "WsLogNameConfig": {
+      "fields": {
+        "enabled": "boolean|nil",
+        "level": "WsLogLevel|nil",
+        "output": "WsLogOutput|boolean|nil",
+        "rate_limit": "boolean|nil"
+      },
+      "description": "指定日志名的配置覆盖。",
+      "entry": "log-configure",
+      "prefix": "config.names.<name>.",
+      "rows": "params"
+    },
+    "WsLogConfig": {
+      "fields": {
+        "enabled": "boolean|nil",
+        "level": "WsLogLevel|nil",
+        "format": "string|nil",
+        "limits": "WsLogLimits|nil",
+        "output": "WsLogOutput|nil",
+        "names": "table<string,WsLogNameConfig>|nil",
+        "rate_limit": "WsLogRateLimit|nil"
+      },
+      "description": "日志配置补丁；配置更新原子提交，非法配置不改变旧配置。",
+      "entry": "log-configure",
+      "prefix": "config.",
+      "rows": "params"
+    },
+    "WsLogEffectiveConfig": {
+      "fields": {
+        "enabled": "boolean",
+        "level": "WsLogLevel",
+        "format": "string",
+        "limits": "WsLogLimits",
+        "output": "WsLogOutput",
+        "names": "table<string,WsLogNameConfig>",
+        "rate_limit": "WsLogRateLimit",
+        "config_version": "integer",
+        "runtime_overrides": "WsLogConfig"
+      },
+      "description": "当前合并后的日志配置和运行时覆盖。"
+    },
+    "WsLogStatus": {
+      "fields": {
+        "config_version": "integer",
+        "emitted": "integer",
+        "filtered": "integer",
+        "suppressed": "integer",
+        "summaries": "integer",
+        "io_errors": "integer",
+        "overflow_count": "integer",
+        "sites": "integer",
+        "max_sites": "integer",
+        "mutes": "integer",
+        "runtime_overrides": "boolean"
+      },
+      "description": "日志运行状态；所有计数为当前进程级别。",
+      "entry": "log-status",
+      "prefix": "state.",
+      "rows": "returns"
+    },
+    "WsLogMuteRule": {
+      "fields": {
+        "name": "string|nil",
+        "module": "string|nil",
+        "file": "string|nil",
+        "line": "integer|nil",
+        "level": "WsLogLevel|nil"
+      },
+      "description": "临时屏蔽规则；已指定条件精确匹配并按 AND 合并。",
+      "entry": "log-mute",
+      "prefix": "rule.",
+      "rows": "params"
+    },
+    "WsLogMute": {
+      "fields": {
+        "id": "integer",
+        "remaining_ms": "integer",
+        "rule": "WsLogMuteRule"
+      },
+      "description": "一个尚未到期的日志屏蔽规则。",
+      "entry": "log-list-mutes",
+      "prefix": "mutes[i].",
+      "rows": "returns"
+    },
+    "WsRuntimeLoggingConfig": {
+      "entry": "logging-startup",
+      "prefix": "logging.",
+      "fields": {
+        "config_file": "string",
+        "watch_ms": "integer|nil"
+      }
+    }
+  },
+  "functions": {
+    "module.self": {
+      "module": "module",
+      "entry": "module-self",
+      "params": [],
+      "returns": [
+        [
+          "string",
+          "instance_name"
+        ]
+      ],
+      "documented_signature": "module.self() → instance_name"
+    },
+    "module.call": {
+      "module": "module",
+      "entry": "module-call",
+      "params": [
+        [
+          "target",
+          "string"
+        ],
+        [
+          "protocol",
+          "string"
+        ],
+        [
+          "...",
+          "WsCodecValue"
+        ]
+      ],
+      "returns": [
+        [
+          "any",
+          "..."
+        ]
+      ],
+      "documented_signature": "module.call(target, protocol, ...) → ..."
+    },
+    "module.call_timeout": {
+      "module": "module",
+      "entry": "module-call-timeout",
+      "params": [
+        [
+          "timeout_ms",
+          "integer"
+        ],
+        [
+          "target",
+          "string"
+        ],
+        [
+          "protocol",
+          "string"
+        ],
+        [
+          "...",
+          "WsCodecValue"
+        ]
+      ],
+      "returns": [
+        [
+          "any",
+          "..."
+        ]
+      ],
+      "documented_signature": "module.call_timeout(timeout_ms, target, protocol, ...) → ..."
+    },
+    "module.send": {
+      "module": "module",
+      "entry": "module-send",
+      "params": [
+        [
+          "target",
+          "string"
+        ],
+        [
+          "protocol",
+          "string"
+        ],
+        [
+          "...",
+          "WsCodecValue"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "accepted"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "module.send(target, protocol, ...) → true | nil, error"
+    },
+    "module.sleep": {
+      "module": "module",
+      "entry": "module-sleep",
+      "params": [
+        [
+          "delay_ms",
+          "integer"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "module.sleep(delay_ms)"
+    },
+    "module.spawn_child": {
+      "module": "module",
+      "entry": "module-spawn-child",
+      "params": [
+        [
+          "fn",
+          "fun(...:any)"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "integer",
+          "task_id"
+        ]
+      ],
+      "documented_signature": "module.spawn_child(fn, ...) → task_id"
+    },
+    "module.start": {
+      "module": "module",
+      "entry": "module-start",
+      "params": [
+        [
+          "definition_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "string",
+          "instance_name"
+        ]
+      ],
+      "documented_signature": "module.start(definition_name) → instance_name"
+    },
+    "module.spawn": {
+      "module": "module",
+      "entry": "module-spawn",
+      "params": [
+        [
+          "definition_name",
+          "string"
+        ],
+        [
+          "options",
+          "WsSpawnOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "string",
+          "instance_name"
+        ]
+      ],
+      "documented_signature": "module.spawn(definition_name [, options]) → instance_name"
+    },
+    "module.status": {
+      "module": "module",
+      "entry": "module-status",
+      "params": [
+        [
+          "instance_name",
+          "string|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsModuleStatus|nil",
+          "info"
+        ]
+      ],
+      "documented_signature": "module.status([instance_name]) → info | nil"
+    },
+    "module.list": {
+      "module": "module",
+      "entry": "module-list",
+      "params": [
+        [
+          "definition_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "string[]",
+          "instance_names"
+        ]
+      ],
+      "documented_signature": "module.list(definition_name) → instance_names"
+    },
+    "module.stop": {
+      "module": "module",
+      "entry": "module-stop",
+      "params": [
+        [
+          "instance_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "accepted"
+        ]
+      ],
+      "documented_signature": "module.stop(instance_name) → true"
+    },
+    "module.restart": {
+      "module": "module",
+      "entry": "module-restart",
+      "params": [
+        [
+          "instance_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "string",
+          "instance_name"
+        ]
+      ],
+      "documented_signature": "module.restart(instance_name) → instance_name"
+    },
+    "module.fail": {
+      "module": "module",
+      "entry": "module-fail",
+      "params": [
+        [
+          "reason",
+          "string|nil"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "module.fail([reason])"
+    },
+    "module.consume": {
+      "module": "module",
+      "entry": "module-consume",
+      "params": [
+        [
+          "options",
+          "WsConsumeOptions"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "module.consume(options)"
+    },
+    "module.pause_consumer": {
+      "module": "module",
+      "entry": "module-pause-consumer",
+      "params": [],
+      "returns": [],
+      "documented_signature": "module.pause_consumer()"
+    },
+    "module.resume_consumer": {
+      "module": "module",
+      "entry": "module-resume-consumer",
+      "params": [],
+      "returns": [],
+      "documented_signature": "module.resume_consumer()"
+    },
+    "module.stats": {
+      "module": "module",
+      "entry": "module-stats",
+      "params": [],
+      "returns": [
+        [
+          "WsModuleStats",
+          "statistics"
+        ]
+      ],
+      "documented_signature": "module.stats() → statistics"
+    },
+    "log.set_format": {
+      "module": "log",
+      "entry": "log-set-format",
+      "params": [
+        [
+          "format",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_format(format) -> true"
+    },
+    "log.set_limits": {
+      "module": "log",
+      "entry": "log-set-limits",
+      "params": [
+        [
+          "options",
+          "WsLogLimits|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_limits([options]) -> true"
+    },
+    "log.get_limits": {
+      "module": "log",
+      "entry": "log-get-limits",
+      "params": [],
+      "returns": [
+        [
+          "WsLogLimits",
+          "limits"
+        ]
+      ],
+      "documented_signature": "log.get_limits() -> limits"
+    },
+    "log.set_level": {
+      "module": "log",
+      "entry": "log-set-level",
+      "params": [
+        [
+          "level",
+          "WsLogLevel"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_level(level) -> true"
+    },
+    "log.set_name_level": {
+      "module": "log",
+      "entry": "log-set-name-level",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "level_or_nil",
+          "WsLogLevel|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_name_level(name, level_or_nil) -> true"
+    },
+    "log.is_enabled": {
+      "module": "log",
+      "entry": "log-is-enabled",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "level",
+          "WsLogLevel"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "enabled"
+        ]
+      ],
+      "documented_signature": "log.is_enabled(name, level) -> boolean"
+    },
+    "log.set_output": {
+      "module": "log",
+      "entry": "log-set-output",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "options",
+          "WsLogOutput|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_output(name, [options]) -> true"
+    },
+    "log.flush": {
+      "module": "log",
+      "entry": "log-flush",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "ok"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "log.flush([name]) -> true | nil, error"
+    },
+    "log.debug": {
+      "module": "log",
+      "entry": "log-debug",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "field_name1",
+          "string"
+        ],
+        [
+          "value1",
+          "any"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "result"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "log.debug(name, field_name1, value1, ...) -> true | false | nil, error"
+    },
+    "log.info": {
+      "module": "log",
+      "entry": "log-info",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "field_name1",
+          "string"
+        ],
+        [
+          "value1",
+          "any"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "result"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "log.info(name, field_name1, value1, ...) -> true | false | nil, error"
+    },
+    "log.warn": {
+      "module": "log",
+      "entry": "log-warn",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "field_name1",
+          "string"
+        ],
+        [
+          "value1",
+          "any"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "result"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "log.warn(name, field_name1, value1, ...) -> true | false | nil, error"
+    },
+    "log.error": {
+      "module": "log",
+      "entry": "log-error",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "field_name1",
+          "string"
+        ],
+        [
+          "value1",
+          "any"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "result"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "log.error(name, field_name1, value1, ...) -> true | false | nil, error"
+    },
+    "conf.parse": {
+      "module": "conf",
+      "entry": "conf-parse",
+      "params": [
+        [
+          "text",
+          "string"
+        ],
+        [
+          "options",
+          "WsConfigOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "table|nil",
+          "data"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "conf.parse(text [, options]) -> data | nil, error"
+    },
+    "conf.open": {
+      "module": "conf",
+      "entry": "conf-open",
+      "params": [
+        [
+          "path",
+          "string"
+        ],
+        [
+          "options",
+          "WsConfigOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsConfigFile|nil",
+          "file"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "conf.open(path [, options]) -> ConfigFile | nil, error"
+    },
+    "conf.load": {
+      "module": "conf",
+      "entry": "conf-load",
+      "params": [
+        [
+          "filename",
+          "string"
+        ],
+        [
+          "obj",
+          "table"
+        ],
+        [
+          "...",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "WsConfigFile|nil",
+          "file"
+        ]
+      ],
+      "documented_signature": "conf.load(filename, obj [, section1, sectionobj1, ...]) -> true, nil, ConfigFile | false, error"
+    },
+    "ConfigFile:get": {
+      "module": "conf",
+      "entry": "conf-file-get",
+      "params": [
+        [
+          "...",
+          "string|integer"
+        ]
+      ],
+      "returns": [
+        [
+          "any",
+          "value"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:get(path1, ...) -> value | nil, error"
+    },
+    "ConfigFile:values": {
+      "module": "conf",
+      "entry": "conf-file-values",
+      "params": [],
+      "returns": [
+        [
+          "table|nil",
+          "values"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:values() -> table | nil, error"
+    },
+    "ConfigFile:publish": {
+      "module": "conf",
+      "entry": "conf-file-publish",
+      "params": [
+        [
+          "data_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|nil",
+          "version"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:publish(data_name) -> version | nil, error"
+    },
+    "ConfigFile:reload": {
+      "module": "conf",
+      "entry": "conf-file-reload",
+      "params": [
+        [
+          "force",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "changed"
+        ],
+        [
+          "integer|string|nil",
+          "version_or_error"
+        ]
+      ],
+      "documented_signature": "file:reload([force]) -> changed, version | nil, error"
+    },
+    "ConfigFile:watch": {
+      "module": "conf",
+      "entry": "conf-file-watch",
+      "params": [
+        [
+          "options",
+          "WsConfigWatchOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|nil",
+          "task_id"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:watch([options]) -> task_id | nil, error"
+    },
+    "ConfigFile:unwatch": {
+      "module": "conf",
+      "entry": "conf-file-unwatch",
+      "params": [],
+      "returns": [
+        [
+          "boolean|nil",
+          "stopped"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:unwatch() -> boolean | nil, error"
+    },
+    "ConfigFile:status": {
+      "module": "conf",
+      "entry": "conf-file-status",
+      "params": [],
+      "returns": [
+        [
+          "WsConfigStatus",
+          "status"
+        ]
+      ],
+      "documented_signature": "file:status() -> table"
+    },
+    "ConfigFile:close": {
+      "module": "conf",
+      "entry": "conf-file-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean|nil",
+          "closed_now"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "file:close() -> boolean | nil, error"
+    },
+    "shared.open": {
+      "module": "shared",
+      "entry": "shared-open",
+      "params": [
+        [
+          "data_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsSharedHandle",
+          "handle"
+        ]
+      ],
+      "documented_signature": "shared.open(data_name) -> SharedHandle"
+    },
+    "shared.writer": {
+      "module": "shared",
+      "entry": "shared-writer",
+      "params": [
+        [
+          "data_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsSharedWriter",
+          "writer"
+        ]
+      ],
+      "documented_signature": "shared.writer(data_name) -> WriterHandle"
+    },
+    "shared.info": {
+      "module": "shared",
+      "entry": "shared-info",
+      "params": [
+        [
+          "data_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsSharedInfo",
+          "info"
+        ]
+      ],
+      "documented_signature": "shared.info(data_name) -> SharedInfo"
+    },
+    "SharedHandle:get": {
+      "module": "shared",
+      "entry": "shared-handle-get",
+      "params": [
+        [
+          "...",
+          "string|integer"
+        ]
+      ],
+      "returns": [
+        [
+          "WsSharedValue",
+          "value"
+        ],
+        [
+          "integer",
+          "data_version"
+        ]
+      ],
+      "documented_signature": "handle:get(key, ...) -> value, data_version"
+    },
+    "SharedHandle:snapshot": {
+      "module": "shared",
+      "entry": "shared-handle-snapshot",
+      "params": [],
+      "returns": [
+        [
+          "WsSharedSnapshot",
+          "snapshot"
+        ]
+      ],
+      "documented_signature": "handle:snapshot() -> SharedSnapshot"
+    },
+    "WriterHandle:version": {
+      "module": "shared",
+      "entry": "shared-writer-version",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "data_version"
+        ]
+      ],
+      "documented_signature": "writer:version() -> data_version"
+    },
+    "WriterHandle:publish": {
+      "module": "shared",
+      "entry": "shared-writer-publish",
+      "params": [
+        [
+          "plain_table",
+          "table"
+        ],
+        [
+          "expected_data_version",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "integer",
+          "data_version"
+        ]
+      ],
+      "documented_signature": "writer:publish(plain_table, expected_data_version) -> data_version"
+    },
+    "SharedSnapshot:get": {
+      "module": "shared",
+      "entry": "shared-snapshot-get",
+      "params": [
+        [
+          "...",
+          "string|integer"
+        ]
+      ],
+      "returns": [
+        [
+          "WsSharedValue",
+          "value"
+        ]
+      ],
+      "documented_signature": "snapshot:get(key, ...) -> value"
+    },
+    "SharedSnapshot:root": {
+      "module": "shared",
+      "entry": "shared-snapshot-root",
+      "params": [],
+      "returns": [
+        [
+          "WsSharedView",
+          "root"
+        ]
+      ],
+      "documented_signature": "snapshot:root() -> SharedView"
+    },
+    "SharedSnapshot:version": {
+      "module": "shared",
+      "entry": "shared-snapshot-version",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "data_version"
+        ]
+      ],
+      "documented_signature": "snapshot:version() -> data_version"
+    },
+    "SharedSnapshot:close": {
+      "module": "shared",
+      "entry": "shared-snapshot-close",
+      "params": [],
+      "returns": [],
+      "documented_signature": "snapshot:close() -> ()"
+    },
+    "test.suite": {
+      "module": "test",
+      "entry": "test-suite",
+      "params": [
+        [
+          "spec",
+          "WsTestSuiteSpec"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTestSuite",
+          "suite"
+        ]
+      ],
+      "documented_signature": "test.suite(spec) → Suite"
+    },
+    "test.case": {
+      "module": "test",
+      "entry": "test-case",
+      "params": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "fn",
+          "WsTestCallback"
+        ],
+        [
+          "options",
+          "WsTestCaseOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTestCase",
+          "case"
+        ]
+      ],
+      "documented_signature": "test.case(name, fn [, options]) → Case"
+    },
+    "test.bench": {
+      "module": "test",
+      "entry": "test-bench",
+      "params": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "fn",
+          "WsTestCallback"
+        ],
+        [
+          "options",
+          "WsTestBenchOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTestBenchmark",
+          "descriptor"
+        ]
+      ],
+      "documented_signature": "test.bench(name, fn [, options]) → Benchmark"
+    },
+    "t:eq": {
+      "module": "test",
+      "entry": "test-context-eq",
+      "params": [
+        [
+          "actual",
+          "any"
+        ],
+        [
+          "expected",
+          "any"
+        ],
+        [
+          "message",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "result"
+        ]
+      ],
+      "documented_signature": "t:eq(actual, expected [, message])"
+    },
+    "t:deep_eq": {
+      "module": "test",
+      "entry": "test-context-deep-eq",
+      "params": [
+        [
+          "actual",
+          "any"
+        ],
+        [
+          "expected",
+          "any"
+        ],
+        [
+          "message",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "result"
+        ]
+      ],
+      "documented_signature": "t:deep_eq(actual, expected [, message])"
+    },
+    "t:truthy": {
+      "module": "test",
+      "entry": "test-context-truthy",
+      "params": [
+        [
+          "value",
+          "any"
+        ],
+        [
+          "message",
+          "any"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "result"
+        ]
+      ],
+      "documented_signature": "t:truthy(value [, message])"
+    },
+    "t:raises": {
+      "module": "test",
+      "entry": "test-context-raises",
+      "params": [
+        [
+          "fn",
+          "fun()"
+        ],
+        [
+          "contains",
+          "string|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "any",
+          "error_value"
+        ]
+      ],
+      "documented_signature": "t:raises(fn [, contains]) → error_value"
+    },
+    "t:fail": {
+      "module": "test",
+      "entry": "test-context-fail",
+      "params": [
+        [
+          "message",
+          "any"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "t:fail(message)"
+    },
+    "t:skip": {
+      "module": "test",
+      "entry": "test-context-skip",
+      "params": [
+        [
+          "reason",
+          "string"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "t:skip(reason)"
+    },
+    "t:defer": {
+      "module": "test",
+      "entry": "test-context-defer",
+      "params": [
+        [
+          "fn",
+          "WsTestCallback"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "t:defer(fn)"
+    },
+    "t:eventually": {
+      "module": "test",
+      "entry": "test-context-eventually",
+      "params": [
+        [
+          "predicate",
+          "fun():boolean|nil,any"
+        ],
+        [
+          "options",
+          "WsTestEventuallyOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "result"
+        ]
+      ],
+      "documented_signature": "t:eventually(predicate [, options])"
+    },
+    "t:mock_import": {
+      "module": "test",
+      "entry": "test-context-mock-import",
+      "params": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "replacement",
+          "any"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "t:mock_import(name, replacement)"
+    },
+    "t:write_file": {
+      "module": "test",
+      "entry": "test-context-write-file",
+      "params": [
+        [
+          "relative_path",
+          "string"
+        ],
+        [
+          "bytes",
+          "string"
+        ]
+      ],
+      "returns": [],
+      "documented_signature": "t:write_file(relative_path, bytes)"
+    },
+    "test._collect": {
+      "module": "test",
+      "entry": "test-internal-execution",
+      "params": [
+        [
+          "suite",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "table",
+          "data"
+        ]
+      ],
+      "documented_signature": "test._collect(suite) / test._run(suite, name, kind)"
+    },
+    "test._run": {
+      "module": "test",
+      "entry": "test-internal-execution",
+      "params": [
+        [
+          "suite",
+          "WsTestSuite"
+        ],
+        [
+          "name",
+          "string"
+        ],
+        [
+          "kind",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "table",
+          "data"
+        ]
+      ],
+      "documented_signature": "test._collect(suite) / test._run(suite, name, kind)"
+    },
+    "log.set_enabled": {
+      "module": "log",
+      "entry": "log-set-enabled",
+      "params": [
+        [
+          "enabled",
+          "boolean"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_enabled(enabled) -> true"
+    },
+    "log.set_name_enabled": {
+      "module": "log",
+      "entry": "log-set-name-enabled",
+      "params": [
+        [
+          "name",
+          "string|nil"
+        ],
+        [
+          "enabled",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.set_name_enabled(name, enabled_or_nil) -> true"
+    },
+    "log.configure": {
+      "module": "log",
+      "entry": "log-configure",
+      "params": [
+        [
+          "config",
+          "WsLogConfig"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.configure(config) -> true"
+    },
+    "log.get_config": {
+      "module": "log",
+      "entry": "log-get-config",
+      "params": [],
+      "returns": [
+        [
+          "WsLogEffectiveConfig",
+          "config"
+        ]
+      ],
+      "documented_signature": "log.get_config() -> config"
+    },
+    "log.status": {
+      "module": "log",
+      "entry": "log-status",
+      "params": [],
+      "returns": [
+        [
+          "WsLogStatus",
+          "status"
+        ]
+      ],
+      "documented_signature": "log.status() -> state"
+    },
+    "log.reset": {
+      "module": "log",
+      "entry": "log-reset",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "log.reset() -> true"
+    },
+    "log.mute": {
+      "module": "log",
+      "entry": "log-mute",
+      "params": [
+        [
+          "rule",
+          "WsLogMuteRule"
+        ],
+        [
+          "duration_ms",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "integer",
+          "id"
+        ]
+      ],
+      "documented_signature": "log.mute(rule, duration_ms) -> id"
+    },
+    "log.unmute": {
+      "module": "log",
+      "entry": "log-unmute",
+      "params": [
+        [
+          "id",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "removed"
+        ]
+      ],
+      "documented_signature": "log.unmute(id) -> removed"
+    },
+    "log.list_mutes": {
+      "module": "log",
+      "entry": "log-list-mutes",
+      "params": [],
+      "returns": [
+        [
+          "WsLogMute[]",
+          "rules"
+        ]
+      ],
+      "documented_signature": "log.list_mutes() -> mutes"
+    }
+  }
+}

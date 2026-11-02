@@ -10,7 +10,11 @@
 
 测试 executor 以编译开关单独实例化同一 runtime 核心，普通生产 runtime 不包含 CaseContext/测试 guard。mock loader 也独立编译，生产 require 路径没有 override registry/lookup。原文中的完整因果字段、报告字段与资源图是后续目标，不能把基础 observer 当成已经实现全部持有链诊断。
 
-生产运行 `ws CONFIG.lua` 时禁止执行文件名以 `_test.lua` 结尾的启动配置、module 入口和依赖，抛 `TEST_SOURCE_FORBIDDEN`；请求路径和规范化真实路径均检查，且在业务缓存命中前执行。配置 state 的正常 `require`、`loadfile`、`dofile` 文件加载也受此后缀约束。生产 `require "ws.test"` 在原生解析器和文件回退前固定抛 `TEST_MODE_REQUIRED`，配置 state 在查询 `package.loaded`/`package.preload` 前同样拒绝。`ws test/ws bench` 使用专用测试加载器，允许上述测试文件与库。源码捕获仍保留测试文件，目录里有测试文件不会导致整个源码根被拒绝。该规则区分大小写，只覆盖 `_test.lua` 后缀，不识别其他命名文件的测试内容。启动配置仍受信任；这些正常加载入口检查不是操作系统沙箱，不追踪经 `io` 读取后交给 `load(reader)` 的源码来源。
+当前 WS 测试统一命名 `*.test.ws`，`ws test/bench --project DIR` 自动发现并隔离构建；`--module NAME`、`--path PATH` 可重复筛选。保留 suite/case API，helper-only table 导出允许互引并在收集时跳过。普通源码在任何模式下都不能导入测试或 `ws.test`；测试互引仍遵守 module 私有边界。
+
+无配置的 unit 测试自动建立宿主并跳过业务 entry/init；需要 fixture 时使用可选 `ws.tests.ws`。自动发现模式的 files 只补充同路径 fixture，不要求逐文件枚举；兼容显式清单方式保留。默认终端汇总，文件报告仍显式启用。无用例默认成功，显式 filter 无匹配失败。
+
+生产继续拒绝 `.test.ws/.test.lua` 以及旧 `_test.ws/_test.lua`，配置 require/loadfile/dofile 与缓存/preload 同样执行边界。生成工具 `.gen.ws` 不属于测试发现范围，普通测试和构建不会运行它们。下面保留 Lua 兼容模式的装配与生命周期设计；完整当前 WS 样例见 [examples/testing](../../examples/testing)。
 
 ## 1. 决策与目标
 
@@ -28,7 +32,7 @@
 | --- | --- |
 | `ws` 静态链接 Lua，按配置启动独立 module VM | 测试无需安装另一套 Lua，也无需模拟整个运行环境 |
 | `api_task` 校验当前 coroutine 的 `Task *` 和运行状态 | 测试函数必须进入框架 managed task；普通 `lua_pcall` 或 `coroutine.create` 不够 |
-| loader 按真实来源、最近 `package.lua` 和 VM owner 鉴权 | 测试不能通过另一个 module 随意 require 被测 module 的私有实现 |
+| loader 按真实来源、最近 `package.wd` 和 VM owner 鉴权 | 测试不能通过另一个 module 随意 require 被测 module 的私有实现 |
 | `spawn_child`、RPC、sleep、共享数据和配置监控 | 可直接验证异步业务，但需要明确任务归属和清理 |
 | C 测试、Python 黑盒测试、热更实验模型测试 | 已有框架回归保留；新增的是业务开发入口 |
 | `--max-steps` 限制调度轮次 | 不能当作测试硬超时，CPU 死循环不会返回调度器 |
@@ -60,22 +64,22 @@ app/
     app.yaml
   modules/                     # runtime.lua 的 source_root
     order/
-      package.lua              # return {module="order"}
+      package.wd              # return {module="order"}
       main.lua
       pricing.lua
       repository.lua
       tests/
         pricing_test.lua       # 继承 order 的归属
     db/
-      package.lua              # return {module="db"}
+      package.wd              # return {module="db"}
       main.lua
       tests/
         fake_main.lua          # 真实 db VM 的测试替代入口
     config/
-      package.lua              # return {module="config"}
+      package.wd              # return {module="config"}
       main.lua
     __ws_test_driver/
-      package.lua              # return {module="__ws_test_driver"}
+      package.wd              # return {module="__ws_test_driver"}
       tests/
         flow_test.lua
 ```
@@ -112,14 +116,14 @@ return {
 
 - `runtime` 和 `files.from` 相对测试清单目录；测试 `file`、替代 `entry_script` 相对运行配置的 `source_root`；`files.to` 相对 case 临时配置目录。
 - 复用运行配置的 module 定义和 shared 声明，但默认不执行其生产 `start`。每组测试显式选择 fixture，防止顺带启动整个应用。
-- `unit` 的 owner 从测试文件生效的 `package.lua` 推导，必须对应一个已定义 module；不允许清单伪造另一 owner 来绕过 loader。多例 owner 默认使用测试实例 `#1`，后续可增加显式测试实例编号。
+- `unit` 的 owner 从测试文件生效的 `package.wd` 推导，必须对应一个已定义 module；不允许清单伪造另一 owner 来绕过 loader。多例 owner 默认使用测试实例 `#1`，后续可增加显式测试实例编号。
 - unit 测试宿主保留其精确实例名：单例为 owner 名，多例为 `owner#1`。`start` 再次指定这个实例，或 `replace` 覆盖该 owner 定义，都报测试计划冲突；不能悄悄复用生产实例或让替代入口覆盖测试宿主。
 - `integration` 文件必须归属于测试 driver；它不能直接 import 被测 module 私有源码，使用真实 `module.call` 交互。
 - fixture 替换只修改测试计划中的入口，保留 module 名、实例模式、MQ、shared publisher 身份和路由语义；替代源码仍需声明正确归属。
 - 测试清单的 `start` 按列表顺序逐个创建实例，并等待当前实例 READY 后再启动下一项；启动依赖必须前置，例如 config → db → order。该顺序是测试装配行为；当前生产配置的 start 仅批量创建 VM、排入 init，并不提供同样的 READY 顺序保证。业务生产启动顺序仍需单独验证。
 - 所有替代定义在创建任何实例前确定。不能在 `before_each` 才替换一个已经运行、已缓存依赖的服务。
-- `files` 首版是显式列表；后续可增加受约束的文件发现，但每个测试文件必须能确定唯一 owner 和模式。
-- 测试文件推荐使用 `*_test.lua` 命名，使生产加载器阻止误执行；测试执行器允许此后缀，但仍执行目录归属与来源鉴权。
+- 自动发现以最近 package.wd 确定 owner，配置 files 可为同路径测试提供 fixture 覆盖；兼容模式仍接受显式列表。
+- WS 测试必须使用 `*.test.ws`；Lua 兼容测试使用 `*.test.lua`，执行器仍执行目录归属与来源鉴权。
 
 测试清单是受信任的本地开发配置。它应只构造配置数据；测试模式不是能隔离任意原生扩展和任意操作系统访问的安全沙箱。清单和 `runtime.lua` 本身都是需要执行的 Lua 文件，因此它们也必须在受父进程 watchdog 保护的准备子进程中执行，不能先在父进程装载再开始计时。
 

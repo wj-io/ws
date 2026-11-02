@@ -1,0 +1,837 @@
+{
+  "system": "运行控制与异常系统",
+  "module": "运行控制与异常边界",
+  "description": "已实现的日志文件启动控制、内部嵌入选项和可恢复/致命错误边界。原生内存破坏保留诊断后退出，由外部重启。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "entries": [
+    {
+      "id": "logging-startup",
+      "name": "logging 启动配置",
+      "signature": "logging = {config_file=\"logging.yaml\", watch_ms=1000}",
+      "category": "启动配置",
+      "summary": "在业务 VM 启动前加载日志配置，并按需检查文件更新。",
+      "description": [
+        "启动配置中的 logging 只负责指定数据文件与检查周期。日志数据文件的内容直接使用 log.configure 的配置结构，包括 enabled、level、format、limits、output、names、rate_limit；YAML/YML/INI 按扩展名选择，文件本身不执行 Lua。INI 使用 [CONF] 或无节的根键，嵌套项写成 rate_limit.enabled=true、limits.max_depth=3。字符串、布尔和有限数值按 ws.conf.load 的规则推断；含点的日志名建议使用 YAML 嵌套映射。",
+        "优先级为内置默认值 → 文件基线 → 运行时覆盖。文件重载完整替换基线，省略字段恢复内置默认值，已有运行时覆盖与临时屏蔽保留。log.reset() 清除运行时覆盖；旧 setter 的 nil 清除相应覆盖。",
+        "每个候选文件先完整读取和校验，再预打开输出，最后原子切换配置。解析、字段校验、打开输出或内存不足失败时继续使用旧配置，stderr 至多每10秒报告一次自动重载错误。失败不会回滚可能已创建的空日志文件。文件替换和修改时间/大小变化均可触发检查；失败候选会在下个周期重试。",
+        "检查在协作调度安全点进行，不是后台线程；业务长时间不让出执行权会延迟重载。watcher 和日志计时器不会延长已无业务任务的进程生命周期。相对日志输出 filename 仍以 ws 的工作目录为基准。"
+      ],
+      "params": [
+        {
+          "name": "logging",
+          "type": "table",
+          "required": false,
+          "description": "运行配置中的可选字段。",
+          "default": "不加载日志数据文件"
+        },
+        {
+          "name": "logging.config_file",
+          "type": "string",
+          "required": false,
+          "description": "日志 YAML/YML/INI 文件；相对路径基于 CONFIG.lua 所在目录，启动时必须存在。",
+          "default": "无"
+        },
+        {
+          "name": "logging.watch_ms",
+          "type": "integer",
+          "required": false,
+          "description": "0 关闭自动检查；否则50..60000毫秒。",
+          "default": "1000"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "INVALID_LOG_CONFIG",
+          "description": "路径、检查周期或日志配置无效；初始加载失败导致启动失败。"
+        },
+        {
+          "code": "CONF_* / LOG_*",
+          "description": "解析或日志校验错误；运行中重载失败保留旧配置。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "Lua兼容片段：使用示例",
+          "language": "lua",
+          "code": "return {\n  source_root=\"modules\",\n  logging={config_file=\"logging.yaml\",watch_ms=1000},\n  modules={app={entry_script=\"app/main.lua\"}},\n  start={{name=\"app\"}},\n}"
+        }
+      ],
+      "source": "src/runtime.c",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "logging-startup-cli",
+      "name": "ws --log-config",
+      "signature": "ws [--log-config FILE] [--log-watch-ms 0|50..60000] CONFIG.lua",
+      "category": "命令行",
+      "summary": "用启动参数选择日志数据文件。",
+      "description": [
+        "--log-config 优先于 logging.config_file；CLI 文件相对路径基于进程工作目录，启动时转为绝对路径。使用 CLI 文件时 --log-watch-ms 默认1000毫秒。未提供 CLI 文件时，检查周期使用 logging.watch_ms。",
+        "日志配置与动态控制的层级、原子重载和错误保留行为见 logging 启动配置。"
+      ],
+      "params": [
+        {
+          "name": "--log-config FILE",
+          "type": "path",
+          "required": false,
+          "description": "必须存在的 YAML/YML/INI 文件。",
+          "default": "使用 logging.config_file"
+        },
+        {
+          "name": "--log-watch-ms N",
+          "type": "integer",
+          "required": false,
+          "description": "0禁用自动检查，或50..60000毫秒。仅对 --log-config 文件生效。",
+          "default": "1000"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0运行完成；1初始日志配置校验或运行失败；2无效CLI参数或CLI文件路径错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_LOG_CONFIG",
+          "description": "文件或日志配置无效。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "shell",
+          "code": "build/bin/ws --log-config examples/log_controls/logging.yaml --log-watch-ms 1000 examples/log_controls/runtime.ws"
+        }
+      ],
+      "source": "src/main.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "native-runtime-options",
+      "name": "WsRuntimeOptions",
+      "signature": "typedef struct WsRuntimeOptions { ... } WsRuntimeOptions",
+      "category": "内部 C 接口",
+      "summary": "选择运行时的本机诊断、日志文件及可选 Lua 分配器。",
+      "description": [
+        "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。"
+      ],
+      "params": [
+        {
+          "name": "admin_socket",
+          "type": "const char *",
+          "required": false,
+          "description": "mode0600 Unix控制socket，拒绝覆盖已有路径。",
+          "default": "NULL"
+        },
+        {
+          "name": "debug_connect",
+          "type": "const char *",
+          "required": false,
+          "description": "主动连接的VSCode本机Unix socket路径。",
+          "default": "NULL"
+        },
+        {
+          "name": "debug_wait",
+          "type": "int",
+          "required": false,
+          "description": "非零等待 configurationDone 再启动业务VM；应同时设置debug_connect。",
+          "default": "0"
+        },
+        {
+          "name": "log_config",
+          "type": "const char *",
+          "required": false,
+          "description": "可选日志数据文件；建议绝对路径，非绝对路径基于CONFIG.lua目录。覆盖logging配置。",
+          "default": "NULL"
+        },
+        {
+          "name": "log_watch_ms",
+          "type": "unsigned",
+          "required": false,
+          "description": "日志文件自动检查周期，0关闭或50..60000毫秒。仅log_config非NULL时使用。",
+          "default": "0"
+        },
+        {
+          "name": "allocator",
+          "type": "WsRuntimeAllocator",
+          "required": false,
+          "description": "所有本次控制/业务VM使用的Lua分配器，不影响框架原生malloc及独立诊断控制VM。",
+          "default": "NULL，Lua默认分配器"
+        },
+        {
+          "name": "allocator_context",
+          "type": "void *",
+          "required": false,
+          "description": "分配器借用上下文，跨本次所有VM共享。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "WsRuntimeOptions options={.admin_socket=\"/tmp/ws-app.sock\",\n .log_config=\"/opt/app/logging.yaml\",.log_watch_ms=1000};\nreturn ws_runtime_run_options(\"runtime.lua\",1000000,&options);"
+        }
+      ],
+      "source": "src/runtime.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "native-runtime-allocator",
+      "name": "WsRuntimeAllocator",
+      "signature": "void *(*WsRuntimeAllocator)(void *context, void *pointer, size_t old_size, size_t new_size)",
+      "category": "内部 C 接口",
+      "summary": "按 Lua 分配器协议支持宿主内存管理与故障注入。",
+      "description": [
+        "回调必须满足 Lua lua_Alloc 协议，不可调用 Lua、throw或longjmp。pointer=NULL 时 old_size 是对象类型标记而非已有字节；new_size=0释放并返回NULL。增长失败返回NULL，旧块保持有效；缩小必须成功。状态创建使用seed=0，默认NULL allocator使用luaL_newstate。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "WsRuntimeOptions.allocator_context。"
+        },
+        {
+          "name": "pointer",
+          "type": "void *",
+          "required": true,
+          "description": "旧分配块或NULL。"
+        },
+        {
+          "name": "old_size",
+          "type": "size_t",
+          "required": true,
+          "description": "已有分配长度，NULL指针时为Lua类型标记。"
+        },
+        {
+          "name": "new_size",
+          "type": "size_t",
+          "required": true,
+          "description": "请求长度；0表示释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "pointer",
+          "type": "void * | NULL",
+          "description": "新块或分配失败NULL；成功后旧指针失效。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "LUA_ERRMEM",
+          "description": "拒绝分配在受保护边界返回错误；回调违反协议或原生内存损坏不属于可恢复错误。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "/* tests/test_runtime_faults.c 中的 allocate 演示逐次拒绝增长分配。 */\nWsRuntimeOptions options={.allocator=allocate,.allocator_context=&state};"
+        }
+      ],
+      "source": "src/runtime.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "native-runtime-run-options",
+      "name": "ws_runtime_run_options",
+      "signature": "int ws_runtime_run_options(const char *configuration_path, unsigned long long max_steps, const WsRuntimeOptions *options)",
+      "category": "内部 C 接口",
+      "summary": "用显式选项运行完整服务环境并回收本次资源。",
+      "description": [
+        "与 ws_runtime_run 使用相同核心；启动配置、VM初始化、任务resume及显式协程close位于可恢复错误边界。配置分配与luaL_openlibs也在首个保护帧内。错误报告使用有界C缓冲，避免分配Lua traceback或调用业务__tostring。",
+        "任务错误保留 module、incarnation、task 与可用源码帧；RPC处理器错误由调用方pcall处理，不自动使整个进程失败。__gc错误和新增__close错误进入运行错误报告。单例auto_restart行为保持原规则。",
+        "此函数不安装进程级信号处理器；CLI main先调用ws_fault_install。原生致命错误不在原进程继续运行。调试/profiler控制VM分别有自己的有界分配器。"
+      ],
+      "params": [
+        {
+          "name": "configuration_path",
+          "type": "const char *",
+          "required": true,
+          "description": "受信任运行配置.ws（隔离单文件编译）或兼容.lua路径，调用期间借用；不代表严格业务编译profile。"
+        },
+        {
+          "name": "max_steps",
+          "type": "unsigned long long",
+          "required": true,
+          "description": "最大调度轮次；CLI默认1000000，不能限制单次Lua/C长调用。"
+        },
+        {
+          "name": "options",
+          "type": "const WsRuntimeOptions *",
+          "required": false,
+          "description": "可选选项，NULL等价全零。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "int",
+          "description": "0成功；1可恢复运行错误；2诊断连接/监听启动错误。所有本次VM和运行时资源已释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "保护边界内的分配失败作为普通运行错误返回。"
+        },
+        {
+          "code": "DAP_ACTIVE",
+          "description": "调试连接期间拒绝在线profiler采集请求。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "return ws_runtime_run_options(\"examples/demo/runtime.ws\",1000000,NULL);"
+        }
+      ],
+      "source": "src/runtime.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "fault-install",
+      "name": "ws_fault_install",
+      "signature": "int ws_fault_install(char *error, size_t capacity)",
+      "category": "内部 C 接口",
+      "summary": "为 CLI 安装原生致命信号的最小诊断和终止路径。",
+      "description": [
+        "在创建应用线程前由CLI调用，当前单worker使用128KiB备用信号栈。对SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE仅接管默认handler，保留ASan或宿主已安装handler。成功后重复调用幂等。",
+        "handler只使用异步信号安全操作和栈缓冲；以非阻塞write尽力向stderr写WS_FATAL、signal、pid与可用地址，然后恢复默认处理并重新发送原信号；fallback为_exit(128+signal)。原生内存破坏不尝试恢复，外部supervisor负责重启。"
+      ],
+      "params": [
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败时写错误文本的宿主缓冲区。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "缓冲长度，0不写。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1安装成功；0平台调用失败，错误见error。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "FAULT_HANDLER_SETUP",
+          "description": "sigaltstack/sigaction安装失败；CLI不启动应用。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "char error[256];\nif (!ws_fault_install(error,sizeof error)) return 2;"
+        }
+      ],
+      "source": "src/diagnostics/fault.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "fault-write",
+      "name": "ws_fault_write",
+      "signature": "void ws_fault_write(const char *message, size_t length)",
+      "category": "内部 C 接口",
+      "summary": "有界、不分配的普通紧急诊断写入。",
+      "description": [
+        "最多写16384字节到stderr，逐线程临时屏蔽SIGPIPE，只消费本次EPIPE产生的新信号，再恢复原mask与errno。不调用Lua、stdio或malloc。这个普通错误writer可能等待阻塞stderr；致命信号handler另用非阻塞write。"
+      ],
+      "params": [
+        {
+          "name": "message",
+          "type": "const char *",
+          "required": true,
+          "description": "借用字节；NULL不输出。"
+        },
+        {
+          "name": "length",
+          "type": "size_t",
+          "required": true,
+          "description": "待写字节数，上限16384。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "ws_fault_write(\"OUT_OF_MEMORY\\n\",14);"
+        }
+      ],
+      "source": "src/diagnostics/fault.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "fault-lua-panic",
+      "name": "ws_fault_lua_panic",
+      "signature": "int ws_fault_lua_panic(lua_State *L)",
+      "category": "内部 C 接口",
+      "summary": "在未受保护的 Lua panic 上保留诊断并终止。",
+      "description": [
+        "作为lua_atpanic回调使用。栈顶已有错误是string时直接读取，否则记录non-string Lua panic；不调用__tostring。写WS_LUA_PANIC后abort，不从失去保护的Lua状态恢复。正常业务/初始化OOM应由外部保护帧捕获。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "触发panic、栈顶已有错误值的Lua状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "return",
+          "type": "int",
+          "description": "正常不返回，终止进程。"
+        }
+      ],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "lua_atpanic(L,ws_fault_lua_panic);"
+        }
+      ],
+      "source": "src/diagnostics/fault.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "fault-lua-error",
+      "name": "ws_fault_lua_error",
+      "signature": "void ws_fault_lua_error(lua_State *L, char *output, size_t capacity)",
+      "category": "内部 C 接口",
+      "summary": "将已有 Lua 错误及最多24个可见栈帧复制到C缓冲。",
+      "description": [
+        "调用时错误值已在栈顶，VM和可见帧尚有效。不分配Lua对象，不调用业务代码或__tostring；只读lua_getstack/getinfo(nSl)及已有string。栈帧可能已被上层pcall展开，只输出实际仍可见的帧。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "栈顶已有错误的有效Lua状态。"
+        },
+        {
+          "name": "output",
+          "type": "char *",
+          "required": true,
+          "description": "调用方拥有的输出缓冲。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "缓冲字节数；正数时始终NUL终止，超限截断，0无操作。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "char message[3072];\nws_fault_lua_error(co,message,sizeof message);"
+        }
+      ],
+      "source": "src/diagnostics/fault.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-type",
+      "name": "WsLogFile",
+      "signature": "typedef struct WsLogFile WsLogFile",
+      "category": "内部 C 接口",
+      "summary": "拥有日志数据文件路径、检查时间和重载状态的宿主控制器。",
+      "description": [
+        "只在配置文件启用时创建，不持有业务Lua引用或后台线程。每次解析使用独立32MiB上限控制VM，解析后立即关闭。生命周期从create成功到destroy，必须先于logger销毁。"
+      ],
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "WsLogFile *file=ws_log_file_create(logger,path,1000,error,sizeof error);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-read",
+      "name": "ws_log_file_read",
+      "signature": "int ws_log_file_read(lua_State *L, const char *path)",
+      "category": "内部 C 接口",
+      "summary": "将日志 YAML/INI 文件解析为控制Lua中的纯数据table。",
+      "description": [
+        "使用受信任ws.conf.load解析器，打开标准库并建立私有配置绑定；仅用于宿主控制VM，禁止传业务VM。保留原有栈值，成功净压入1个table。File在返回前显式关闭，不应用logger设置，不保留watch或shared发布。默认文件1MiB、100000节点、32层限制仍适用。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "有受保护错误帧的宿主控制VM。"
+        },
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "借用的绝对路径，必须是YAML/YML/INI数据文件。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功为1，栈顶为独立配置数据。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_* / LUA_ERRMEM",
+          "description": "读取、解析或分配失败抛Lua错误；调用方负责pcall。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "/* 在受保护的控制C函数中 */\nreturn ws_log_file_read(L,\"/opt/app/logging.yaml\");"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-create",
+      "name": "ws_log_file_create",
+      "signature": "WsLogFile *ws_log_file_create(WsLogger *logger, const char *path, unsigned interval_ms, char *error, size_t capacity)",
+      "category": "内部 C 接口",
+      "summary": "同步校验并应用初始日志文件基线。",
+      "description": [
+        "成功前完整解析并通过ws_log_apply_config(...,baseline=1)原子提交。失败返回NULL，现有日志设置保持；可能预创建的空输出文件不回滚。文件路径复制到控制器。"
+      ],
+      "params": [
+        {
+          "name": "logger",
+          "type": "WsLogger *",
+          "required": true,
+          "description": "借用，必须长于控制器寿命。"
+        },
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "存在的绝对数据文件路径，小于PATH_MAX。"
+        },
+        {
+          "name": "interval_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "0关闭自动检查，或50..60000毫秒。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败文本缓冲。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "错误缓冲字节数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "file",
+          "type": "WsLogFile * | NULL",
+          "description": "调用方拥有；失败为NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_LOG_CONFIG / CONF_* / LOG_*",
+          "description": "配置或输出校验失败。"
+        },
+        {
+          "code": "OUT_OF_MEMORY",
+          "description": "宿主/控制VM内存不足。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "WsLogFile *file=ws_log_file_create(logger,\"/opt/app/logging.yaml\",1000,error,sizeof error);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-destroy",
+      "name": "ws_log_file_destroy",
+      "signature": "void ws_log_file_destroy(WsLogFile *file)",
+      "category": "内部 C 接口",
+      "summary": "释放控制器，保留logger已接受的配置。",
+      "description": [
+        "owner线程调用，NULL安全；没有后台任务、Lua引用或未关闭配置文件。释放后不可再次使用该指针。"
+      ],
+      "params": [
+        {
+          "name": "file",
+          "type": "WsLogFile * | NULL",
+          "required": true,
+          "description": "create返回的拥有指针。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "ws_log_file_destroy(file);\nws_log_destroy(logger);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-reload",
+      "name": "ws_log_file_reload",
+      "signature": "int ws_log_file_reload(WsLogFile *file, char *error, size_t capacity)",
+      "category": "内部 C 接口",
+      "summary": "强制读取文件并原子替换基线，保留运行时覆盖与mute。",
+      "description": [
+        "不依赖文件修改时间，成功增加reloads；失败增加failures，保存last_error，旧基线仍生效。错误使用C缓冲返回，不向调用者throw。只能由owner线程调用。"
+      ],
+      "params": [
+        {
+          "name": "file",
+          "type": "WsLogFile *",
+          "required": true,
+          "description": "已配置控制器；NULL返回LOG_CONFIG_NOT_CONFIGURED。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败文本缓冲。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "缓冲字节数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1已提交；0失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "LOG_CONFIG_NOT_CONFIGURED / CONF_* / LOG_*",
+          "description": "未配置文件或候选失败；通过error返回。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "if (!ws_log_file_reload(file,error,sizeof error)) report_reload(error);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-tick",
+      "name": "ws_log_file_tick",
+      "signature": "int ws_log_file_tick(WsLogFile *file, uint64_t now_ms, char *error, size_t capacity)",
+      "category": "内部 C 接口",
+      "summary": "在调度安全点检查文件并按需重载。",
+      "description": [
+        "依据单调毫秒与stat签名比较dev/inode/size/mtime/ctime，检查替换和原位修改。失败签名不设为accepted，下周期重试。此函数本身不输出错误，运行时负责每10秒限频提示；不持有后台线程。"
+      ],
+      "params": [
+        {
+          "name": "file",
+          "type": "WsLogFile * | NULL",
+          "required": true,
+          "description": "NULL或watch_ms=0无操作。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "真实CLOCK_MONOTONIC毫秒，调试逻辑暂停不改变它。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败文本缓冲。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "缓冲字节数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "-1重载失败；0未变化/未到时间；1提交成功。"
+        }
+      ],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "ws_log_file_tick(file,now_ms,error,sizeof error);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "log-file-state",
+      "name": "ws_log_file_push_state",
+      "signature": "int ws_log_file_push_state(lua_State *L, const WsLogFile *file)",
+      "category": "内部 C 接口",
+      "summary": "读取日志文件控制器的独立状态快照。",
+      "description": [
+        "owner线程调用，保留栈中已有值，成功压入1个table。分配可能抛错，必须保护。计数超过Lua整数范围时饱和为INT64_MAX。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "有保护帧的控制VM。"
+        },
+        {
+          "name": "file",
+          "type": "const WsLogFile * | NULL",
+          "required": true,
+          "description": "NULL返回configured=false。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功1。"
+        },
+        {
+          "name": "state.configured",
+          "type": "boolean",
+          "description": "是否配置日志文件。"
+        },
+        {
+          "name": "state.path",
+          "type": "string?",
+          "description": "有控制器时的绝对路径。"
+        },
+        {
+          "name": "state.watch_ms",
+          "type": "integer?",
+          "description": "0或自动检查间隔毫秒。"
+        },
+        {
+          "name": "state.reloads",
+          "type": "integer?",
+          "description": "包含首次加载的成功提交次数。"
+        },
+        {
+          "name": "state.failures",
+          "type": "integer?",
+          "description": "失败次数。"
+        },
+        {
+          "name": "state.last_error",
+          "type": "string?",
+          "description": "最近一次失败文本，成功后清除。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "LUA_ERRMEM",
+          "description": "由调用方pcall捕获。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "使用示例",
+          "language": "c",
+          "code": "return ws_log_file_push_state(L,file);"
+        }
+      ],
+      "source": "src/log/file_config.h",
+      "language": "C",
+      "status": "internal"
+    }
+  ]
+}

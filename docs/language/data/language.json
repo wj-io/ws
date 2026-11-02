@@ -1,0 +1,864 @@
+{
+  "format_version": 1,
+  "version": "0.1.0",
+  "entries": [
+    {
+      "id": "language-foundation",
+      "title": "WS 自维护编译器核心与 Lua 执行后端",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "WS 0.1 使用本项目维护的编译器核心生成Lua5.5，核心由Teal正式fork，来源与当前版本分别记录。",
+      "description": [
+        "当前核心位于src/compiler/core，私有namespace为ws.compiler.core.*，核心版本1.0.0、业务profile为ws-0.1。fork来源是Teal提交28b9e8148adf3aaec029c753c96034adcfd86c6b（0.25.0-alpha+dev）；core/ORIGIN.json与LICENSE记录原始来源和许可证。当前Lua源码由本项目维护，构建和测试不需要vendor/teal或外部tl。",
+        "生成目标固定为 Lua 5.5，关闭兼容补丁生成。当前项目执行内核使用官方 Lua 5.5.1；WS 自有运行时已经负责 module、MQ、调度、共享数据和诊断。WS 类型通常在生成时擦除，Lua 内核执行生成代码。无初始化表达式的基础类型变量具有 WS 默认值，因此 WS 与 Teal 的全部运行语义并不相同。",
+        "业务面向WS语言/API/工具链，当前前端核心与运行框架均由本项目维护，Lua作为执行后端。fork不等于从零重写，不改变已有类型/空值/泛型语义，也不把它们描述为完整运行安全保证。",
+        "运行/测试配置可直接使用可信.ws单文件控制面编译，保留标准库和宽松Lua兼容边界；业务模块依旧严格显式构建。现有.lua程序仍可通过兼容路径执行。首版 WS 编译器的项目输入为 .ws、.wd 和 package.wd，不在同一次类型检查中自动混合导入任意 .lua 源码，也不保证任意动态 Lua 程序能直接通过 WS 的静态规则。",
+        "核心继承Teal MIT授权实现，保留Copyright 2019 Hisham Muhammad及完整许可证。当前核心是可直接编辑的Lua源码，不以外部Teal编译器自举作为构建前提。历史上游文档可用于理解起源，实际WS规则以当前实现、回归和本参考为准。"
+      ],
+      "examples": [
+        {
+          "title": "类型擦除后的普通 Lua 算术",
+          "language": "ws",
+          "code": "local count: integer = 40\nlocal function add(a: integer, b: integer): integer\n   return a + b\nend\nprint(add(count, 2))",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "语言类型检查不会替代运行时的 MQ、共享内存、权限、容量和故障隔离检查。",
+        "核心源码改动进入LanguageCompilerBuildID；新增/删除源文件需维护核心inventory。上游修复由维护者显式评估与移植，不自动跟随上游分支。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/tree/28b9e8148adf3aaec029c753c96034adcfd86c6b",
+        "https://www.lua.org/manual/5.5/"
+      ]
+    },
+    {
+      "id": "language-source-files",
+      "title": ".ws 实现与 .wd 声明文件",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": ".ws 是实现文件；.wd 表示 WS declaration，用于声明 SDK、原生绑定接口及项目类型，本身不提供可执行实现。",
+      "description": [
+        "可达.ws实现编译为同相对路径的.lua及.lua.wsmap，后者保存原始WS快照/行映射；例如app/main.ws对应app/main.lua和app/main.lua.wsmap。package.wd保留为运行时目录元数据。",
+        ".wd 是唯一的声明后缀，可用于复用 record、enum、类型别名，以及描述已存在的 SDK/原生绑定接口。它不生成 Lua，也不作为业务模块执行。旧 .d.ws 不兼容接收，编译器会明确要求更名为 .wd。",
+        "项目的值导入必须有实际 .ws 实现，不能用声明文件掩盖实现中的类型错误；只有受信任的内置 SDK 声明代表已注册的原生或框架实现。项目 .wd 可以通过 local type T = require(...) 做仅类型导入。",
+        ".wd 不是 C FFI 实现。C 库还需要已注册的 binding、匹配的目标 ABI 和受控加载能力；单独写一个 .wd 不能让任意 .so 运行。当前 CLI/业务 SDK 只提供固定内置原生模块，没有通用外部库加载或配置机制。已有内部 C native-resolver 接点 ws_loader_set_native，仍须宿主实现适配；声明不会自动注册或加载原生库。",
+        "编译器先捕获源文件，再解析依赖；一次编译的检查和生成使用同一个捕获内容。整个可达图有语法、类型或 WS 规则错误时不返回可发布代码。独立 .wd 可作为 check 入口，不能作为 build 的可执行入口。",
+        "保留名称package.wd例外：它是目录归属元数据，使用return {module=\"name\"}或return {public=true}的受限字面量语法，不是普通类型声明；不能require或作为执行入口。旧package.lua必须迁移。*.test.ws与*.gen.ws分别为测试和生成工具入口。"
+      ],
+      "signature": "implementation.ws → implementation.lua + implementation.lua.wsmap；types.wd → 无运行时代码",
+      "examples": [
+        {
+          "title": "可以独立检查的 .wd 声明",
+          "language": "wd",
+          "entry": "user.wd",
+          "code": "local record User\n   id: integer\n   name: string\nend\nreturn User",
+          "expect": "pass"
+        },
+        {
+          "title": "业务实现通过类型导入使用 .wd",
+          "language": "ws",
+          "code": "local type User = require(\"user\")\nlocal user: User = {id=42, name=\"Ada\"}\nprint(user.name)",
+          "files": {
+            "user.wd": "local record User\n   id: integer\n   name: string\nend\nreturn User"
+          },
+          "expect": "pass"
+        },
+        {
+          "title": "只有声明不能作为运行时实现导入",
+          "language": "ws",
+          "code": "local user = require(\"user\")\nprint(user)",
+          "files": {
+            "user.wd": "local record User id: integer end\nreturn User"
+          },
+          "expect": "error"
+        },
+        {
+          "title": "user.d.ws：旧声明后缀必须改名",
+          "language": "ws",
+          "entry": "user.d.ws",
+          "code": "local record User id: integer end\nreturn User",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "声明并不自动验证外部实现符合接口，也不是跨 VM RPC 协议生成器。",
+        "ws-source-map-v1支持已映射的WS行断点、栈来源、捕获源码与变量可视化；未知行保持0。不提供完整列/表达式映射、任意evaluate或活栈热更新。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/declaration_files.md"
+      ]
+    },
+    {
+      "id": "language-lexical",
+      "title": "词法、注释与表达式",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "沿用 Lua 风格的标识符、字符串、注释、运算符和控制流，并加入类型语法。",
+      "description": [
+        "单行注释使用 --；字符串可以使用单引号、双引号或长括号。关键字、局部作用域、if/elseif、while/repeat、for、and/or/not 和字符串连接沿用 Lua 规则。",
+        "类型标注不会改变 Lua 的数值、字符串或布尔运算行为。integer 和 number 用于静态区分整数与一般数值，具体范围仍由 Lua 构建和运行时运算决定。",
+        "require 的模块名额外限制为未转义的静态字符串，不能根据运行时表达式计算。Teal 的宏、macroexp 和编译期执行扩展在 WS 配置中禁止。"
+      ],
+      "examples": [
+        {
+          "title": "循环与字符串",
+          "language": "ws",
+          "code": "-- 只在本作用域累加\nlocal total: integer = 0\nfor i = 1, 3 do\n   total = total + i\nend\nlocal label: string = \"count=\" .. tostring(total)\nif total == 6 and #label > 0 then print(label) end",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "编译器拒绝宏发生在解析和宏展开之前，依赖文件也受相同限制。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/grammar.md"
+      ]
+    },
+    {
+      "id": "language-locals",
+      "title": "局部变量、推断与闭包",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "优先使用 local；静态类型可以显式声明，也可以从初始化表达式推断。",
+      "description": [
+        "local name: Type = value 声明有类型的局部变量；没有标注时编译器尝试推断。业务状态仍位于所属 module 的 Lua VM 内，不会因为使用 WS 类型而跨 VM 共享。",
+        "闭包可以捕获外层局部变量，运行时使用 Lua upvalue 保存引用。编译器检查引用的类型，但不把捕获状态变为可自动迁移的热更新状态。",
+        "不同 module 所有者使用隔离的编译环境，避免一个 module 的编译期全局声明污染另一个 VM。公共代码也应显式返回依赖与对象，减少全局可变状态。"
+      ],
+      "examples": [
+        {
+          "title": "一个有类型的计数闭包",
+          "language": "ws",
+          "code": "local function counter(): (function(): integer)\n   local value: integer = 0\n   return function(): integer\n      value = value + 1\n      return value\n   end\nend\nlocal next_value = counter()\nprint(next_value(), next_value())",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "编译器不会对所有全局状态自动建立生命周期、所有权或状态权限检查。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/local_variables.md"
+      ]
+    },
+    {
+      "id": "language-default-values",
+      "title": "无初始化表达式的变量默认值",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "业务 .ws 的 local/global 变量没有任何右侧表达式时，integer初始化为0，number为0.0，boolean为false，string为空字符串；其他类型保持nil。",
+      "description": [
+        "规则只用于业务 .ws 中完全没有初始化表达式的变量声明，例如 local count: integer。integer 默认为0，number 默认为0.0，boolean 默认为false，string 默认为空字符串。global 声明按相同规则处理。",
+        "能够解析到具体基础类型的类型别名采用相同默认值。table、数组、映射、record、interface、function、thread、userdata、enum、union、any 及尚未具体化的泛型 T 不构造默认对象，继续保持nil；string基础类型的别名和字符串enum并不相同。",
+        "业务.ws的无RHS global是实际赋值：每次执行到该声明，都会重新写入对应默认值，复杂类型写nil，而非仅为现有外部全局添加类型注解。只想声明外部全局类型时应放到.wd；不能假定它保留Teal原来的纯外部声明行为。",
+        "显式写出的 nil 赋值不改；有任何右侧表达式的整条声明保留 Lua 多赋值规则，即使右侧返回值不足也不会补齐。函数参数、可选参数、函数返回、record字段声明、{}缺失字段、map缺项和数组洞同样不参与该规则。",
+        ".wd 和 SDK 仍是纯声明，不会因类型标注生成初始化。默认值也不递归构造复杂对象，不建立构造函数、深度非空或状态初始化协议。const、close和其他属性继续遵守原有检查，不会为原生资源自动创建句柄。"
+      ],
+      "signature": "无RHS声明：integer → 0；number → 0.0；boolean → false；string → \"\"；其余类型 → nil",
+      "params": [
+        {
+          "name": "声明范围",
+          "type": "local/global variable declaration",
+          "description": "仅业务.ws中完全没有右侧表达式的变量声明；类型信息必须能静态确定为受支持的具体基础类型。"
+        },
+        {
+          "name": "类型别名",
+          "type": "type alias",
+          "description": "别名最终解析为integer、number、boolean或string时使用对应默认值；enum、union和未具体化泛型不因底层可能包含基础类型而自动取默认值。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "基础类型、别名和global的默认值",
+          "language": "ws",
+          "code": "local count: integer\nlocal ratio: number\nlocal enabled: boolean\nlocal label: string\nlocal type Port = integer\nlocal port: Port\nglobal retries: integer\nassert(count == 0 and ratio == 0.0)\nassert(enabled == false and label == \"\")\nassert(port == 0 and retries == 0)",
+          "expect": "pass"
+        },
+        {
+          "title": "复杂类型保持nil，不自动创建对象",
+          "language": "ws",
+          "code": "local record User id: integer end\nlocal user: User\nlocal values: {integer}\nlocal enum Phase \"ready\" \"running\" end\nlocal phase: Phase\nlocal optional_count: integer | nil\nprint(user, values, phase, optional_count)",
+          "expect": "pass"
+        },
+        {
+          "title": "有右侧表达式和显式nil不触发补默认",
+          "language": "ws",
+          "code": "local explicit: string = nil\nlocal function nothing(): nil return nil end\nlocal from_call: integer = nothing()\nlocal first, second: integer, string = 7\nprint(explicit, from_call, first, second)",
+          "expect": "pass"
+        },
+        {
+          "title": "默认值规则不会放过错误的显式初始化",
+          "language": "ws",
+          "code": "local count: integer = \"bad\"\nprint(count)",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "默认初始化语义标识为primitive-zero-v1，生成物记录default_initialization用于追踪；不是严格非空类型系统。基础类型参数仍可收到nil，显式nil和缺失值仍需业务验证。",
+        "本页示例经编译检查；检查器不执行业务断言。默认值的实际生成和运行行为由前端回归单独验证。",
+        "当前普通加载/执行遵守上述初始化规则；未来受管理热更新不得通过重跑默认初始化覆盖已有持久Cell，普通新调用的局部变量仍照常初始化。Cell状态模型与热更新行为尚未实现，见架构方向规划。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "language-functions",
+      "title": "函数、回调与可变参数",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "函数声明包含参数类型和返回类型；函数值仍是普通 Lua 函数。",
+      "description": [
+        "使用 local function name(arg: Type): ReturnType 定义函数；回调类型写作 function(Type): ReturnType。返回值不为空时应显式写出返回类型，特别是传入框架的匿名回调。",
+        "可选参数使用 name?: Type；参数值允许 nil 与参数可以省略属于不同概念。WS SDK 根据 API 文档的 required 字段决定可选性。",
+        "末尾 ...: Type 表示可变参数；Lua 5.5 目标也支持带名字的可变参数 ...args: Type，args.n 保存实际数量。静态类型不验证字符串字节上限或整数单位。"
+      ],
+      "examples": [
+        {
+          "title": "泛型函数和命名变参",
+          "language": "ws",
+          "code": "local function identity<T>(value: T): T return value end\nlocal function count(...args: boolean): integer, boolean\n   return args.n, args[1]\nend\nlocal amount, first = count(true, false)\nprint(identity(amount), first)",
+          "expect": "pass"
+        },
+        {
+          "title": "参数类型不匹配会停止构建",
+          "language": "ws",
+          "code": "local function add(a: integer, b: integer): integer return a+b end\nprint(add(1, \"bad\"))",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "函数值、coroutine、原生 userdata 不能作为跨 VM MQ 的普通参数发送。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/functions.md"
+      ]
+    },
+    {
+      "id": "language-multiple-returns",
+      "title": "多返回值与失败结果",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "保留 Lua 的多返回值，不自动包装为对象或元组。",
+      "description": [
+        "函数签名可以写成 : integer, nil, string；调用者用多个局部变量接收。nil 中间值不会被编译器改写为缺失数组项。",
+        "错误返回仍遵守具体 API，例如 conf.open 返回 ConfigFile|nil,error，module.send 返回 accepted,error。不要只依据第一个返回值推断其他返回值类型的关联；当前 SDK 没有判别返回元组。",
+        "以 any... 声明的返回值数量和类型保持动态，例如 module.call。调用者应执行业务协议校验；as 只影响编译期类型。"
+      ],
+      "examples": [
+        {
+          "title": "保留返回序列中的 nil",
+          "language": "ws",
+          "code": "local function values(): integer, nil, string\n   return 7, nil, \"end\"\nend\nlocal first, middle, last = values()\nassert(first == 7 and middle == nil and last == \"end\")",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "继承的函数返回数量检查可能要求显式标注回调返回类型；框架是否使用这些值以实际 API 为准。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/functions.md"
+      ]
+    },
+    {
+      "id": "language-collections",
+      "title": "数组、映射和元组表",
+      "section": "类型系统",
+      "status": "implemented",
+      "summary": "使用 {T}、{K:V} 和 {T1,T2} 描述不同用途的 Lua table。",
+      "description": [
+        "{integer} 表示同类元素数组；{string:integer} 表示键为字符串、值为整数的映射；{integer,string} 表示固定位置的元组表。它们在运行时都使用 Lua table。",
+        "静态数组类型不保证序列无洞，映射类型也不保证给定键存在。索引缺失、外部输入、长度及数值范围仍需要业务检查。",
+        "table 用于动态表边界。继承的类型系统对已推断 record 向通用 map 的赋值有限制；需要动态配置对象时可以从声明处写 local defaults: table = {...}，而不是依赖推断结果自动转换。"
+      ],
+      "examples": [
+        {
+          "title": "三种表类型",
+          "language": "ws",
+          "code": "local scores: {integer} = {10, 20}\nlocal by_name: {string: integer} = {alice=10}\nlocal row: {integer, string} = {1, \"ready\"}\nprint(scores[1], by_name[\"alice\"], row[2])",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "同一个 union 中多个无法区分的 table 类型受继承的类型规则限制；复杂外部数据优先使用明确 schema 和验证函数。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/arrays.md",
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/maps.md"
+      ]
+    },
+    {
+      "id": "language-records",
+      "title": "record 与方法",
+      "section": "类型系统",
+      "status": "implemented",
+      "summary": "record 声明有名字和字段的对象形状，可以包含函数字段和方法。",
+      "description": [
+        "record 的字段可读写，类型检查发现未知字段和字段值类型错误。记录名参与继承的名义类型检查；它不会自动生成构造函数、类层次、析构器或运行时 schema 验证。",
+        "方法通过 self 参数和冒号调用表达；函数式组合与带方法对象都可使用。语言首版不要求所有业务都采用面向对象，也没有额外的 WS class 关键字。",
+        "record 默认允许遗漏字段，字段类型通常也接受 nil。需要检查字面量是否列齐字段时可以使用 <total>，但显式填 nil 仍不提供严格非空保证。"
+      ],
+      "examples": [
+        {
+          "title": "带方法的记录",
+          "language": "ws",
+          "code": "local record Counter\n   value: integer\n   increment: function(self: Counter): integer\nend\nfunction Counter:increment(): integer\n   self.value = self.value + 1\n   return self.value\nend\nlocal counter: Counter = {value=1, increment=Counter.increment}\nprint(counter:increment())",
+          "expect": "pass"
+        },
+        {
+          "title": "未知字段被拒绝",
+          "language": "ws",
+          "code": "local record User id: integer end\nlocal user: User = {id=1}\nprint(user.missing)",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "共享句柄声明为 userdata record；不能当成普通 record table 构造。普通业务 record 也不自动成为可序列化的远端对象。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/records.md"
+      ]
+    },
+    {
+      "id": "language-interfaces",
+      "title": "interface 与结构约束",
+      "section": "类型系统",
+      "status": "implemented",
+      "summary": "interface 说明需要哪些字段，record 可用 is 显式满足接口。",
+      "description": [
+        "接口用于算法、容器和对象之间的静态约束，避免依赖某个具体 record。record User is Named 说明 User 提供 Named 所需字段。",
+        "接口没有独立的运行时对象或调度机制，不会建立跨 module 引用。多 VM 服务调用仍使用 ws.module。"
+      ],
+      "examples": [
+        {
+          "title": "对命名对象的泛型约束",
+          "language": "ws",
+          "code": "local interface Named name: string end\nlocal record User is Named\n   id: integer\nend\nlocal function same<T is Named>(value: T): T return value end\nlocal user: User = {name=\"Ada\", id=1}\nlocal result: User = same(user)\nprint(result.id, result.name)",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "接口检查不证明值来自可信构造器，也不建立状态访问权限。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/interfaces.md"
+      ]
+    },
+    {
+      "id": "language-enums",
+      "title": "enum 与有限字符串",
+      "section": "类型系统",
+      "status": "implemented",
+      "summary": "enum 将一组可接受的字符串值带入编译期检查。",
+      "description": [
+        "enum 的值仍是普通 Lua 字符串。WS SDK 用 enum 表达已实现的有限参数，例如日志等级 debug/info/warn/error，以及当前唯一的消息协议 lua。",
+        "显式枚举可以发现拼写错误，但不会验证外部配置文件中的实际字符串。动态字符串进入枚举边界前仍应检查或规范化。"
+      ],
+      "examples": [
+        {
+          "title": "业务枚举",
+          "language": "ws",
+          "code": "local enum Phase\n   \"ready\"\n   \"running\"\nend\nlocal phase: Phase = \"ready\"\nprint(phase)",
+          "expect": "pass"
+        },
+        {
+          "title": "SDK 拒绝不存在的日志等级",
+          "language": "ws",
+          "code": "local log = require(\"ws.log\")\nlog.set_level(\"trace\")",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "运行时仍验证枚举值，以处理 Lua 调用者、类型断言和动态输入。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/enums.md"
+      ]
+    },
+    {
+      "id": "language-unions",
+      "title": "union、is 与类型缩窄",
+      "section": "类型系统",
+      "status": "limited",
+      "summary": "联合类型使用 |；通过 is 判断运行时类别并在分支中缩窄类型。",
+      "description": [
+        "string | integer 表示静态上可能属于任一类型。if value is integer then 允许在相应分支执行整数操作，其他分支按剩余类型检查。",
+        "Teal 对多个 table 或多个 userdata 组成的 union 存在可区分性限制；is 对 record 的判断也不是深层 schema 验证。它不能证明 table 中每个字段或原生 userdata 的真实身份。",
+        "当前基线对显式 F | nil 不通过 if value 或 value ~= nil 完成同样的字段访问缩窄；使用 if value is F then。nil 与字段缺失的更广泛限制另见空值条目。"
+      ],
+      "examples": [
+        {
+          "title": "按类别缩窄",
+          "language": "ws",
+          "code": "local function describe(value: string | integer): string\n   if value is integer then return tostring(value + 1) end\n   return value .. \"!\"\nend\nprint(describe(41))",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "类型判断的运行时生成行为依赖 Teal 的类型类别；不得把它当作权限验证或原生句柄身份检查。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/union_types.md",
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/current_limitations_on_union_types.md"
+      ]
+    },
+    {
+      "id": "language-generics",
+      "title": "泛型函数与泛型 record",
+      "section": "类型系统",
+      "status": "limited",
+      "summary": "支持 Teal 的类型参数、泛型集合及接口约束，不宣称拥有所有现代语言的泛型能力。",
+      "description": [
+        "函数和 record 可声明 <T> 等类型参数，调用时通常根据参数推断。T is Interface 可以约束允许使用的字段，并保留具体返回类型。",
+        "泛型通常在生成时擦除，不生成各类型独立的运行时实例，也不会给任意 Lua table 添加标签。",
+        "推断遵循当前WS核心继承的规则，类型参数可能在首次匹配时固定；复杂联合、多个异构容器和递归推断需额外标注。没有 WS 自定义的高阶类型、依赖类型、泛型特化 ABI 或跨 VM 泛型 RPC。"
+      ],
+      "examples": [
+        {
+          "title": "泛型盒子",
+          "language": "ws",
+          "code": "local record Box<T>\n   value: T\nend\nlocal function unwrap<T>(box: Box<T>): T return box.value end\nlocal box: Box<integer> = {value=42}\nlocal result: integer = unwrap(box)\nprint(result)",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "泛型类型检查不改变运行时 nil、序列洞、元表或数据序列化规则。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/generics.md",
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/type_variables.md"
+      ]
+    },
+    {
+      "id": "language-type-import",
+      "title": "类型别名与仅类型导入",
+      "section": "类型系统",
+      "status": "implemented",
+      "summary": "local type 声明类型别名；local type T = require(...) 的导入在生成时擦除。",
+      "description": [
+        "类型可以从 .wd 接口文件导入。仅类型导入不会在业务 VM 中执行该模块，适合复用 record、enum 和配置类型。",
+        "框架共用类型通过 local type T = require(\"ws.types\") 访问，例如 T.WsTestContext。ws.types 只有声明，不存在运行时值模块，普通值 require 会被编译器拒绝。",
+        "类型导入同样遵守 package.wd 所有者规则，不能借此引用其他私有 module 的代码。需要共享的类型应放在 public 包。"
+      ],
+      "examples": [
+        {
+          "title": "从声明文件导入类型",
+          "language": "ws",
+          "code": "local type User = require(\"user\")\nlocal user: User = {id=42}\nprint(user.id)",
+          "files": {
+            "user.wd": "local record User\n   id: integer\nend\nreturn User"
+          },
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "同名 .wd 不会代替项目实现的真实类型检查。未实现声明与实现的自动协议一致性证明。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/declaration_files.md"
+      ]
+    },
+    {
+      "id": "language-attributes",
+      "title": "const、total 与 close",
+      "section": "类型系统",
+      "status": "limited",
+      "summary": "使用变量属性表达不可重新绑定、字面量字段完整性和作用域退出清理。",
+      "description": [
+        "<const> 禁止对局部变量重新赋值，不会递归冻结 table 的字段；<total> 检查 record 字面量是否列齐要求的字段，不保证字段非 nil。",
+        "<close> 使用 Lua 5.5 的作用域关闭机制，值必须提供受支持的 __close 行为。WS SDK 已声明 SharedSnapshot 的关闭元方法；关闭快照会使其租约派生视图失效。",
+        "属性不是完整的资源所有权类型系统。编译器不证明一个句柄未重复关闭、未越过其租约，也不保证其他别名不再引用该对象。"
+      ],
+      "examples": [
+        {
+          "title": "const 绑定和 total 字面量",
+          "language": "ws",
+          "code": "local record User id: integer end\nlocal user <total>: User = {id=1}\nlocal alias <const>: User = user\nalias.id = 2\nprint(alias.id)",
+          "expect": "pass"
+        },
+        {
+          "title": "作用域内使用共享快照",
+          "language": "ws",
+          "code": "local shared = require(\"ws.shared\")\nreturn {init=function()\n   local snapshot <close> = shared.open(\"config\"):snapshot()\n   print(snapshot:version())\nend}",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "const 不等于深度只读。共享数据真正的只读保护仍由原生 userdata 元表实施。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/variable_attributes.md"
+      ]
+    },
+    {
+      "id": "language-any-assertions",
+      "title": "any、as 与动态边界",
+      "section": "类型系统",
+      "status": "limited",
+      "summary": "any 和 as 允许接入动态数据，也会削弱编译期保证。",
+      "description": [
+        "any 表达未知的动态类型。Teal 的 any 并非任意上下文都自动转换的万能类型；进入具体 record 或数值类型时可能仍需显式断言。",
+        "value as Type 告诉编译器按 Type 使用该值，不在运行时验证转换是否正确。使用不正确的断言，代码仍可能在运行时访问不存在的字段、执行错误运算或违反 codec 限制。",
+        "module.call 的返回类型是 any...。首版不根据字符串目标和命令推导返回类型，也不生成强类型 RPC stub；建议在协议边界检查实际结果，再交给有类型的内部函数。"
+      ],
+      "examples": [
+        {
+          "title": "动态 RPC 返回需要业务验证",
+          "language": "ws",
+          "code": "local module = require(\"ws.module\")\nreturn {init=function()\n   local result = module.call(\"math\", \"lua\", \"double\", 21)\n   if result is integer then\n      print(result + 1)\n   else\n      error(\"unexpected RPC result\")\n   end\nend}",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "原生 API 仍验证参数身份、容量和阶段；通过 as 绕过静态检查不会绕过运行时校验。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/the_type_any.md"
+      ]
+    },
+    {
+      "id": "language-nil-boundary",
+      "title": "nil、缺失字段与静态保证的界限",
+      "section": "类型系统",
+      "status": "limited",
+      "summary": "WS 0.1 兼容 Teal 的 nil 赋值语义，并为特定基础类型声明增加默认值；尚不提供严格非空检查。",
+      "description": [
+        "业务.ws中无任何右侧表达式的基础类型变量声明会获得WS默认值，复杂类型保持nil。这条初始化规则不意味着所有标注了基础类型的位置都自动补值。",
+        "参数写 string 并不保证运行时一定非 nil。Teal 可以发现某些直接局部变量 nil 流，但函数参数、缺失 record 字段和不存在的 map 键仍可能通过检查。",
+        "<total> 只能检查字面量是否给出字段；显式 id=nil 仍可能通过。as、外部数据和普通 Lua 生产者也可以引入类型不匹配。",
+        "因此当前编译通过的含义是满足该语言配置已实现的静态规则，不是证明服务不会出现空值错误。严格非空、合同和状态权限系统属于后续设计范围。"
+      ],
+      "examples": [
+        {
+          "title": "能通过检查，但调用时会因 nil 失败的边界示例",
+          "language": "ws",
+          "code": "local function size(value: string): integer return #value end\n-- 错误行为示例：请勿作为正常业务调用执行。\nprint(size(nil))",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "该例明确展示当前限制；它不是推荐的 API 使用方法。需要非空时在业务入口显式验证。"
+      ],
+      "sources": [
+        "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/types_in_teal.md"
+      ]
+    },
+    {
+      "id": "framework-imports",
+      "title": "静态导入与 package.wd 隔离",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "编译期提前拒绝越过 module 私有边界的代码引用，运行时继续执行相同隔离。",
+      "description": [
+        "目录最近的 package.wd 声明所有者：return {module=\"name\"} 表示 module 私有包；return {public=true} 表示公共代码。元数据只按受限字面量语法解析，不执行 Lua。",
+        "静态 require 可以引用本 module 的代码和 public 包，其他私有 module 必须通过 ws.module.call/send 交互。公共包也不能反向引用某个私有 module。",
+        "模块名直接映射捕获的相对路径，只接受字面量模块名。缺失依赖、多路径歧义、动态 require、require 别名及字符串拼接导入都在编译期失败。运行时加载器仍验证实际加载者和目录归属。"
+      ],
+      "examples": [
+        {
+          "title": "导入公共辅助代码",
+          "language": "ws",
+          "code": "local helper = require(\"common.math\")\nprint(helper.double(21))",
+          "files": {
+            "common/package.wd": "return {public=true}",
+            "common/math.ws": "local record Helper double: function(integer): integer end\nfunction Helper.double(value: integer): integer return value*2 end\nreturn Helper"
+          },
+          "expect": "pass"
+        },
+        {
+          "title": "动态导入被拒绝",
+          "language": "ws",
+          "code": "local name = \"helper\"\nlocal value = require(name)\nprint(value)",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "声明文件和仅类型导入也遵守包边界。公共仅指代码可导入，不表示其值会跨 VM 共享。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-environment",
+      "title": "业务 VM 环境与编译期能力范围",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "编译器移除业务运行时没有开放的标准库全局，提前发现不受支持的调用。",
+      "description": [
+        "业务类型环境不提供 io、os、package、debug、load、loadfile、dofile、_G、_ENV 和 string.dump。通过框架提供的受控配置、日志与模块接口访问对应能力。",
+        "Teal 编译期宏、macroexp、反引号模板和宏调用均禁用，以免编译候选代码时执行业务代码。编译器不安装 Teal 的运行时 require loader。",
+        "这些规则只缩小静态环境，不是单独的安全沙箱证明。生产运行时依然必须隐藏能力、管理原生 API 并限制加载路径。"
+      ],
+      "examples": [
+        {
+          "title": "业务代码不能直接读宿主文件",
+          "language": "ws",
+          "code": "local file = io.open(\"config.yaml\", \"r\")\nprint(file)",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "启动配置等受信任控制面不等于业务 VM；不能将其能力直接当作业务 .ws 环境。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-coroutines",
+      "title": "协程、任务与 module 通信",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "继续使用 Lua 协程及 WS 托管任务，不新增第二套协程或 Go 风格 chan。",
+      "description": [
+        "module 内直接函数调用；跨 module 使用 ws.module.call/send，通过 MQ 复制受支持的数据。每个 module 实例仍是独立 Lua VM。",
+        "module.sleep/call 会挂起当前托管任务；spawn_child 创建当前 VM 内的子任务。使用这些能力需要处于框架允许的任务阶段，不能在源码加载顶层产生业务副作用。",
+        "编译器检查函数参数、API 名称和已声明的选项类型，不执行完整的 effect/yield 分析，也不证明不会死锁、超时、饥饿或触发 MQ 背压。"
+      ],
+      "examples": [
+        {
+          "title": "启动回调内创建子任务",
+          "language": "ws",
+          "code": "local module = require(\"ws.module\")\nreturn {init=function()\n   module.spawn_child(function()\n      module.sleep(10)\n      module.send(\"worker\", \"lua\", \"tick\")\n   end)\nend}",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "原始 coroutine 操作受现有运行时封装约束。WS 语言没有自动产生 NIO 驱动、网络协议或跨 VM 对象引用。"
+      ],
+      "sources": [
+        "https://www.lua.org/manual/5.5/#2.6"
+      ]
+    },
+    {
+      "id": "framework-shared-sdk",
+      "title": "共享数据与不透明原生类型",
+      "section": "框架规则",
+      "status": "limited",
+      "summary": "共享句柄、写句柄、快照和视图声明为原生 userdata；静态类型不替代租约与发布权限。",
+      "description": [
+        "SDK 通过 is userdata 区分原生对象与可自行构造的普通 table。handle:get 一次读取当前版本路径；snapshot:get 在固定版本内读取，多次读取和跨等待的一致性依赖快照租约。",
+        "WsSharedValue 为 nil、boolean、number、string 或 WsSharedView。处理标量时使用 is 缩窄类型。WsSharedView 首版保守建模为不透明类型，typed .ws 推荐通过 get 路径读取。",
+        "当前继承的 __index 声明也允许赋值，无法完整表达任意只读索引；因此 SDK 不声明视图的动态索引和迭代。原 Lua API 的这些操作仍存在，后续可在语言中加入真实只读视图规则。"
+      ],
+      "examples": [
+        {
+          "title": "固定版本读取一个标量",
+          "language": "ws",
+          "code": "local shared = require(\"ws.shared\")\nreturn {init=function()\n   local snapshot <close> = shared.open(\"config\"):snapshot()\n   local port = snapshot:get(\"server\", \"port\")\n   if port is number then print(port + 1) end\nend}",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "编译器不证明发布者权限、writer epoch、CAS 成功、快照未关闭或原生内存预算；这些仍由运行时验证。",
+        "userdata record 方法字段并非完整的不可变类型系统，不宣称已静态阻止所有句柄写入。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-conf-sdk",
+      "title": "配置默认值与类型化调用",
+      "section": "框架规则",
+      "status": "limited",
+      "summary": "conf.load 保留已有默认值覆盖语义；配置内容和重载仍在运行时读取与验证。",
+      "description": [
+        "conf.load(filename,obj,section1,sectionobj1,...) 更新已有默认值对象；编译器检查调用结构，实际 INI/YAML 解析、点路径覆盖、类型转换和 shared 发布在运行时完成。",
+        "ConfigFile 是框架拥有的 Lua 对象，SDK 暴露 get/reload/watch/publish/close 等方法。显式 F|nil 返回用 is F 缩窄后访问方法。",
+        "外部文件可能在编译后变化，编译器不会把配置值内联到 Lua，也不会证明任意 conf.parse 结果符合业务 record；使用 required/validate 及业务入口检查建立这种保证。"
+      ],
+      "examples": [
+        {
+          "title": "加载默认值或显式打开配置",
+          "language": "ws",
+          "code": "local conf = require(\"ws.conf\")\nlocal type T = require(\"ws.types\")\nreturn {init=function()\n   local defaults: table = {server={port=8000}}\n   local ok, err = conf.load(\"app.yaml\", defaults)\n   assert(ok, err)\n   local file, why = conf.open(\"app.yaml\", {format=\"yaml\"})\n   if file is T.WsConfigFile then\n      print(file:get(\"server\", \"port\"))\n      file:close()\n   else\n      error(why)\n   end\nend}",
+          "expect": "pass"
+        }
+      ],
+      "notes": [
+        "schema、只读数据和配置版本仍属于运行时边界；类型断言不能验证外部输入。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-ws-source-debugging",
+      "title": "WS来源快照、源码调试与统一插件",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "原始.ws与构建代一起封存，统一WS Language插件提供WS行断点、单步、捕获源码和只读变量。",
+      "description": [
+        "每个生成实现带.lua.wsmap二进制WSMP1，记录原始WS路径/完整字节、生成Lua SHA-256、生成行到WS行及source/compiler绑定区间。加载器校验并捕获后，显示来源使用该不可变版本，不重新读取当前磁盘WS。",
+        "source_map_kind=ws-source-map-v1。未知行用0表示，不猜测第1行；没有映射的纯类型行不自动移位。局部变量和表有界只读查看，编译器临时绑定依据明确来源过滤，保留同名用户变量；不执行__index、__tostring或任意evaluate。",
+        "安装一个WS Language VSIX即可同时获得语言工具和type=ws调试。launch可先build业务再拥有一个子进程；attach共享本机监听，多个外部ws独立连接。停止launch会话终止其子进程，分离外部attach只恢复与断开对应进程。",
+        "运行配置runtime.ws与测试清单ws.tests.ws使用可信控制面单文件profile，保留stdlib和lax边界；业务模块仍走严格check/build。生产配置的loadfile/dofile/require继续禁止.test.ws/_test.lua与ws.test，缓存和preload不能绕过。"
+      ],
+      "examples": [
+        {
+          "title": "构建WS示例和统一VSIX",
+          "language": "sh",
+          "code": "make examples vscode-extension\n# Install build/extensions/ws-language-0.1.0.vsix\n# Open examples/debugging/modules/demo/main.ws and set a mapped line breakpoint."
+        },
+        {
+          "title": "一个WS launch会话",
+          "language": "json",
+          "code": "{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS demo\",\"wsExecutable\":\"${workspaceFolder}/build/bin/ws\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}"
+        }
+      ],
+      "notes": [
+        "来源显示不授予导入权限；原始.ws入口根据真实map定位实现，不是直接改后缀。",
+        "当前支持行与绑定区间，不承诺完整列级/表达式映射、任意求值、写变量或活栈热更新。",
+        "稳定ScriptID/FunctionID/VarID和持久Cell热更新协议仍为后续设计。",
+        "WS日志上下文已映射原文件/行；profiler图表目前仍显示生成代码位置，完整采集/报告来源映射继续演进。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-test-profile",
+      "title": "测试编译模式与 ws.test",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "*.test.ws自动发现并隔离构建；测试可以互引，普通代码不能引用测试。",
+      "description": [
+        "测试统一命名*.test.ws，生成*.test.lua；普通源即使使用--test也不能引用测试文件或ws.test。测试文件可以require \"helper.test\"引用同包测试助手，仍执行module/public归属规则。生产也继续阻止旧*_test.ws/*_test.lua。",
+        "测试代码使用相同框架 SDK 和模块环境。测试模式只表示允许检查与生成测试源码，不会把测试能力加入普通生产 VM。实际运行仍交给 ws test/bench。",
+        "测试上下文的 eq/deep_eq/truthy/raises/defer/eventually 等方法有声明；_collect/_run 是内部执行 API，语言 SDK 为导出覆盖保留它们，但不作为推荐业务测试入口。",
+        "ws test/bench --project DIR自动发现所有*.test.ws，--module和--path筛选；保持suite/case API，普通table导出的helper跳过。无需先手动build，隔离产物放PROJECT/.ws-test。测试配置可使用ws.tests.ws补充fixture。默认终端汇总；--report-dir显式写HTML/JSON。"
+      ],
+      "examples": [
+        {
+          "title": "测试模式下的 suite",
+          "language": "ws",
+          "mode": "test",
+          "code": "local test = require(\"ws.test\")\nlocal type T = require(\"ws.types\")\nreturn test.suite({name=\"arithmetic\", cases={\n   test.case(\"addition\", function(t: T.WsTestContext)\n      t:eq(2 + 3, 5)\n   end),\n}, benchmarks={\n   test.bench(\"addition\", function(): integer return 2+3 end),\n}})",
+          "expect": "pass",
+          "entry": "arithmetic.test.ws"
+        }
+      ],
+      "notes": [
+        "测试回调可有被忽略或用于测量 sink 的返回值，但有返回值的匿名函数仍应写出其类型。",
+        "无case默认显示[no tests]成功；显式--filter没有匹配仍失败，避免拼写错误假绿。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-compiler-migration",
+      "title": "哪些检查已前移，哪些必须留在运行时",
+      "section": "设计与演进",
+      "status": "limited",
+      "summary": "前移确定性静态错误，保留依赖实时状态、资源和外部输入的运行时检查。",
+      "description": [
+        "已前移：已知依赖是否存在、导入路径歧义、package.wd 语法及私有包隔离、生产测试禁令、业务缺失全局、宏禁令、API 参数类型和参数数量、record 字段拼写，以及日志等级、当前消息协议等有限枚举值。",
+        "部分可检查：配置选项结构、RPC 顶层参数类别和函数返回形状。动态变参的日志键值配对、conf.load 分段配对、record 必填与空值并未得到完整证明；table 嵌套内容仍需运行时验证。",
+        "保留运行时：实际 VM 归属、实例存在与路由选择、MQ 容量和背压、超时及 yield 阶段、codec 环/深度/大小、共享发布权限与版本 CAS、租约释放、文件变化、故障恢复、诊断采集预算和外部配置验证。",
+        "后续可扩展：明确协议 schema 的类型化 RPC 代理、真正的只读视图、effect/yield标记和完整列/表达式源码映射。它们需要新的语言及运行时契约，首版不把候选设计写成已实现能力。"
+      ],
+      "examples": [],
+      "notes": [
+        "运行时校验不能因为编译器已有相似检查而移除；现有 Lua 程序、断言和动态输入仍可能到达原生接口。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "language-runtime-architecture-direction",
+      "title": "架构方向：WS 业务语言、自有运行时与 Lua 执行内核",
+      "section": "设计与演进",
+      "status": "planned",
+      "summary": "以 WS 作为唯一业务语言契约，WS自维护核心提供前端，Lua 继续作为内部执行内核；自有 WS 运行时承载服务能力、优化与未来受管理热更新。",
+      "description": [
+        "目标分层已确认：业务面向 WS 语言、ws.* API 和 WS 工具链编程；WS核心继承Teal的语法、类型检查与生成基础并由本项目维护；Lua 是内部执行后端。模块、消息、调度和状态的对外约定由 WS 定义，不由某个后端库或 Lua 内部对象布局直接定义。",
+        "当前自有 WS 服务运行时已实现 module/独立 VM、MQ、任务调度、共享数据和诊断等能力；后续运行时优化与受管理热更新继续由 WS 层及必要的执行内核适配承担。完整 managed VM、共享Cell、多代栈帧与状态迁移仍属规划，不能把这次架构决策解读为新执行内核或完整热更新已经可用。",
+        "保留显式 check/build 作为当前工作流。现阶段编译结果仍是 Lua 源码，运行/测试配置可用可信.ws，调试已按WSMP1的真实行映射使用原.ws和捕获版本；可见Lua产物仍是过渡的后端实现。后续继续完善列/表达式与稳定身份，本条目没有引入新的可用命令、API、字节码或IR契约。",
+        "Lua兼容分三层界定：普通语法尽量兼容 Lua 的表达式、控制流、table 和函数习惯，但 WS 的类型、包隔离、静态导入及默认值规则仍有效；既有 .lua 应用继续使用当前兼容运行路径，不自动获得 WS 静态证明；原生库通过明确声明、类型化封装和受控桥接接入 WS，具体桥接契约需继续设计。兼容不等于严格 WS 可以直接接受任意动态 Lua 源码。",
+        "后端内部沿用的 Lua C API 与原生模块仍受所绑定版本及构建约定约束，不承诺跨 Lua 版本的稳定 C ABI。外部 Lua/C 库也不自动获得全热更新：闭包、全局状态、userdata、外部资源及原生调用的生命周期必须按 WS 的兼容与迁移规则分别处理，这些规则尚未完整实现。",
+        "当前编译和运行链已保留原始.ws身份、WS字节快照及生成行/绑定来源，ws-source-map-v1由WSMP1绑定实际Lua摘要。未来仍须建立稳定ScriptID、FunctionID、VarID与多代执行身份，使旧帧/闭包对应真实版本；当前磁盘或单次TypeReport编号不能替代这些稳定身份。",
+        "未来被状态模型纳入持久化的共享Cell应在热更新时保留并复用已有值，不能通过重跑模块的默认初始化把持久状态覆盖为0、false、空串或nil。新Cell的初始值和显式迁移按后续状态协议决定；普通新函数调用产生的局部变量仍按 WS 声明规则初始化。哪些变量进入持久Cell及如何迁移，仍需独立设计，当前默认值实现没有这些热更新能力。"
+      ],
+      "examples": [],
+      "notes": [
+        "本条目是架构方向规划。可用语法、API、命令和产物格式仍以标为已实现的条目为准。",
+        "语言契约、服务运行时和执行内核是三个职责层次；演进时须同时维护WS语义、版本元数据、运行时生命周期与Lua后端适配。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "language-future-work",
+      "title": "尚未实现的语言与热更新能力",
+      "section": "设计与演进",
+      "status": "planned",
+      "summary": "将后续语言设计与当前可用能力明确分开。",
+      "description": [
+        "尚未实现：严格非空、合同/前后置条件、状态权限与线性所有权、强类型远端协议推断、Go 风格 chan、语言级 NIO、任意只读结构的完整静态表达、完整列级 source map，以及独立 WS 语义 LSP。",
+        "现有运行时的完整热更新仍处于独立实验模型阶段。增加 .ws 编译器不会自动替换活跃函数、迁移 upvalue、更新挂起栈帧或完成跨 module prepare/commit。",
+        "编译结果、依赖图和原始位置为未来热更新及工具链提供基础，但不能被解释为稳定函数 ID、热更新 ABI 或状态迁移方案已经落地。"
+      ],
+      "examples": [],
+      "notes": [
+        "后续新增语法或框架契约时，应同时更新本参考、SDK、编译器检查与编辑器支持。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-generation",
+      "title": "显式代码生成与*.gen.ws",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "显式ws gen发现--ws:gen命令和*.gen.ws工具；普通build/run不自动触发。",
+      "description": [
+        "真实代码行首的--ws:gen COMMAND ARGS为生成指令，可以有space/tab缩进，前缀必须精确且后接空白或行尾。字符串、长字符串、已有注释里的相同文本不作为任务；普通整数除法//仍是语言运算符。",
+        "普通check/build/test/config/run只把指令行视为注释，不执行。扫描与编译共用同一个词法helper；原WS文本与行列保存，WSMP1仍封存原始字节。",
+        "ws gen扫描项目.ws，--module/--path筛选，按module名、相对文件路径、源行号顺序执行。命令的cwd为源文件所在目录；分词后做一次环境展开，再以argv调用，不隐式启动shell，也不展开glob/管道/重定向。需要shell时显式写sh -c \"...\"。",
+        "源文件可无package.wd，指令任务此时module为空、public=false；有目录声明时沿用真实owner/public。WSFILE、WSLINE、WSMODULE、WSPACKAGE、WSROOT和DOLLAR提供任务上下文。首命令ws使用当前ws二进制，无需额外配置PATH。",
+        "保留无指令*.gen.ws的旧自动脚本执行；含指令的.gen.ws只执行其指令。能明确解析的ws run目标若同时是旧自动脚本，则抑制该旧自动任务，避免重复；用户明确写的多条命令不合并。",
+        "--list只列计划，--check验证指令参数并检查旧自动工具，不运行外部命令，也不保证外部工具或它生成的源码正确。任一任务失败停止后续；外部命令受墙钟、输出上限和取消监管，Luaheap限额仅对内置脚本工具适用。生成写入不承诺回滚。"
+      ],
+      "examples": [
+        {
+          "title": "业务WS中的生成指令与整数除法",
+          "language": "ws",
+          "code": "--ws:gen external-tool \"one argument\"\nlocal quotient = 13 // 5\nprint(quotient)",
+          "expect": "pass"
+        },
+        {
+          "title": "独立脚本的显式生成命令",
+          "language": "sh",
+          "code": "build/bin/ws gen --project examples/scripts --list --json\nbuild/bin/ws gen --project examples/scripts\nbuild/bin/ws run examples/scripts/hello.ws -- Alice"
+        }
+      ],
+      "notes": [
+        "这是WS定义的生成指令语法，不承诺完整兼容Go generate；当前不提供Go的-command别名或-run/-skip正则旗标。",
+        "命令来自用户显式运行的可信开发源码；可执行外部程序，不是操作系统沙箱。"
+      ],
+      "sources": [
+        "https://pkg.go.dev/cmd/go#hdr-Generate_Go_files_by_processing_source"
+      ]
+    },
+    {
+      "id": "framework-script-run",
+      "title": "独立脚本：ws run与script profile",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "自动严格检查并执行指定.ws，可读写文件、接收arg，保留调用cwd，不启动module。",
+      "description": [
+        "ws run FILE.ws直接执行顶层并忽略返回值；runtime.ws返回配置table也不会因此启动服务。要启动服务仍使用ws runtime.ws。允许普通.ws或.gen.ws，禁止测试/声明/metadata入口，普通脚本也不能导入测试或gen作为依赖。",
+        "没有--project时项目根为脚本所在目录，相对FILE基调用cwd；显式--project时相对FILE基该根，已有目录归属仍有效。缺根声明时在产物中合成public，不在源码旁写package.wd。",
+        "arg[0]是源脚本canonical绝对路径；文件后参数进入arg[1...]，可用--分隔。执行cwd仍为命令启动cwd；从--ws:gen启动时，cwd由生成指令先设为源文件目录。",
+        "script profile提供typed io/os文件操作、arg及标准纯库；不注册服务用ws.module/shared/test。用ws check/build --script或VSCode显式profile=script检查这些独立文件，不放宽生产server规则。",
+        "每次独立任务进程与VM，默认整任务30秒、执行Luaheap128MiB；stdin/stdout/stderr实时继承。编译失败不执行，信号与超时会终止进程组并回收；已经写入的文件不回滚。"
+      ],
+      "examples": [
+        {
+          "title": "可运行的独立脚本",
+          "language": "ws",
+          "profile": "run",
+          "entry": "hello.ws",
+          "code": "--ws:gen ws run $WSFILE generated\nlocal name: string = arg[1] or \"world\"\nprint(\"Hello, \" .. name)",
+          "expect": "pass"
+        },
+        {
+          "title": "运行与显式检查",
+          "language": "sh",
+          "code": "build/bin/ws run examples/scripts/hello.ws -- Alice\nbuild/bin/ws check --script --project examples/scripts hello.ws"
+        }
+      ],
+      "notes": [
+        "独立脚本是可信本机工具，不提供文件系统沙箱或进程RSS上限。",
+        "当前执行错误保留内部Lua错误文本；编译诊断具备原WS来源，不凭纯后缀制造错误映射。"
+      ],
+      "sources": []
+    }
+  ]
+}

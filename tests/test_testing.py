@@ -22,13 +22,13 @@ class TestingScenarios(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
         for name in ("app", "db", "other", "config", "__ws_test_driver"):
-            self.write(f"modules/{name}/package.lua", f'return {{module="{name}"}}\n')
+            self.write(f"modules/{name}/package.wd", f'return {{module="{name}"}}\n')
             self.write(f"modules/{name}/main.lua", "return {}\n")
         self.write("modules/app/main.lua", 'error("PRODUCTION_ENTRY_MUST_NOT_RUN_IN_UNIT")\n')
         self.write("modules/app/repository.lua", "return {price=1}\n")
         self.write("modules/app/logic.lua", 'local repo=require "repository";return {price=repo.price}\n')
         self.write("modules/other/secret.lua", "return {secret=99}\n")
-        self.write("modules/public/package.lua", "return {public=true}\n")
+        self.write("modules/public/package.wd", "return {public=true}\n")
         self.write("modules/public/utils.lua", "return {steal=function() return require 'app.repository' end,\n"
                    "mock=function(t) return t:mock_import('app.repository',{}) end}\n")
         self.runtime()
@@ -45,7 +45,7 @@ class TestingScenarios(unittest.TestCase):
         self.write("runtime.lua", 'return {source_root="modules",modules={' + modules +
                    '},shared=' + shared + ',start={{name="app"}}}\n')
 
-    def manifest(self, entries: str = '{file="app/tests.lua",mode="unit"}', *, defaults: str = "") -> None:
+    def manifest(self, entries: str = '{file="app/suite.test.lua",mode="unit"}', *, defaults: str = "") -> None:
         defaults = defaults or "timeout_ms=1000,boot_timeout_ms=1000,collect_timeout_ms=1000,cleanup_timeout_ms=600"
         self.write("ws.test.lua", 'return {runtime="runtime.lua",defaults={' + defaults + '},files={' + entries + '}}\n')
 
@@ -65,7 +65,7 @@ class TestingScenarios(unittest.TestCase):
         return json.loads((self.directory / "report/summary.json").read_text()), output
 
     def test_unit_uses_real_owner_and_default_does_not_write_report(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 local module=require "ws.module"
 return test.suite{name="owner",cases={test.case("private",function(t)
@@ -83,19 +83,36 @@ end)}}
         self.assertEqual(before, sorted(str(path.relative_to(self.directory)) for path in self.directory.rglob("*")))
         self.assertFalse(list(self.directory.rglob("summary.json")))
 
+    def test_ws_default_manifest_and_runtime_with_explicit_lua_priority_and_fallback(self) -> None:
+        self.write("modules/app/suite.test.lua", 'local test=require "ws.test";return test.suite{name="defaults",cases={test.case("defaults",function(t)t:eq(1,1)end)}}\n')
+        legacy_runtime = (self.directory / "runtime.lua").read_text()
+        self.write("runtime.ws", "local marker: integer = 1\n" + legacy_runtime)
+        self.write("runtime.lua", 'error("EXPLICIT_LEGACY_RUNTIME_SELECTED")\n')
+        implicit = 'return {files={{file="app/suite.test.lua",mode="unit"}}}\n'
+        self.write("ws.tests.ws", "local marker: string = 'ws'\n" + implicit)
+        result = subprocess.run([str(BINARY), "test"], cwd=self.directory, capture_output=True, text=True, timeout=12)
+        self.assertIn("1 passed", self.assert_status(result, 0))
+        self.assertIn("EXPLICIT_LEGACY_RUNTIME_SELECTED", self.assert_status(self.run_ws(), 2))
+        (self.directory / "ws.tests.ws").unlink()
+        (self.directory / "runtime.ws").unlink()
+        self.write("runtime.lua", legacy_runtime)
+        self.write("ws.test.lua", implicit)
+        result = subprocess.run([str(BINARY), "test"], cwd=self.directory, capture_output=True, text=True, timeout=12)
+        self.assertIn("1 passed", self.assert_status(result, 0))
+
     def test_list_and_filter_do_not_run_other_cases(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="selection",cases={
  test.case("one",function() print("RAN_ONE") end),
  test.case("two",function() error("RAN_TWO") end)}}\n''')
         output = self.assert_status(self.run_ws("--list"), 0)
-        self.assertIn("app/tests.lua::one", output)
+        self.assertIn("app/suite.test.lua::one", output)
         self.assertNotIn("RAN_ONE", output)
         self.assert_status(self.run_ws("--filter", "*::one"), 0)
         self.assert_status(self.run_ws("--filter", "*::does-not-exist"), 2)
 
     def test_mock_keeps_identity_and_preserves_private_permissions(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="imports",before_each=function(t)
     local replacement={price=12}
@@ -113,7 +130,7 @@ end)}}
         self.assert_status(self.run_ws(), 0)
 
     def test_mock_rejects_already_loaded_source_during_setup(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="late import",before_each=function(t)
     require "repository"
@@ -123,7 +140,7 @@ end,cases={test.case("loaded",function(t) t:eq(require("repository").price,1) en
         self.assert_status(self.run_ws(), 0)
 
     def test_swallowed_assertion_stays_failed_and_expected_error_passes(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="assertions",cases={
  test.case("sticky",function(t) pcall(function() t:eq(1,2) end);print("AFTER_CAUGHT_ASSERT") end),
@@ -138,7 +155,7 @@ return test.suite{name="assertions",cases={
         self.assertNotEqual(states["raises cannot hide assert"], "PASS")
 
     def test_before_failure_runs_after_and_all_defer_in_reverse_order(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="cleanup",before_each=function(t)
  t:defer(function() print("DEFER_FIRST") end)
@@ -155,7 +172,7 @@ cases={test.case("setup fails",function() print("BODY_MUST_NOT_RUN") end)}}
         self.assertIn("defer failure", output)
 
     def test_raw_comparison_and_rendering_do_not_call_metamethods(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 local effects=0
 local mt={__eq=function() effects=effects+1;return true end,
@@ -171,7 +188,7 @@ return test.suite{name="raw",after_each=function(t) t:eq(effects,0) end,
         self.assertEqual(states["raw deep"], "PASS")
 
     def test_skip_is_reported_without_overriding_earlier_failure(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="skip",cases={
  test.case("static",function() error("STATIC_SKIP_BODY") end,{skip="disabled"}),
@@ -186,7 +203,7 @@ return test.suite{name="skip",cases={
         self.assertNotEqual(states["failed then skipped"], "SKIP")
 
     def test_cpu_timeout_does_not_prevent_next_case(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="timeout",cases={
  test.case("loop",function() while true do end end,{timeout_ms=80}),
@@ -201,7 +218,7 @@ return test.suite{name="timeout",cases={
 
     def test_collection_loop_is_bounded(self) -> None:
         self.manifest(defaults="timeout_ms=100,boot_timeout_ms=1000,collect_timeout_ms=80,cleanup_timeout_ms=300")
-        self.write("modules/app/tests.lua", "while true do end\n")
+        self.write("modules/app/suite.test.lua", "while true do end\n")
         started = time.monotonic()
         output = self.assert_status(self.run_ws(), 1)
         self.assertLess(time.monotonic()-started, 5)
@@ -220,7 +237,7 @@ return test.suite{name="timeout",cases={
                 self.assertIn("TIMEOUT", result.stdout+result.stderr)
 
     def test_background_error_and_task_leak_are_failures(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 local module=require "ws.module"
 return test.suite{name="background",cases={
@@ -237,7 +254,7 @@ return test.suite{name="background",cases={
         self.assertEqual(report["results"][1]["status"], "LEAK")
 
     def test_case_processes_reset_globals_and_logger(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 local log=require "ws.log"
 return test.suite{name="isolation",cases={
@@ -253,7 +270,7 @@ return {init=function() module.sleep(1) end,dispatch=function(cmd)
         self.write("modules/app/main.lua", '''local module=require "ws.module"
 return {init=function() assert(module.call("db","lua","value")==17) end,
  dispatch=function(cmd) return module.call("db","lua",cmd)+1 end}\n''')
-        self.write("modules/__ws_test_driver/tests.lua", r'''
+        self.write("modules/__ws_test_driver/suite.test.lua", r'''
 local test=require "ws.test"
 local module=require "ws.module"
 return test.suite{name="RPC",cases={test.case("real rpc",function(t)
@@ -261,11 +278,11 @@ return test.suite{name="RPC",cases={test.case("real rpc",function(t)
  t:raises(function() module.call("app","lua","error") end,"HANDLER_ERROR")
 end)}}
 ''')
-        self.manifest('{file="__ws_test_driver/tests.lua",mode="integration",start={{name="db"},{name="app"}}}')
+        self.manifest('{file="__ws_test_driver/suite.test.lua",mode="integration",start={{name="db"},{name="app"}}}')
         self.assert_status(self.run_ws(), 0)
 
     def test_optional_report_escapes_error_and_print_cannot_fake_result(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="HTML",cases={test.case("unsafe <script>",function(t)
  print("PASS fake-result");t:fail("<script>alert('bad')</script>")
@@ -289,7 +306,7 @@ return {init=function()
  assert(ok,err);assert(file:publish("app_config"));assert(file:watch({interval_ms=10}))
 end}
 ''')
-        self.write("modules/__ws_test_driver/tests.lua", r'''
+        self.write("modules/__ws_test_driver/suite.test.lua", r'''
 local test=require "ws.test"
 local shared=require "ws.shared"
 return test.suite{name="reload",cases={test.case("watch",function(t)
@@ -302,14 +319,14 @@ return test.suite{name="reload",cases={test.case("watch",function(t)
  t:raises(function() t:write_file("../escape.yaml","bad") end)
 end)}}
 ''')
-        self.manifest('{file="__ws_test_driver/tests.lua",mode="integration",start={{name="config"}},'
+        self.manifest('{file="__ws_test_driver/suite.test.lua",mode="integration",start={{name="config"}},'
                       'files={{from="testdata/app.yaml",to="app.yaml"}}}')
         self.assert_status(self.run_ws(), 0)
         self.assertEqual((self.directory / "testdata/app.yaml").read_text(), "limit: 10\n")
         self.assertFalse((self.directory / "escape.yaml").exists())
 
     def test_benchmark_repeats_and_default_has_no_report(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 return test.suite{name="benchmark",before_each=function(t) t.subject=require "repository";print("BENCH_SETUP") end,
 benchmarks={test.bench("micro",function(t) return t.subject.price end,
@@ -325,7 +342,7 @@ benchmarks={test.bench("micro",function(t) return t.subject.price end,
             self.assertGreater(item["benchmark"]["ns_per_op"], 0)
 
     def test_micro_benchmark_rejects_async_side_effects(self) -> None:
-        self.write("modules/app/tests.lua", r'''
+        self.write("modules/app/suite.test.lua", r'''
 local test=require "ws.test"
 local module=require "ws.module"
 return test.suite{name="bad benchmark",benchmarks={test.bench("spawn",function()
@@ -336,7 +353,7 @@ end,{warmup_ms=0,measure_ms=5,repeats=1})}}
         self.assertNotIn("BACKGROUND_MUST_NOT_START", output)
 
     def test_production_cannot_require_test_library(self) -> None:
-        self.write("modules/ws/package.lua", "return {public=true}\n")
+        self.write("modules/ws/package.wd", "return {public=true}\n")
         self.write("modules/ws/test.lua", 'print("FORBIDDEN_LOCAL_TEST_LIBRARY_EXECUTED");return {}\n')
         self.write("modules/app/main.lua", 'local test=require "ws.test";return {}\n')
         result = subprocess.run([str(BINARY), "runtime.lua"], cwd=self.directory,
@@ -346,16 +363,16 @@ end,{warmup_ms=0,measure_ms=5,repeats=1})}}
         self.assertNotIn("FORBIDDEN_LOCAL_TEST_LIBRARY_EXECUTED", result.stdout)
 
     def test_test_and_bench_commands_allow_test_suffix_and_test_library(self) -> None:
-        self.write("modules/app/helper_test.lua", "return {value=42}\n")
-        self.write("modules/app/pricing_test.lua", r'''
+        self.write("modules/app/helper.test.lua", "return {value=42}\n")
+        self.write("modules/app/pricing.test.lua", r'''
 local test=require "ws.test"
-local helper=require "helper_test"
+local helper=require "helper.test"
 return test.suite{name="test suffix",cases={test.case("unit",function(t)
  t:eq(helper.value,42);print("TEST_SUFFIX_ALLOWED")
 end)},benchmarks={test.bench("micro",function() return helper.value end,
  {warmup_ms=0,measure_ms=1,repeats=1})}}
 ''')
-        self.manifest('{file="app/pricing_test.lua",mode="unit"}')
+        self.manifest('{file="app/pricing.test.lua",mode="unit"}')
         output = self.assert_status(self.run_ws(), 0)
         self.assertIn("TEST_SUFFIX_ALLOWED", output)
         self.assertIn("PASS", output)

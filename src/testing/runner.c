@@ -6,6 +6,7 @@
 #include "../loader/loader.h"
 #include "../message/codec.h"
 #include "../diagnostics/report.h"
+#include "../compiler/compiler.h"
 #include "lauxlib.h"
 #include "lualib.h"
 #include "ws_build.h"
@@ -40,7 +41,7 @@
 #endif
 
 enum { CONTROL_LIMIT = 16 * 1024 * 1024, LOG_LIMIT = 1024 * 1024,
-       FILE_LIMIT = 4 * 1024 * 1024, MAX_FILES = 1024, MAX_CASES = 10000 };
+       FILE_LIMIT = 4 * 1024 * 1024, MAX_FILES = 1024, MAX_CASES = 10000, MAX_SELECTORS = 128 };
 enum { FRAME_PHASE = 1, FRAME_RESULT = 2, FRAME_MAGIC = 0x57535431 };
 
 typedef struct FrameHeader { uint32_t magic, type, size; } FrameHeader;
@@ -48,9 +49,12 @@ typedef struct PhaseMessage { uint64_t budget_ms; char phase[24]; } PhaseMessage
 typedef struct Buffer { unsigned char *data; size_t size, capacity; } Buffer;
 typedef struct Options {
     const char *config, *filter, *report_dir, *profile, *profile_filter;
+    const char *project, *modules[MAX_SELECTORS], *paths[MAX_SELECTORS];
+    size_t module_count, path_count;
     uint64_t timeout_ms;
-    bool list, benchmark, require_complete;
+    bool list, benchmark, require_complete, config_explicit, filter_explicit;
 } Options;
+typedef struct Planning { const Options *options; int control_fd; } Planning;
 typedef struct Child {
     int exit_code, signal_number, result_ref;
     bool timeout, protocol_error, log_truncated;
@@ -247,8 +251,12 @@ static void set_hash(lua_State *L, int table, const char *name, int value, bool 
     set_string(L, table, name, text);
 }
 
-static void load_table(lua_State *L, const char *path) {
-    if (luaL_loadfilex(L, path, "t") != LUA_OK) lua_error(L);
+static void load_table(lua_State *L, const char *path, bool manifest) {
+    const char *base=strrchr(path,'/');base=base?base+1:path;
+    /* Only an explicit legacy test manifest may retain this reserved spelling.
+     * Production and ordinary runtime configuration guards remain unchanged. */
+    int status=manifest&&!strcmp(base,"ws.test.lua") ? luaL_loadfilex(L,path,"t") : ws_compiler_loadfile(L,path);
+    if (status != LUA_OK) lua_error(L);
     lua_call(L, 0, 1);
     luaL_checktype(L, -1, LUA_TTABLE);
     if (lua_getmetatable(L, -1)) luaL_error(L, "INVALID_TEST_CONFIG: plain table required");
@@ -302,23 +310,202 @@ static void add_fixture_files(lua_State *L, int spec, const char *directory) {
     lua_setfield(L, spec, "_files");
 }
 
+typedef struct TestSource { char path[PATH_MAX], owner[256]; } TestSource;
+typedef struct Discovery {
+    char root[PATH_MAX], output[PATH_MAX], error[1024];
+    TestSource files[MAX_FILES];
+    char entries[MAX_FILES][PATH_MAX], scopes[MAX_SELECTORS][PATH_MAX];
+    bool module_seen[MAX_SELECTORS];
+    size_t count, entry_count, scope_count;
+} Discovery;
+static bool discovery_error(Discovery *d, const char *code, const char *path) {
+    snprintf(d->error,sizeof d->error,"%s: %.900s",code,path); return false;
+}
+static bool discovery_join(Discovery *d, char out[PATH_MAX], const char *base, const char *path) {
+    return snprintf(out,PATH_MAX,"%s%s%s",base,*base?"/":"",path)<PATH_MAX || discovery_error(d,"TEST_PATH_TOO_LONG",path);
+}
+static bool path_prefix(const char *prefix, const char *path) {
+    size_t n=strlen(prefix);return !n || (!strncmp(prefix,path,n) && (!path[n] || path[n]=='/'));
+}
+static bool discovery_selected(const Discovery *d, const Options *o, const char *path, const char *owner) {
+    bool module=!o->module_count, scope=!d->scope_count;
+    for(size_t i=0;i<o->module_count;i++)if(!strcmp(o->modules[i],owner))module=true;
+    for(size_t i=0;i<d->scope_count;i++)if(path_prefix(d->scopes[i],path))scope=true;
+    return module&&scope;
+}
+static bool discover_directory(Discovery *d, const Options *o, const char *relative, unsigned depth) {
+    if(depth>64)return discovery_error(d,"TEST_DISCOVERY_LIMIT","directory depth exceeds 64");
+    char absolute[PATH_MAX];if(!discovery_join(d,absolute,d->root,relative))return false;
+    char metadata[PATH_MAX],metadata_relative[PATH_MAX];struct stat metadata_stat;
+    if(!discovery_join(d,metadata,absolute,"package.wd")||!discovery_join(d,metadata_relative,relative,"package.wd"))return false;
+    if(!lstat(metadata,&metadata_stat)){
+        char owner[256],package_directory[PATH_MAX],error[1024];
+        if(ws_loader_project_package(d->root,metadata_relative,owner,sizeof owner,package_directory,sizeof package_directory,error,sizeof error)){
+            snprintf(d->error,sizeof d->error,"%s",error);return false;
+        }
+        for(size_t i=0;i<o->module_count;i++)if(!strcmp(owner,o->modules[i]))d->module_seen[i]=true;
+    }else if(errno!=ENOENT)return discovery_error(d,"TEST_DISCOVERY_IO",metadata);
+    DIR *dir=opendir(absolute);if(!dir)return discovery_error(d,"TEST_DISCOVERY_IO",absolute);
+    bool ok=true;struct dirent *item;
+    for(;;){errno=0;item=readdir(dir);if(!item){if(errno)ok=discovery_error(d,"TEST_DISCOVERY_IO",absolute);break;}
+        if(item->d_name[0]=='.')continue;
+        char next[PATH_MAX],full[PATH_MAX];struct stat st;
+        if(!discovery_join(d,next,relative,item->d_name)||!discovery_join(d,full,d->root,next)){ok=false;break;}
+        if(lstat(full,&st)){ok=discovery_error(d,"TEST_DISCOVERY_IO",next);break;}
+        if(S_ISDIR(st.st_mode)){
+            if(item->d_name[0]=='.'||!strcmp(item->d_name,"build")||!strcmp(item->d_name,"vendor"))continue;
+            if(!discover_directory(d,o,next,depth+1)){ok=false;break;}
+        } else {
+            size_t n=strlen(next);if(n<8||strcmp(next+n-8,".test.ws"))continue;
+            if(!S_ISREG(st.st_mode)){ok=discovery_error(d,"TEST_DISCOVERY_SOURCE","test source must be a regular file");break;}
+            char owner[256],package_directory[PATH_MAX],error[1024];
+            if(ws_loader_project_package(d->root,next,owner,sizeof owner,package_directory,sizeof package_directory,error,sizeof error)){
+                snprintf(d->error,sizeof d->error,"%s",error);ok=false;break;
+            }
+            if(!discovery_selected(d,o,next,owner))continue;
+            if(!owner[0]){ok=discovery_error(d,"INVALID_TEST_OWNER",next);break;}
+            if(d->count==MAX_FILES){ok=discovery_error(d,"TEST_DISCOVERY_LIMIT","more than 1024 test files");break;}
+            snprintf(d->files[d->count].path,PATH_MAX,"%s",next);
+            snprintf(d->files[d->count].owner,256,"%s",owner);++d->count;
+        }
+    }
+    closedir(dir);return ok;
+}
+static int source_order(const void *left, const void *right) {return strcmp(((const TestSource *)left)->path,((const TestSource *)right)->path);}
+static void add_build_entry(lua_State *L, Discovery *d, const char *path) {
+    if(!relative_path(path))luaL_error(L,"INVALID_TEST_CONFIG: compilation entry must be project-relative");
+    for(size_t i=0;i<d->entry_count;i++)if(!strcmp(path,d->entries[i]))return;
+    if(d->entry_count==MAX_FILES||strlen(path)>=PATH_MAX)luaL_error(L,"TEST_DISCOVERY_LIMIT: compilation entries");
+    snprintf(d->entries[d->entry_count++],PATH_MAX,"%s",path);
+}
+
+/* Replace only the front-end planning input; collection/execution/reporting
+ * continue through the same immutable specs and watchdog processes below. */
+static void prepare_discovery(lua_State *L, const Planning *planning, int config, int runtime_config,
+                              bool synthetic, char project[PATH_MAX], char source_root[PATH_MAX]) {
+    config=lua_absindex(L,config);runtime_config=lua_absindex(L,runtime_config);
+    const Options *o=planning->options;
+    Discovery *d=lua_newuserdatauv(L,sizeof *d,0);memset(d,0,sizeof *d);
+    if(!realpath(o->project?o->project:".",d->root))luaL_error(L,"TEST_PROJECT: %s",strerror(errno));
+    struct stat root;if(stat(d->root,&root)||!S_ISDIR(root.st_mode))luaL_error(L,"TEST_PROJECT: expected directory");
+    snprintf(project,PATH_MAX,"%s",d->root);
+    for(size_t i=0;i<o->path_count;i++){
+        const char *input=o->paths[i];char requested[PATH_MAX],canonical[PATH_MAX];
+        if(strlen(input)>=PATH_MAX)luaL_error(L,"TEST_PATH_TOO_LONG");snprintf(requested,sizeof requested,"%s",input);
+        size_t size=strlen(requested);if(size>=4&&!strcmp(requested+size-4,"/...")){requested[size-4]=0;if(!requested[0])snprintf(requested,sizeof requested,".");}
+        char combined[PATH_MAX];if(requested[0]=='/')snprintf(combined,sizeof combined,"%s",requested);else path_join(L,combined,d->root,requested);
+        if(!realpath(combined,canonical)||!path_prefix(d->root,canonical))luaL_error(L,"TEST_PATH: selector must exist inside project");
+        const char *relative=canonical+strlen(d->root);if(*relative=='/')++relative;
+        snprintf(d->scopes[d->scope_count++],PATH_MAX,"%s",relative);
+    }
+    PhaseMessage phase={.budget_ms=30000};snprintf(phase.phase,sizeof phase.phase,"build");
+    if(!send_frame(planning->control_fd,FRAME_PHASE,&phase,sizeof phase))luaL_error(L,"TEST_CONTROL_IO");
+    if(!discover_directory(d,o,"",0))luaL_error(L,"%s",d->error);
+    for(size_t i=0;i<o->module_count;i++)if(!d->module_seen[i])luaL_error(L,"TEST_UNKNOWN_MODULE: %s",o->modules[i]);
+    qsort(d->files,d->count,sizeof d->files[0],source_order);
+    lua_getfield(L,runtime_config,"modules");if(lua_isnil(L,-1)){lua_pop(L,1);lua_newtable(L);lua_pushvalue(L,-1);lua_setfield(L,runtime_config,"modules");}
+    luaL_checktype(L,-1,LUA_TTABLE);int modules=lua_gettop(L);
+    lua_getfield(L,config,"files");int overrides=lua_gettop(L);size_t override_count=0;
+    if(!lua_isnil(L,overrides))override_count=dense_array(L,overrides,"files",MAX_FILES);
+    lua_newtable(L);int discovered=lua_gettop(L);
+    for(size_t i=0;i<d->count;i++){
+        TestSource *file=&d->files[i];int spec=0;
+        for(size_t j=1;j<=override_count;j++){
+            lua_rawgeti(L,overrides,(lua_Integer)j);luaL_checktype(L,-1,LUA_TTABLE);
+            const char *configured=string_field(L,-1,"file",NULL);
+            if(configured&&!strcmp(configured,file->path)){if(spec)luaL_error(L,"INVALID_TEST_CONFIG: duplicate discovered file override");spec=clone_data(L,-1);lua_remove(L,spec-1);spec=lua_gettop(L);}
+            else lua_pop(L,1);
+        }
+        if(!spec){lua_newtable(L);spec=lua_gettop(L);}
+        set_string(L,spec,"file",file->path);
+        set_string(L,spec,"_discovered_owner",file->owner);
+        lua_getfield(L,spec,"mode");bool no_mode=lua_isnil(L,-1);lua_pop(L,1);
+        if(no_mode)set_string(L,spec,"mode",!strcmp(file->owner,"__ws_test_driver")?"integration":"unit");
+        if(synthetic&&strcmp(file->owner,"__ws_test_driver")){
+            lua_getfield(L,modules,file->owner);
+            if(lua_isnil(L,-1)){lua_pop(L,1);lua_newtable(L);set_string(L,-1,"entry_script",file->path);lua_setfield(L,modules,file->owner);}else lua_pop(L,1);
+        }
+        add_build_entry(L,d,file->path);
+        lua_pushvalue(L,spec);lua_rawseti(L,discovered,(lua_Integer)i+1);lua_pop(L,1);
+    }
+    lua_pushvalue(L,discovered);lua_setfield(L,config,"files");
+    if(d->count){
+        /* Fixtures can call/spawn a configured module without requiring its
+         * source. Compile those entries too, but never execute their main. */
+        if(!synthetic){lua_pushnil(L);while(lua_next(L,modules)){
+            luaL_checktype(L,-1,LUA_TTABLE);const char *entry=string_field(L,-1,"entry_script",NULL);
+            if(entry)add_build_entry(L,d,entry);lua_pop(L,1);
+        }}
+        for(size_t i=0;i<d->count;i++){
+            lua_rawgeti(L,discovered,(lua_Integer)i+1);lua_getfield(L,-1,"replace");
+            if(lua_istable(L,-1)){lua_pushnil(L);while(lua_next(L,-2)){
+                luaL_checktype(L,-1,LUA_TTABLE);const char *entry=string_field(L,-1,"entry_script",NULL);
+                if(entry)add_build_entry(L,d,entry);lua_pop(L,1);
+            }}lua_pop(L,2);
+        }
+        if(!discovery_join(d,d->output,d->root,".ws-test"))luaL_error(L,"%s",d->error);
+        const char *entries[MAX_FILES];for(size_t i=0;i<d->entry_count;i++)entries[i]=d->entries[i];
+        char error[4096]="";int status=ws_compiler_build_project(d->root,d->output,entries,d->entry_count,"test",error,sizeof error);
+        if(status)luaL_error(L,"TEST_BUILD_FAILED: %s",error);
+        char current[PATH_MAX];path_join(L,current,d->output,"current");
+        if(!realpath(current,source_root))luaL_error(L,"TEST_BUILD_OUTPUT: %s",strerror(errno));
+    }else snprintf(source_root,PATH_MAX,"%s",d->root);
+    lua_pop(L,4); /* discovered, overrides, modules, Discovery userdata */
+}
+
 static int prepare_plan(lua_State *L) {
-    const char *manifest_path = luaL_checkstring(L, 1);
+    const Planning *planning=lua_touserdata(L,1);
+    const Options *options=planning->options;
     char manifest[PATH_MAX], directory[PATH_MAX], runtime_path[PATH_MAX], source_root[PATH_MAX];
-    if (!realpath(manifest_path, manifest)) return luaL_error(L, "TEST_CONFIG: %s", strerror(errno));
-    snprintf(directory, sizeof directory, "%s", manifest); directory_of(directory);
-    load_table(L, manifest); int config = lua_gettop(L);
+    char project[PATH_MAX];if(!realpath(options->project?options->project:".",project))return luaL_error(L,"TEST_PROJECT: %s",strerror(errno));
+    char default_manifest[PATH_MAX];path_join(L,default_manifest,project,"ws.tests.ws");
+    if(!options->config&&access(default_manifest,F_OK)!=0)path_join(L,default_manifest,project,"ws.test.lua");
+    const char *manifest_path=options->config?options->config:default_manifest;
+    bool has_config=options->config_explicit||access(manifest_path,F_OK)==0;
+    if(has_config){
+        if(!realpath(manifest_path,manifest))return luaL_error(L,"TEST_CONFIG: %s",strerror(errno));
+        snprintf(directory,sizeof directory,"%s",manifest);directory_of(directory);
+        load_table(L,manifest,true);
+    }else{
+        snprintf(manifest,sizeof manifest,"%s",project);snprintf(directory,sizeof directory,"%s",project);
+        lua_newtable(L);
+    }
+    int config = lua_gettop(L);
     lua_getfield(L, config, "seed");
     lua_Integer seed = lua_isnil(L, -1) ? 1 : luaL_checkinteger(L, -1);
     if (seed < 0 || seed > INT32_MAX) return luaL_error(L, "INVALID_TEST_CONFIG: seed must be 0..2147483647");
     lua_pop(L, 1);
-    const char *runtime = string_field(L, config, "runtime", "runtime.lua");
-    resolve_path(L, runtime_path, directory, runtime);
-    load_table(L, runtime_path); int runtime_config = lua_gettop(L);
+    const char *runtime = string_field(L, config, "runtime", NULL);
+    if (!runtime && has_config) {
+        char ws_runtime_path[PATH_MAX];int n=snprintf(ws_runtime_path,sizeof ws_runtime_path,"%s/runtime.ws",directory);
+        if(n>0&&(size_t)n<sizeof ws_runtime_path&&access(ws_runtime_path,F_OK)==0)runtime="runtime.ws";
+        else {path_join(L,ws_runtime_path,directory,"runtime.lua");if(access(ws_runtime_path,F_OK)==0)runtime="runtime.lua";}
+    }
+    bool synthetic=runtime==NULL;
+    if(runtime){resolve_path(L,runtime_path,directory,runtime);load_table(L,runtime_path,false);}
+    else {snprintf(runtime_path,sizeof runtime_path,"%s",project);lua_newtable(L);}
+    int runtime_config = lua_gettop(L);
     char runtime_directory[PATH_MAX]; snprintf(runtime_directory, sizeof runtime_directory, "%s", runtime_path); directory_of(runtime_directory);
-    resolve_path(L, source_root, runtime_directory, string_field(L, runtime_config, "source_root", "."));
+    lua_getfield(L,config,"files");bool explicit_files=!lua_isnil(L,-1);lua_pop(L,1);
+    bool discovery=options->project||options->module_count||options->path_count||!explicit_files;
+    if(discovery)prepare_discovery(L,planning,config,runtime_config,synthetic,project,source_root);
+    else{
+        if(synthetic)return luaL_error(L,"INVALID_TEST_CONFIG: explicit files require runtime configuration");
+        lua_getfield(L, config, "source_root");
+        if (!lua_isnil(L, -1)) resolve_path(L, source_root, directory, luaL_checkstring(L, -1));
+        else resolve_path(L, source_root, runtime_directory, string_field(L, runtime_config, "source_root", "."));
+        lua_pop(L, 1);
+    }
     set_string(L, runtime_config, "source_root", source_root);
     lua_getfield(L, runtime_config, "modules"); luaL_checktype(L, -1, LUA_TTABLE); int modules = lua_gettop(L);
+    lua_getfield(L,config,"files");size_t planned_count=dense_array(L,-1,"files",MAX_FILES);lua_pop(L,1);
+    if(!planned_count){
+        /* There is no executable generation to capture. In particular, never
+         * treat the source project (and its hidden build cache) as Lua output. */
+        lua_newtable(L);int empty=lua_gettop(L);
+        set_string(L,empty,"manifest",manifest);set_integer(L,empty,"random_seed",(uint64_t)seed);
+        lua_newtable(L);lua_setfield(L,empty,"specs");return 1;
+    }
     char loader_error[1024];
     WsLoader *loader = ws_loader_create(source_root, "__ws_test_plan", loader_error, sizeof loader_error);
     if (!loader) return luaL_error(L, "%s", loader_error);
@@ -329,7 +516,7 @@ static int prepare_plan(lua_State *L) {
     lua_newtable(L); int output = lua_gettop(L);
     lua_getfield(L, config, "files"); luaL_checktype(L, -1, LUA_TTABLE); int files = lua_gettop(L);
     size_t count = dense_array(L, files, "files", MAX_FILES);
-    if (!count || count > MAX_FILES) { ws_loader_destroy(loader); return luaL_error(L, "INVALID_TEST_CONFIG: files must contain 1..1024 entries"); }
+    if (count > MAX_FILES) { ws_loader_destroy(loader); return luaL_error(L, "INVALID_TEST_CONFIG: too many test files"); }
     for (size_t i = 1; i <= count; ++i) {
         lua_rawgeti(L, files, (lua_Integer)i); luaL_checktype(L, -1, LUA_TTABLE);
         int original = lua_gettop(L);
@@ -347,6 +534,15 @@ static int prepare_plan(lua_State *L) {
         }
         const char *captured_owner = ws_loader_source_owner(loader, file);
         if (!captured_owner) { ws_loader_destroy(loader); return luaL_error(L, "INVALID_TEST_OWNER: %s", file); }
+        const char *identity=ws_loader_display_relative(loader,file);
+        size_t identity_length=identity?strlen(identity):0;
+        if(identity_length>=3&&!strcmp(identity+identity_length-3,".ws")&&
+           (identity_length<8||strcmp(identity+identity_length-8,".test.ws"))){
+            ws_loader_destroy(loader);
+            return luaL_error(L,"INVALID_TEST_SOURCE_NAME: WS suite entries must use *.test.ws");
+        }
+        const char *discovered_owner=string_field(L,spec,"_discovered_owner",NULL);
+        if(discovered_owner&&strcmp(discovered_owner,captured_owner)){ws_loader_destroy(loader);return luaL_error(L,"SOURCE_CHANGED: package owner changed during test compilation");}
         char owner[96]; snprintf(owner, sizeof owner, "%s", captured_owner);
         if (!strcmp(mode, "integration") && strcmp(owner, "__ws_test_driver")) {
             ws_loader_destroy(loader); return luaL_error(L, "INVALID_TEST_OWNER: integration requires __ws_test_driver");
@@ -499,7 +695,7 @@ static bool nonblocking(int fd) {
 }
 
 static int phase_order(const char *phase) {
-    if (!strcmp(phase, "boot")) return 1;
+    if (!strcmp(phase, "boot") || !strcmp(phase,"build")) return 1;
     if (!strcmp(phase, "body") || !strcmp(phase, "execute")) return 2;
     if (!strcmp(phase, "cleanup")) return 3;
     return 0;
@@ -540,7 +736,7 @@ static bool consume_control(lua_State *L, Buffer *buffer, Child *result,
 }
 
 static Child run_child(lua_State *L, int spec_ref, const char *phase, const char *case_name,
-                       const char *manifest, uint64_t initial_ms, uint64_t overall_ms) {
+                       const Options *planning_options, uint64_t initial_ms, uint64_t overall_ms) {
     Child result = {.exit_code = -1, .result_ref = LUA_NOREF};
     snprintf(result.phase, sizeof result.phase, "%s", phase);
     int control[2], output[2];
@@ -559,11 +755,12 @@ static Child run_child(lua_State *L, int spec_ref, const char *phase, const char
         if (dup2(output[1], STDOUT_FILENO) < 0 || dup2(output[1], STDERR_FILENO) < 0) _exit(2);
         close(output[1]);
         (void)fcntl(control[1], F_SETFD, FD_CLOEXEC);
-        if (manifest) {
+        if (planning_options) {
             lua_State *planning = luaL_newstate();
             if (!planning) _exit(2);
             luaL_openlibs(planning);
-            lua_pushcfunction(planning, prepare_plan); lua_pushstring(planning, manifest);
+            Planning request={.options=planning_options,.control_fd=control[1]};
+            lua_pushcfunction(planning, prepare_plan); lua_pushlightuserdata(planning,&request);
             if (lua_pcall(planning, 1, 1, 0) != LUA_OK) {
                 const char *error = lua_tostring(planning, -1);
                 error_result(planning, "ERROR", error ? error : "planning error");
@@ -655,14 +852,15 @@ static bool parse_positive(const char *text, uint64_t *number) {
 }
 
 static void usage(bool benchmark) {
-    fprintf(stdout, "Usage: ws %s [--config FILE] [--list] [--filter GLOB] [--timeout-ms N]\n"
+    fprintf(stdout, "Usage: ws %s [--project DIR] [--module NAME] [--path DIR_OR_FILE]\n"
+                    "          [--config FILE] [--list] [--filter GLOB] [--timeout-ms N]\n"
                     "          [--report-dir DIR] [--profile runtime|lua-samples|calls]\n"
                     "          [--profile-filter GLOB] [--require-complete-profile]\n"
                     "Reports are disabled unless --report-dir is specified.\n", benchmark ? "bench" : "test");
 }
 
 static bool parse_options(int argc, char **argv, bool benchmark, Options *options) {
-    *options = (Options){.config = "ws.test.lua", .filter = "*", .benchmark = benchmark};
+    *options = (Options){.filter = "*", .benchmark = benchmark};
     for (int i = 0; i < argc; ++i) {
         const char *a = argv[i];
         if (!strcmp(a, "--help") || !strcmp(a, "-h")) { usage(benchmark); return false; }
@@ -670,8 +868,17 @@ static bool parse_options(int argc, char **argv, bool benchmark, Options *option
         if (!strcmp(a, "--require-complete-profile")) { options->require_complete = true; continue; }
         if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", a); return false; }
         const char *value = argv[++i];
-        if (!strcmp(a, "--config")) options->config = value;
-        else if (!strcmp(a, "--filter")) options->filter = value;
+        if (!strcmp(a, "--config")) {options->config = value;options->config_explicit=true;}
+        else if (!strcmp(a,"--project")) options->project=value;
+        else if (!strcmp(a,"--module")) {
+            if(!*value||strlen(value)>80||strspn(value,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=strlen(value)||options->module_count==MAX_SELECTORS){fputs("invalid --module selector\n",stderr);return false;}
+            options->modules[options->module_count++]=value;
+        }
+        else if (!strcmp(a,"--path")) {
+            if(!*value||options->path_count==MAX_SELECTORS){fputs("invalid --path selector\n",stderr);return false;}
+            options->paths[options->path_count++]=value;
+        }
+        else if (!strcmp(a, "--filter")) {options->filter = value;options->filter_explicit=true;}
         else if (!strcmp(a, "--report-dir")) options->report_dir = value;
         else if (!strcmp(a, "--profile")) options->profile = value;
         else if (!strcmp(a, "--profile-filter")) options->profile_filter = value;
@@ -902,7 +1109,9 @@ int ws_testing_main(int argc, char **argv, int benchmark) {
     add_environment(L, summary, &options);
     lua_newtable(L); int results = lua_gettop(L);
     uint64_t started = monotonic_ms();
-    Child planning = run_child(L, LUA_NOREF, "planning", NULL, options.config, 5000, 5000);
+    /* Trusted config still has its original five-second planning deadline.
+     * Discovery announces the separate bounded build phase before compiling. */
+    Child planning = run_child(L, LUA_NOREF, "planning", NULL, &options, 5000, 35000);
     if (planning.timeout || planning.protocol_error || planning.exit_code != 0 || planning.result_ref == LUA_NOREF) {
         (void)add_child_result(L, results, &planning, "<planning>", &options);
         lua_pushvalue(L, results); lua_setfield(L, summary, "results");
@@ -1006,8 +1215,11 @@ int ws_testing_main(int argc, char **argv, int benchmark) {
     set_integer(L, summary, "selected", selected); set_integer(L, summary, "passed", passed);
     set_integer(L, summary, "failed", failed); set_integer(L, summary, "skipped", skipped);
     lua_pushvalue(L, results); lua_setfield(L, summary, "results");
-    int exit_code = infrastructure ? 2 : failed ? 1 : !selected ? 2 : incomplete_profile ? 3 : 0;
-    if (!selected && !failed) fputs("NO_TESTS: filter selected no cases\n", stderr);
+    int exit_code = infrastructure ? 2 : failed ? 1 : !selected&&options.filter_explicit ? 2 : incomplete_profile ? 3 : 0;
+    if (!selected && !failed) {
+        if(options.filter_explicit)fputs("NO_TESTS: filter selected no cases\n",stderr);
+        else puts("[no tests]");
+    }
     if (!options.list) printf("ws %s: %zu passed, %zu failed, %zu skipped\n", options.benchmark ? "bench" : "test", passed, failed, skipped);
     if (options.report_dir && !ws_report_write(L, summary, options.report_dir)) { fputs("REPORT_IO: could not write report\n", stderr); exit_code = 2; }
     else if (options.report_dir) printf("Report: %s/index.html\n", options.report_dir);

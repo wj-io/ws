@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "ws", "request": "launch", "name": "WS: Debug WS example",
+      "wsProgram": "${workspaceFolder}/examples/debugging/runtime.ws",
+      "wsExecutable": "${workspaceFolder}/build/bin/ws",
+      "cwd": "${workspaceFolder}",
+      "project": "${workspaceFolder}/examples/debugging/modules",
+      "buildBeforeLaunch": true,
+      "buildOutput": "${workspaceFolder}/build/examples/debugging"
+    },
+    { "type": "ws", "request": "attach", "name": "WS: Start shared debug listener" }
+  ]
+}

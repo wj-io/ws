@@ -1,0 +1,1155 @@
+{
+  "system": "WS 调试系统",
+  "module": "WS源码调试与VSCode",
+  "description": "原始WS快照/行映射、只读变量、本机多进程会话及统一WS Language插件；兼容Lua调试。",
+  "entries": [
+    {
+      "id": "ws-debug-cli",
+      "name": "ws --debug-connect / --debug-wait",
+      "signature": "ws [--debug-connect PATH [--debug-wait]] CONFIG.ws|CONFIG.lua",
+      "category": "命令行",
+      "summary": "让当前 ws 主动连接 VSCode 的本机统一监听入口。",
+      "description": [
+        "先在WS Language执行WS: Start Debug Listener，再将本机Unix socket传给多个ws；每个进程有独立会话。WSMP1把断点/栈/捕获源码定位到原.ws；旧Lua仍可调试。暂停当前ws全部业务任务，不影响其他进程。",
+        "--debug-wait 在 source_root 与 module 声明解析之后、任何业务 VM 创建之前等待 attach/configurationDone，因而可以提前安装启动断点。未带该选项则业务正常启动，极短任务可能在 IDE 完成初始化前结束。",
+        "暂停期间冻结当前 ws 的 RPC timeout、sleep 与自动重启逻辑时钟；日志限流汇总、mute 到期、日志配置watch和已启用管理入口继续使用真实时钟。disconnect、IDE关闭或连接失效会脱离并恢复业务，terminateDebuggee 不会终止业务。 runtime的disconnect不杀业务进程；统一插件launch拥有自己启动的子进程，停止会话时会单独终止它，外部attach不杀进程。"
+      ],
+      "params": [
+        {
+          "name": "--debug-connect PATH",
+          "type": "path",
+          "required": false,
+          "description": "必需连接一个调用用户拥有、权限不包含group/other位的 Unix socket（推荐0600）；仅本机POSIX实现，连接最多等待3秒。",
+          "default": "不启动调试，不安装 LINE hook"
+        },
+        {
+          "name": "--debug-wait",
+          "type": "flag",
+          "required": false,
+          "description": "必须同时指定 --debug-connect；等待 IDE 完成配置后才加载业务。",
+          "default": "false"
+        },
+        {
+          "name": "CONFIG.ws / CONFIG.lua",
+          "type": "path",
+          "required": true,
+          "description": "可信运行配置；WS由控制面编译，业务代先构建，source_root规则不变。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "成功运行0；业务错误1；参数、调试socket不安全或连接失败2。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_SOCKET_MUST_BE_OWNER_ONLY",
+          "description": "路径不是socket、属主不同、权限过宽或不存在。"
+        },
+        {
+          "code": "DEBUG_CONNECT_FAILED",
+          "description": "连接失败；退出2。"
+        },
+        {
+          "code": "DAP_ACTIVE",
+          "description": "调试连接有效时在线profiler不可启动。"
+        },
+        {
+          "code": "SOURCE_CONTENT_ENCODING / SOURCE_CONTENT_LIMIT",
+          "description": "调试器文本查看仅接受有效UTF-8且不超过512KiB的捕获源码；原始二进制字节仍保存在不可变来源映射中。拒绝本次source请求，不伪造源码或输出非法DAP JSON。"
+        }
+      ],
+      "notes": [
+        "只支持原生 DAP：initialize、launch/attach、configurationDone、disconnect、threads、stackTrace、scopes、variables、source、setBreakpoints、pause、continue、next、stepIn、stepOut；setExceptionBreakpoints只返回空集合。",
+        "无条件精确行断点应用于所有捕获了该相对路径的 VM；不做行号自动重定位。条件、命中次数和logpoint返回verified:false；任意evaluate、赋值、异常断点、远程TCP调试、原生C栈单步均未实现。",
+        "暂停和断点依靠Lua行/指令hook；长时间不返回的原生C函数不能被调试器抢占。调试和profiler互斥。",
+        "WS的source.path使用map保留的原始WS绝对路径，source请求返回本VM原始快照；兼容Lua使用其规范路径。符号链接workspace应使用规范化路径（例如macOS /private/var 而不是 /var 别名）。",
+        "只读变量通过raw访问获取，不运行__index/__tostring/finalizer；table分页每次最多200，深度最多12，查找最多10000键，字符串/名称显示有界截断，超长table key不创建嵌套引用。",
+        "每连接最多1024协程、512帧、4096变量引用、512源码引用、512断点；超出容量不会无限增长。帧/变量引用仅当前stop有效，continue或VM关闭后失效；source引用是当前VM捕获版本，重启后旧引用失效，单个源码响应上限512KiB。",
+        "暂停检查会按需预留少量Lua栈槽。固定Lua5.5.1的lua_checkstack在此路径不抛错、不触发业务GC或finalizer；可扩容原生栈，失败以DEBUG_STACK_RESERVE_FAILED拒绝该次读取。",
+        "source_map_kind=ws-source-map-v1按真实生成行表映射，未知行0；纯类型或未映射行不自动重定位。行表不是完整Proto有效PC表，verified不保证该行一定触发执行hook。局部变量/表只读展示，编译器临时绑定按显式来源区间过滤，不按前缀隐藏用户变量；Lua优化后未暴露的const值不伪造，不提供完整列/表达式映射或活栈热更新。"
+      ],
+      "examples": [
+        {
+          "title": "构建后让外部WS连接统一监听",
+          "language": "sh",
+          "code": "python3 tools/build_examples.py --only debugging\n# VSCode: WS: Start Debug Listener\nbuild/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
+        }
+      ],
+      "status": "implemented",
+      "source": "src/main.c",
+      "language": "Shell"
+    },
+    {
+      "id": "vscode-debug-listener",
+      "name": "VSCode: WS Debug Listener",
+      "signature": "WS: Start Debug Listener / WS: Stop Debug Listener; type=\"ws\", request=\"attach\"",
+      "category": "IDE 集成",
+      "summary": "一个VSCode监听入口接纳多个独立ws会话。",
+      "description": [
+        "安装一个WS Language VSIX即可使用语言工具与调试；在可信本机POSIX工作区启动权限0600监听，每个外部ws连接创建一个独立attach会话。",
+        "Stop Debug Listener关闭监听和当前连接，外部进程恢复运行；不会自动杀死或重启这些进程。WS launch会话的子进程所有权另见launch条目。",
+        "VSCode需1.85+，不支持Windows命名管道、远程TCP或任意evaluate/赋值。可选旧WS Lua Debug/type=ws-lua保留兼容，并与WS扩展在同一宿主共享监听。"
+      ],
+      "params": [
+        {
+          "name": "wsLanguage.debugSocketPath",
+          "type": "string",
+          "required": false,
+          "default": "空：兼容旧wsLuaDebug.socketPath，再复用宿主监听或默认UID socket",
+          "description": "本机绝对Unix socket路径，最多103个UTF-8字节；不能覆盖已有路径。切换配置前先停止监听。"
+        },
+        {
+          "name": "type",
+          "type": "\"ws\"",
+          "required": true,
+          "description": "统一WS调试器；旧ws-lua仅兼容入口。"
+        },
+        {
+          "name": "request",
+          "type": "\"attach\"",
+          "required": true,
+          "description": "启动共享监听，由外部ws主动连接；不spawn进程。"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false,
+          "default": "WS: Listen for processes",
+          "description": "会话配置显示名；各连接独立生成PID会话名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "调试会话",
+          "type": "VSCode DebugSession",
+          "description": "每个连接独立会话；Stop Listener关闭全部会话，单会话disconnect只影响该进程。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "已有路径/无权限/非法路径",
+          "description": "监听启动失败并显示错误，不删除已有文件。"
+        },
+        {
+          "code": "握手或容量超限",
+          "description": "握手最大8KiB、10秒超时；最多32个连接/会话，超限关闭该连接。"
+        }
+      ],
+      "notes": [
+        "make vscode-extension生成统一ws-language-0.1.0.vsix及可选兼容Lua扩展，不需安装两个插件才能调试WS。",
+        "新旧扩展共享宿主监听，新连接优先WS类型，已有Lua会话不变；socket不同不会静默替换。",
+        "源码来自所属VM的不可变WS快照，暂停变量只读；业务stdout/stderr不挤入DAP协议。"
+      ],
+      "examples": [
+        {
+          "title": "接受多个独立进程",
+          "language": "json",
+          "code": "{\"version\":\"0.2.0\",\"configurations\":[{\"type\":\"ws\",\"request\":\"attach\",\"name\":\"WS: Listen for processes\"}]}"
+        },
+        {
+          "title": "构建和连接",
+          "language": "sh",
+          "code": "python3 tools/build_examples.py --only debugging\nbuild/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
+        }
+      ],
+      "status": "implemented",
+      "source": "extensions/ws-language/package.json",
+      "language": "VSCode"
+    },
+    {
+      "id": "c-debugger-types",
+      "name": "WsDebugger",
+      "signature": "typedef struct WsDebugger WsDebugger;",
+      "category": "C 内部调试",
+      "summary": "持有单进程调试连接和受限控制 state。",
+      "description": [
+        "对象独占一个已连接Unix socket、独立JSON控制Lua state、固定有界收发缓冲与一块运行时扩展内存。业务VM不归其所有，不会关闭业务Lua state。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "WsDebugger *",
+          "type": "opaque handle",
+          "description": "connect分配，destroy释放，不能复制所有权。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "WsDebugger *debugger = NULL;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-request",
+      "name": "WsDebuggerRequest",
+      "signature": "typedef int (*WsDebuggerRequest)(void *context, lua_State *L, const char *command, int args);",
+      "category": "C 内部调试",
+      "summary": "在受保护控制state中构造只读DAP响应体。",
+      "description": [
+        "回调仅在ws_debugger_poll的保护调用中执行；args是控制state中绝对table索引。成功推入一个可JSON序列化plain table并返回1；失败只能向控制state抛Lua错误，不能执行业务Lua或metamethod。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "poll原样传入的借用上下文。"
+        },
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "调试器独立控制state，不是业务VM；仅本次回调有效。"
+        },
+        {
+          "name": "command",
+          "type": "const char *",
+          "required": true,
+          "description": "本次请求的命令，借用到回调返回。"
+        },
+        {
+          "name": "args",
+          "type": "int",
+          "required": true,
+          "description": "绝对参数table索引。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "成功1，且栈顶是JSON body。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "控制Lua错误",
+          "description": "转换为success:false响应；控制OOM/非法包导致脱离并恢复业务。"
+        }
+      ],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "static int inspect(void *ctx, lua_State *L, const char *command, int args) {\n    (void)ctx; (void)command; (void)args; lua_newtable(L); return 1;\n}"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-connect",
+      "name": "ws_debugger_connect",
+      "signature": "WsDebugger *ws_debugger_connect(const char *path, const char *configuration, bool wait, char *error, size_t capacity)",
+      "category": "C 内部调试",
+      "summary": "连接IDE并发送有界握手。",
+      "description": [
+        "校验Unix socket的调用用户属主和owner-only权限；非阻塞连接最多等待3秒。内部state和握手字符串均在受保护边界初始化，不加载第三方调试模块。",
+        "握手是 WSDBG1 {\"pid\":number,\"configuration\":string,\"protocol\":1} 后跟换行（不含额外空行），最大8KiB。之后是标准Content-Length DAP JSON，不与stdout或业务日志混用。"
+      ],
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "NUL结尾本机socket路径，须小于sockaddr_un.sun_path容量。"
+        },
+        {
+          "name": "configuration",
+          "type": "const char * | NULL",
+          "required": true,
+          "description": "启动配置路径，握手原样复制；NULL用空字符串。"
+        },
+        {
+          "name": "wait",
+          "type": "bool",
+          "required": true,
+          "description": "是否等configurationDone。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "失败写入错误文本，调用方提供可写缓冲。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error容量，含结尾NUL；建议256字节以上。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger * | NULL",
+          "description": "成功转交独占所有权；失败清理已分配资源并返回NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_OUT_OF_MEMORY / DEBUG_HELLO_FAILED",
+          "description": "有界资源分配或握手编码失败。"
+        },
+        {
+          "code": "DEBUG_SOCKET_PATH_TOO_LONG / DEBUG_SOCKET_MUST_BE_OWNER_ONLY / DEBUG_CONNECT_FAILED",
+          "description": "地址/权限/连接错误。"
+        }
+      ],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "char error[256];\nWsDebugger *d = ws_debugger_connect(path, config, true, error, sizeof error);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-destroy",
+      "name": "ws_debugger_destroy",
+      "signature": "void ws_debugger_destroy(WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "关闭连接并释放全部调试资源。",
+      "description": [
+        "允许NULL；关闭socket和控制state，释放extension及native收发缓冲。不释放业务VM；宿主必须先退出暂停循环和停止使用所有借用指针。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger *",
+          "required": true,
+          "description": "connect 创建的独占调试连接；允许 NULL 的查询返回关闭状态，其他参数按各接口说明。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "ws_debugger_destroy(d); d = NULL;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-poll",
+      "name": "ws_debugger_poll",
+      "signature": "void ws_debugger_poll(WsDebugger *debugger, void *context, WsDebuggerRequest request)",
+      "category": "C 内部调试",
+      "summary": "owner线程非阻塞处理最多32个DAP请求。",
+      "description": [
+        "flush有界响应队列，接收/校验Content-Length请求，保护执行控制分派与回调，支持碎片及连续包。连接丢失、解析错误、超限或5秒不完整包/输出阻塞会脱离。",
+        "initialize返回capabilities；attach响应后发送initialized事件；configurationDone解除wait。continue/next/stepIn/stepOut要求stop且有效threadId，disconnect恢复业务并发送响应后关闭；普通错误只返回success:false。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger *",
+          "required": true,
+          "description": "connect 创建的独占调试连接；允许 NULL 的查询返回关闭状态，其他参数按各接口说明。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "回调借用上下文，poll期间有效。"
+        },
+        {
+          "name": "request",
+          "type": "WsDebuggerRequest",
+          "required": true,
+          "description": "非NULL，处理运行时检查与断点；不保存此指针。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "INVALID_DAP_* / JSON_* / DAP_*_LIMIT",
+          "description": "非法协议/资源超限脱离；已有业务恢复。"
+        },
+        {
+          "code": "notStopped / INVALID_THREAD / UNSUPPORTED_REQUEST",
+          "description": "请求响应success:false，连接保持可用。"
+        }
+      ],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "ws_debugger_poll(d, runtime_context, inspect);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-connected",
+      "name": "ws_debugger_connected",
+      "signature": "bool ws_debugger_connected(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "连接仍有效，NULL返回false。",
+      "description": [
+        "连接仍有效，NULL返回false。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "bool",
+          "description": "连接仍有效，NULL返回false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "bool value = ws_debugger_connected(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-waiting",
+      "name": "ws_debugger_waiting",
+      "signature": "bool ws_debugger_waiting(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "连接有效且尚待configurationDone，NULL返回false。",
+      "description": [
+        "连接有效且尚待configurationDone，NULL返回false。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "bool",
+          "description": "连接有效且尚待configurationDone，NULL返回false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "bool value = ws_debugger_waiting(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-stopped",
+      "name": "ws_debugger_stopped",
+      "signature": "bool ws_debugger_stopped(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "当前有效连接暂停全部业务，NULL返回false。",
+      "description": [
+        "当前有效连接暂停全部业务，NULL返回false。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "bool",
+          "description": "当前有效连接暂停全部业务，NULL返回false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "bool value = ws_debugger_stopped(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-pause-requested",
+      "name": "ws_debugger_pause_requested",
+      "signature": "bool ws_debugger_pause_requested(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "已configurationDone且收到了pause请求，NULL返回false。",
+      "description": [
+        "已configurationDone且收到了pause请求，NULL返回false。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "bool",
+          "description": "已configurationDone且收到了pause请求，NULL返回false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "bool value = ws_debugger_pause_requested(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-step",
+      "name": "ws_debugger_step",
+      "signature": "int ws_debugger_step(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "当前步进模式：0 continue、1 next、2 stepIn、3 stepOut；关闭返回0。",
+      "description": [
+        "当前步进模式：0 continue、1 next、2 stepIn、3 stepOut；关闭返回0。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "int",
+          "description": "当前步进模式：0 continue、1 next、2 stepIn、3 stepOut；关闭返回0。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "int value = ws_debugger_step(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-step-thread",
+      "name": "ws_debugger_step_thread",
+      "signature": "int ws_debugger_step_thread(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "最新continue/步进threadId；NULL返回0，脱离后旧值无执行意义。",
+      "description": [
+        "最新continue/步进threadId；NULL返回0，脱离后旧值无执行意义。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "int",
+          "description": "最新continue/步进threadId；NULL返回0，脱离后旧值无执行意义。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "int value = ws_debugger_step_thread(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-hook-mask",
+      "name": "ws_debugger_hook_mask",
+      "signature": "int ws_debugger_hook_mask(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "连接有效时LUA_MASKLINE|LUA_MASKCOUNT，否则0。",
+      "description": [
+        "连接有效时LUA_MASKLINE|LUA_MASKCOUNT，否则0。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "int",
+          "description": "连接有效时LUA_MASKLINE|LUA_MASKCOUNT，否则0。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "int value = ws_debugger_hook_mask(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-ws-debugger-hook-count",
+      "name": "ws_debugger_hook_count",
+      "signature": "int ws_debugger_hook_count(const WsDebugger *debugger)",
+      "category": "C 内部调试",
+      "summary": "连接有效时10000条Lua指令，否则0。",
+      "description": [
+        "连接有效时10000条Lua指令，否则0。 不分配、不访问业务VM，不yield。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "const WsDebugger * | NULL",
+          "required": true,
+          "description": "借用调试器；NULL返回关闭/0状态。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "int",
+          "description": "连接有效时10000条Lua指令，否则0。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "int value = ws_debugger_hook_count(d);\n(void)value;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-stop",
+      "name": "ws_debugger_stop",
+      "signature": "void ws_debugger_stop(WsDebugger *debugger, int thread_id, const char *reason)",
+      "category": "C 内部调试",
+      "summary": "发送当前WS全部线程已停止的事件。",
+      "description": [
+        "仅在连接有效且完成configurationDone时生效。设置stopped、清除pause/step，发送stopped事件，allThreadsStopped=true；本函数不阻塞，宿主必须自行进入只处理控制请求的暂停循环并冻结逻辑时钟。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger *",
+          "required": true,
+          "description": "connect 创建的独占调试连接；允许 NULL 的查询返回关闭状态，其他参数按各接口说明。"
+        },
+        {
+          "name": "thread_id",
+          "type": "int",
+          "required": true,
+          "description": "当前已登记的正数DAP协程ID。"
+        },
+        {
+          "name": "reason",
+          "type": "const char *",
+          "required": true,
+          "description": "DAP原因，运行时使用breakpoint、step、pause；调用期借用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "控制OOM/输出失败",
+          "description": "脱离连接；宿主循环查询stopped即可恢复。"
+        }
+      ],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "ws_debugger_stop(d, thread_id, \"breakpoint\");"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-exited",
+      "name": "ws_debugger_exited",
+      "signature": "void ws_debugger_exited(WsDebugger *debugger, int code)",
+      "category": "C 内部调试",
+      "summary": "正常退出前尽力发送exited与terminated事件。",
+      "description": [
+        "仅向当前IDE连接写事件，不退出/关闭任何业务进程。不保证IDE在进程退出前读完所有事件。NULL或已脱离时无操作。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger *",
+          "required": true,
+          "description": "connect 创建的独占调试连接；允许 NULL 的查询返回关闭状态，其他参数按各接口说明。"
+        },
+        {
+          "name": "code",
+          "type": "int",
+          "required": true,
+          "description": "进程预期退出码，通常0/1/2。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "ws_debugger_exited(d, exit_code);\nws_debugger_destroy(d);"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-debugger-extension",
+      "name": "ws_debugger_extension",
+      "signature": "void *ws_debugger_extension(WsDebugger *debugger, size_t size)",
+      "category": "C 内部调试",
+      "summary": "延迟创建一块有界owner线程扩展存储。",
+      "description": [
+        "首次调用calloc(size)，后续返回相同地址，不调整容量。运行时固定使用sizeof(RuntimeDebug)，保存无所有权的co/module元信息和有界断点/ref表；不强持业务Lua对象。"
+      ],
+      "params": [
+        {
+          "name": "debugger",
+          "type": "WsDebugger *",
+          "required": true,
+          "description": "connect 创建的独占调试连接；允许 NULL 的查询返回关闭状态，其他参数按各接口说明。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "固定扩展大小，字节，0至8MiB；同一对象后续必须传同一大小。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "storage",
+          "type": "void * | NULL",
+          "description": "零初始化独占块，借用至destroy；失败NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL",
+          "description": "无debugger、超过8MiB或calloc失败。"
+        }
+      ],
+      "notes": [
+        "内部原型，不是业务 Lua API；仅由当前 ws owner 线程调用，不得跨线程访问控制 Lua state 或业务 VM。",
+        "独立控制 Lua 16MiB；收发包体最大1MiB、头8KiB，未完成包或输出阻塞5秒后脱离并恢复业务。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "void *state = ws_debugger_extension(d, sizeof(MyDebugState));\n(void)state;"
+        }
+      ],
+      "status": "internal",
+      "source": "src/debugger/debugger.h",
+      "language": "C"
+    },
+    {
+      "id": "c-loader-source-content",
+      "name": "ws_loader_source_content",
+      "signature": "const char *ws_loader_source_content(const WsLoader *loader, const char *path_or_tag, size_t *length)",
+      "category": "C 内部调试",
+      "summary": "读取当前VM不可变捕获版本的原始Lua文本。",
+      "description": [
+        "只查询loader捕获数据，不读当前磁盘、不调用Lua、不改变package归属或加载权限。允许精确chunk tag或source_root相对文件路径；package声明文件不返回。返回值与长度均以原始字节计，不保证UTF-8。"
+      ],
+      "params": [
+        {
+          "name": "loader",
+          "type": "const WsLoader * | NULL",
+          "required": true,
+          "description": "仍存活的loader，NULL视为未知。"
+        },
+        {
+          "name": "path_or_tag",
+          "type": "const char * | NULL",
+          "required": true,
+          "description": "精确tag或根相对路径，不做磁盘realpath；NULL视为未知。"
+        },
+        {
+          "name": "length",
+          "type": "size_t * | NULL",
+          "required": false,
+          "description": "可选输出指针；未知时置0，成功写原始字节数。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [
+        {
+          "name": "bytes",
+          "type": "const char * | NULL",
+          "description": "借用至loader销毁；空文件可返回非NULL且length=0，调用者不得写入/释放。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "owner线程使用，零分配；VM重启若更换loader则旧指针不可继续使用。"
+      ],
+      "examples": [
+        {
+          "title": "调用示例",
+          "language": "c",
+          "code": "size_t size;\nconst char *text = ws_loader_source_content(loader, \"worker/main.lua\", &size);\n/* text belongs to loader; use the explicit size. */"
+        }
+      ],
+      "status": "internal",
+      "source": "src/loader/loader.h",
+      "language": "C"
+    },
+    {
+      "id": "vscode-ws-launch",
+      "name": "VSCode: WS launch",
+      "signature": "{type:\"ws\", request:\"launch\", wsProgram, wsExecutable?, cwd?, project?, buildBeforeLaunch?, buildOutput?}",
+      "category": "IDE 集成",
+      "summary": "在统一WS Language插件中预构建业务并启动一个由该会话拥有的WS进程。",
+      "description": [
+        "wsProgram是可信运行配置.ws（兼容.lua），由运行时控制面编译/执行；project仅指定业务源码构建根，不替换配置或改写source_root。设置project默认预构建，构建失败不启动业务。",
+        "一个launch只产生一个真实调试会话，不额外创建第二个attach。插件使用参数数组和shell:false启动进程，自动连接本机监听；运行时DAP的launch握手与attach具有相同连接配置作用。",
+        "停止或分离launch会话会终止本会话拥有的子进程：先SIGTERM，1秒后未退出则SIGKILL；等待连接最多10秒，失败也终止。外部attach无此所有权，分离只恢复并断开。"
+      ],
+      "params": [
+        {
+          "name": "type",
+          "type": "\"ws\"",
+          "required": true,
+          "description": "统一WS调试器标识。"
+        },
+        {
+          "name": "request",
+          "type": "\"launch\"",
+          "required": true,
+          "description": "由插件启动并拥有一个进程。"
+        },
+        {
+          "name": "wsProgram",
+          "type": "string",
+          "required": true,
+          "description": "可信runtime.ws或兼容.lua，相对路径基于工作区；无工作区须用绝对路径。支持VSCode正常变量替换。"
+        },
+        {
+          "name": "wsExecutable",
+          "type": "string",
+          "required": false,
+          "default": "wsLanguage.compilerPath",
+          "description": "可执行文件名/路径；显式相对路径基于cwd，设置来源相对路径基于project。无shell展开，不接收拼接命令。"
+        },
+        {
+          "name": "cwd",
+          "type": "string",
+          "required": false,
+          "default": "wsProgram所在目录",
+          "description": "子进程工作目录；相对值基于工作区目录。影响业务相对日志输出等进程路径。"
+        },
+        {
+          "name": "project",
+          "type": "string",
+          "required": false,
+          "default": "未指定",
+          "description": "业务编译源码根，相对值基于工作区；指定后默认先构建。"
+        },
+        {
+          "name": "buildBeforeLaunch",
+          "type": "boolean",
+          "required": false,
+          "default": "有project时true，否则false",
+          "description": "显式true但无project时使用wsLanguage.projectRoot或工作区根；采用当前server/test profile与插件请求超时。"
+        },
+        {
+          "name": "buildOutput",
+          "type": "string",
+          "required": false,
+          "default": "wsLanguage.buildOutput或project/.ws-build",
+          "description": "预构建输出根，相对值基于project。运行配置source_root必须指向其current，不自动修改配置。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "debug session / child process",
+          "type": "VSCode DebugSession / OS process",
+          "description": "一个独立会话和其拥有的子进程；launch stdout/stderr合计最多显示2MiB，截断明确标记，业务初始化是否完成由应用输出/状态判断。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "工作区/配置无效",
+          "description": "未信任、路径/字段无效或不可执行文件时不启动。"
+        },
+        {
+          "code": "预构建失败/超时",
+          "description": "取消过期请求并拒绝启动；不把旧产物当本次构建成功。"
+        },
+        {
+          "code": "连接超时/业务退出",
+          "description": "记录退出/诊断并结束对应会话；不影响其他进程调试。"
+        }
+      ],
+      "notes": [
+        "断点/栈使用ws-source-map-v1映射到原.ws，source请求返回VM捕获版本，变量只读。没有任意evaluate、赋值、异常断点或完整列级映射。",
+        "示例先用统一构建脚本生成约定目录，再launch；自定义project/buildOutput时保持运行配置与产物对应。"
+      ],
+      "examples": [
+        {
+          "title": "启动已构建的WS示例",
+          "language": "json",
+          "code": "{\"version\":\"0.2.0\",\"configurations\":[{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS example\",\"wsExecutable\":\"${workspaceFolder}/build/bin/ws\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}]}"
+        },
+        {
+          "title": "准备全部示例",
+          "language": "sh",
+          "code": "make examples\n# Install build/extensions/ws-language-0.1.0.vsix, then launch the WS configuration."
+        }
+      ],
+      "status": "implemented",
+      "language": "VSCode",
+      "source": "extensions/ws-language/package.json"
+    },
+    {
+      "id": "vscode-ws-language-tools",
+      "name": "VSCode: WS语言命令与配置",
+      "signature": "wsLanguage.check / wsLanguage.build; wsLanguage.* settings",
+      "category": "IDE 集成",
+      "summary": "同一插件提供.ws/.wd高亮、保存检查、构建和离线SDK提示。",
+      "description": [
+        "Check Current File先保存当前本地WS实现/声明，再调用ws check --json；Build Project保存工作区文件后调用ws build --json。没有工作区、保存失败、编译器不可用或不受信任时报告错误。",
+        "检查已保存磁盘内容，编辑时取消过期子进程和旧诊断；保存事件按debounce合并。每个请求有外层进程超时，与编译器内部Lua预算不同。无需额外安装Teal LSP或系统tl。",
+        "SDK提示支持简单文件级local别名require，复杂赋值/遮蔽时停止推断，由真实编译器判定；不是完整LSP，不承诺任意用户符号推导、重命名或完整语义跳转。"
+      ],
+      "params": [
+        {
+          "name": "wsLanguage.compilerPath",
+          "type": "string",
+          "required": false,
+          "default": "\"ws\"",
+          "description": "WS executable name on PATH, or absolute/workspace-relative executable path. Used for compilation and default debug launch. Arguments are never interpreted by a shell."
+        },
+        {
+          "name": "wsLanguage.debugSocketPath",
+          "type": "string",
+          "required": false,
+          "default": "\"\"",
+          "description": "Absolute local Unix socket path, at most 103 UTF-8 bytes. Empty honors wsLuaDebug.socketPath, then reuses this host's listener or the default ws-lua-debug UID path. Shared with the optional Lua compatibility extension; stop before changing it."
+        },
+        {
+          "name": "wsLanguage.buildOutput",
+          "type": "string",
+          "required": false,
+          "default": "\"\"",
+          "description": "Build output directory. Empty uses the compiler default .ws-build inside the project; relative paths resolve from projectRoot."
+        },
+        {
+          "name": "wsLanguage.profile",
+          "type": "string",
+          "required": false,
+          "default": "\"server\"",
+          "description": "Compiler capability profile. test explicitly passes --test and allows test-only sources and ws.test; production builds should use server. 仅允许server, test。"
+        },
+        {
+          "name": "wsLanguage.projectRoot",
+          "type": "string",
+          "required": false,
+          "default": "\"\"",
+          "description": "Directory passed to ws --project. Empty uses the file's workspace folder; relative paths are resolved inside that folder."
+        },
+        {
+          "name": "wsLanguage.checkOnSave",
+          "type": "boolean",
+          "required": false,
+          "default": "true",
+          "description": "Check a saved local .ws implementation or .wd declaration using the WS compiler."
+        },
+        {
+          "name": "wsLanguage.debounceMs",
+          "type": "integer",
+          "required": false,
+          "default": "500",
+          "description": "Delay in milliseconds before automatic saved-file checks; rapid saves are coalesced. 范围100..10000毫秒。"
+        },
+        {
+          "name": "wsLanguage.timeoutMs",
+          "type": "integer",
+          "required": false,
+          "default": "30000",
+          "description": "Terminate compiler requests that exceed this duration in milliseconds. 范围1000..300000毫秒。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "diagnostics/build output",
+          "type": "VSCode diagnostics/output",
+          "description": "消费schema_version=1 JSON，UTF-8字节列转换为编辑器UTF-16；SDK虚拟路径映射到包内.wd，成功build显示output_directory。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "请求取消/超时",
+          "description": "终止对应编译子进程，过期结果不覆盖新编辑状态。"
+        },
+        {
+          "code": "不受信任/虚拟工作区",
+          "description": "不启动可执行编译器；不把工作区配置当作任意shell命令。"
+        },
+        {
+          "code": "编译器JSON无效/退出失败",
+          "description": "显示调用错误或源码诊断，不伪造成功。"
+        }
+      ],
+      "notes": [
+        "compilerPath只表示文件名/路径，不接受附带参数、~或shell/环境展开。",
+        "仅test profile显式传--test；文件名本身不会自动授予测试API权限。",
+        "安装统一ws-language VSIX即可包含调试；旧Lua兼容扩展为可选。"
+      ],
+      "examples": [
+        {
+          "title": "设置项目编译器",
+          "language": "json",
+          "code": "{\"wsLanguage.compilerPath\":\"/absolute/path/to/build/bin/ws\",\"wsLanguage.projectRoot\":\"examples/demo/modules\",\"wsLanguage.buildOutput\":\"../../../build/examples/demo\",\"wsLanguage.profile\":\"server\",\"wsLanguage.checkOnSave\":true}"
+        },
+        {
+          "title": "生成插件",
+          "language": "sh",
+          "code": "make vscode-extension\n# Install build/extensions/ws-language-0.1.0.vsix"
+        }
+      ],
+      "status": "implemented",
+      "language": "VSCode",
+      "source": "extensions/ws-language/package.json"
+    }
+  ]
+}

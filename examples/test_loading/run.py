@@ -18,21 +18,27 @@ def main() -> int:
     binary = args.binary.resolve()
     if not binary.is_file():
         parser.error(f"ws binary not found: {binary}; run make first")
+    subprocess.run(["python3", "tools/build_examples.py", "--binary", str(binary),
+                    "--only", "test_loading"], cwd=ROOT, check=True, timeout=90)
 
     scenarios = [
-        ("生产 require 拒绝测试代码", [f"{EXAMPLE}/runtime.lua"], 0,
-         ["PRODUCTION_GUARDS_OK", "TEST_SOURCE_FORBIDDEN", "TEST_MODE_REQUIRED"]),
-        ("生产入口拒绝测试文件", [f"{EXAMPLE}/bad_entry.lua"], 1,
-         ["TEST_SOURCE_FORBIDDEN"]),
-        ("启动配置拒绝测试文件", [f"{EXAMPLE}/support/startup_test.lua"], 1,
-         ["TEST_SOURCE_FORBIDDEN"]),
-        ("启动配置拒绝 ws.test", [f"{EXAMPLE}/bad_config_import.lua"], 1,
+        ("生产编译拒绝测试 API", ["check", "--project", f"{EXAMPLE}/bad_sources/test_api"], 1,
          ["TEST_MODE_REQUIRED"]),
-        ("配置标准加载器与缓存检查", [f"{EXAMPLE}/config_helpers.lua"], 0,
+        ("生产编译拒绝测试助手", ["check", "--project", f"{EXAMPLE}/bad_sources/test_helper"], 1,
+         ["TEST_SOURCE_FORBIDDEN"]),
+        ("生产加载普通入口", [f"{EXAMPLE}/runtime.ws"], 0,
+         ["PRODUCTION_GUARDS_OK"]),
+        ("生产入口拒绝测试文件", [f"{EXAMPLE}/bad_entry.ws"], 1,
+         ["TEST_SOURCE_FORBIDDEN"]),
+        ("启动配置拒绝测试文件", [f"{EXAMPLE}/support/startup.test.ws"], 1,
+         ["TEST_SOURCE_FORBIDDEN"]),
+        ("启动配置拒绝 ws.test", [f"{EXAMPLE}/bad_config_import.ws"], 1,
+         ["TEST_MODE_REQUIRED"]),
+        ("配置标准加载器与缓存检查", [f"{EXAMPLE}/config_helpers.ws"], 0,
          ["CONFIG_GUARDS_OK", "PRODUCTION_GUARDS_OK"]),
-        ("测试执行器允许同一测试文件", ["test", "--config", f"{EXAMPLE}/ws.test.lua"], 0,
+        ("测试执行器允许同一测试文件", ["test", "--project", f"{EXAMPLE}/modules", "--config", f"{EXAMPLE}/ws.tests.ws"], 0,
          ["2 passed, 0 failed", "测试模式允许测试助手"]),
-        ("基准执行器允许测试助手", ["bench", "--config", f"{EXAMPLE}/ws.test.lua"], 0,
+        ("基准执行器允许测试助手", ["bench", "--project", f"{EXAMPLE}/modules", "--config", f"{EXAMPLE}/ws.tests.ws"], 0,
          ["1 passed, 0 failed", "读取测试助手"]),
     ]
     failed = 0

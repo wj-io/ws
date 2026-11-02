@@ -1,0 +1,1144 @@
+{
+  "system": "WS 语言编译系统",
+  "module": "编译命令、产物与内部入口",
+  "description": "WS 0.1 使用本项目维护的WS编译器核心（从Teal正式fork），将.ws编译为Lua 5.5；提供静态检查、受控构建和可追溯生成物，完整热更新仍未实现。",
+  "entries": [
+    {
+      "id": "language-cli-check",
+      "name": "ws check",
+      "signature": "ws check [--project DIR] [--test | --gen | --script] [--json] [--timeout-ms N] [--max-memory-mb N] [--] [FILE.ws|FILE.wd ...]",
+      "category": "命令行",
+      "summary": "在独立编译控制 VM 中检查 WS 源码和依赖，不写构建目录，不执行业务入口。",
+      "description": [
+        "编译器来自单个ws可执行文件内嵌的WS自维护核心、规则层和SDK，无需安装Teal或Lua。核心位于src/compiler/core，私有namespace为ws.compiler.core.*；当前profile为ws-0.1，目标Lua5.5。Teal仅是保留来源，当前类型语义继承已有行为，不因此获得严格非空。",
+        "先对项目内 .ws、.wd 和 package.wd 进行两次有界捕获并比较，再检查依赖图。显式 FILE 相对 --project，绝对 FILE 必须位于规范化项目根内；不能使用 .. 跨目录或符号链接源码。项目根、输出根及捕获文件路径必须是有效 UTF-8；源码内容仍按字节捕获。",
+        "省略FILE时按profile选择：server排除*.test.ws、*.gen.ws及旧*_test.ws；test包含测试但排除gen；gen只选*.gen.ws。生成脚本仅由ws gen显式执行。可显式检查.wd纯声明；旧.d.ws拒绝；package.wd是保留的受限目录声明，不能作为类型或值导入。旧package.lua要求迁移。",
+        "检查涵盖 WS语法/继承的类型规则、包边界、受限全局、静态导入、宏禁令和生产测试禁令。即使有警告也可以成功；任何错误都会阻止成功报告和可执行输出。检查阶段会生成并解析候选 Lua 以验证目标语法，但不写磁盘产物。",
+        "可信运行/测试配置.ws由独立ws-config-0.1控制面profile编译，保留标准库和Lua兼容宽松边界，不等于本命令的严格业务类型检查。导入不会在配置编译阶段执行，后续执行受生产配置加载策略控制。"
+      ],
+      "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "required": false,
+          "default": ".（进程工作目录）",
+          "description": "必须存在的目录，先转为 realpath；后续相对 FILE 均基于此目录。源码需通过最近的 package.wd 声明 module 所有者或 public。"
+        },
+        {
+          "name": "FILE.ws / FILE.wd ...",
+          "type": "path[]",
+          "required": false,
+          "default": "server默认普通.ws，test包含测试，gen只选*.gen.ws入口",
+          "description": "可重复的检查入口，顺序保留。相对路径基于项目根，允许开头 ./；路径必须安全且存在于捕获快照。显式 .wd 入口仅检查声明。"
+        },
+        {
+          "name": "--test",
+          "type": "flag",
+          "required": false,
+          "default": "false（production）",
+          "description": "测试编译模式；只有*.test.ws调用者可引用测试文件和ws.test，普通源不能借该模式越界。生成*.test.lua，不执行测试。与--gen互斥。"
+        },
+        {
+          "name": "--json",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "stdout输出机器报告；解析前预扫描--之前的--json，因此参数错误也使用JSON。帮助始终是文本。成功build才含output_directory。"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "required": false,
+          "default": "10000",
+          "description": "编译 Lua 阶段墙钟预算，单位毫秒，100..60000。指令 hook 每10000条指令检查；不保证抢占原生函数或限制所有文件系统操作耗时。"
+        },
+        {
+          "name": "--max-memory-mb N",
+          "type": "integer",
+          "required": false,
+          "default": "128",
+          "description": "编译控制 VM 的 Lua 分配器配额，16..1024；名称为 mb，实际每单位按1024×1024字节计算。不是整个进程 RSS 或原生捕获/输出内存配额。"
+        },
+        {
+          "name": "--",
+          "type": "delimiter",
+          "required": false,
+          "default": "继续解析选项",
+          "description": "其后参数全部作为 FILE，不再识别选项；可用于以 - 开头的相对文件名。"
+        },
+        {
+          "name": "--help / -h",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "打印文本用法并退出0，不捕获项目；即使此前指定 --json，也输出帮助文本。"
+        },
+        {
+          "name": "--version",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "打印当前WS核心、语言与来源版本并退出0，不捕获项目；与--json合用时返回language、language_version、compiler_build_id、target_lua、default_initialization，以及compiler_core、core_version、core_origin、teal_base、teal_commit；core_origin为{repository,commit,version}，其余为字符串。版本对象不含success或diagnostics。"
+        },
+        {
+          "name": "--gen",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "严格生成工具编译profile；默认选择*.gen.ws，可用typed io/os文件操作。只检查/构建，不执行工具；不能导入业务原生ws模块、测试或其他gen入口，与--test互斥。实际执行请用ws gen。"
+        },
+        {
+          "name": "--script",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "严格独立脚本run profile，允许普通.ws或.gen.ws入口和工具I/O/arg；无根声明时只在产物合成public。与--test/--gen互斥，不执行源码或生成指令。默认输出.ws-run。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：检查通过，或成功打印帮助/版本；1：源码、类型或 WS 规则诊断；2：调用参数、路径、I/O、超时、资源或内部生成失败。"
+        },
+        {
+          "name": "JSON / 文本报告",
+          "type": "stdout / stderr",
+          "description": "普通调用的机器格式见编译 JSON 报告。检查成功时 JSON 包含 build_id 和候选 files 清单，但没有发布 output_directory，也没有磁盘 generation。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "COMPILER_ARGUMENT",
+          "description": "未知选项、缺少值、数值越界或在 check 中使用 --out；退出2。"
+        },
+        {
+          "code": "COMPILER_PROJECT_IO / COMPILER_ENTRY_*",
+          "description": "项目根不存在或非目录，入口路径越界或格式无效；退出2。入口未捕获或声明规则错误也可能由前端报告为退出1的源码诊断。"
+        },
+        {
+          "code": "COMPILER_PATH_ENCODING",
+          "description": "项目根、输出根或捕获文件路径包含非法 UTF-8 字节；退出2，不发布产物。失败 JSON 将无法表示的字节替换为 Unicode 替换字符。"
+        },
+        {
+          "code": "TYPE_ERROR / SYNTAX_ERROR / IMPORT_NOT_ALLOWED / TEST_MODE_REQUIRED",
+          "description": "源码图不满足类型、语法、私有包或测试模式规则；退出1。完整 code 以报告为准。"
+        },
+        {
+          "code": "DECLARATION_EXTENSION_RENAMED",
+          "description": "捕获到旧.d.ws文件，必须更名为.wd；不把旧后缀当成声明兼容层或普通.ws实现。退出1。"
+        },
+        {
+          "code": "COMPILER_SOURCE_* / COMPILER_TIMEOUT / COMPILER_MEMORY_LIMIT",
+          "description": "捕获内容变化、文件读取或预算失败；退出2，不把失败当作源码通过。"
+        }
+      ],
+      "notes": [
+        "本命令不会运行 init、dispatch 或任何业务入口，不安装 Teal 运行时 loader。",
+        "运行配置可以直接使用可信runtime.ws；业务模块仍需先build，entry_script可用原.ws身份并通过真实构建映射定位生成代码，不进行纯后缀猜测。",
+        "128 MiB 默认值只限制编译控制 VM；原生内存和文件数另受捕获/输出上限约束，见编译资源与捕获边界。",
+        ".wd可描述SDK、原生绑定及项目类型，但不是C FFI或动态库实现。C库仍需已注册binding、匹配目标ABI与受控加载。当前CLI/业务SDK仅提供固定内置原生模块，没有通用外部库加载或配置机制；内部C扩展已有ws_loader_set_native接点，仍须宿主实现native resolver，声明不会自动注册或加载任意.so。",
+        "check package.wd只验证受限元数据，不执行或生成Lua；build仍拒绝把package.wd作为入口。",
+        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。"
+      ],
+      "examples": [
+        {
+          "title": "检查仓库示例",
+          "language": "sh",
+          "code": "build/bin/ws check --project examples/ws_language/modules\nbuild/bin/ws check --json --project examples/ws_language/modules client/main.ws\nbuild/bin/ws check --version"
+        }
+      ],
+      "status": "implemented",
+      "language": "Shell",
+      "source": "src/compiler/compiler.c"
+    },
+    {
+      "id": "language-cli-build",
+      "name": "ws build",
+      "signature": "ws build [--project DIR] [--out DIR] [--test | --gen | --script] [--json] [--timeout-ms N] [--max-memory-mb N] [--] [FILE.ws ...]",
+      "category": "命令行",
+      "summary": "全图检查成功后发布一个内容寻址的 Lua generation，并原子更新 current 链接。",
+      "description": [
+        "build 与 check 使用同一编译配置和检查流程；区别是成功后写出.lua、每个实现的.lua.wsmap来源映射、保留的package.wd及.ws-build.json。首版不会复制配置文件、其他静态资源或任意 .lua 业务源码。",
+        "输出根采用 WS 专用所有权标记，先写 .ws-generations/.pending-* 临时目录，完成文件后改名为 build_id generation，再用原子 rename 更新 current 符号链接。源诊断或发布失败返回非零，不将半份 generation 设置为 current。",
+        "相同 compiler、mode、入口序列、捕获内容和输出内容得到相同 build_id。已有同 ID generation 必须完整匹配 manifest 和文件内容才能复用；已修改或夹入其他文件的生成物会拒绝。",
+        "输出不是热更新事务。已有业务 VM 不会自动重载，构建也不会启动服务。让运行配置的 source_root 指向输出 current 或明确 generation 后，再按原有方式启动运行时。"
+      ],
+      "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "required": false,
+          "default": ".（进程工作目录）",
+          "description": "已存在的输入目录；先转 realpath。相对 FILE 基于此目录。"
+        },
+        {
+          "name": "--out DIR",
+          "type": "path",
+          "required": false,
+          "default": "项目/.ws-build；--gen时.ws-gen，--script时.ws-run",
+          "description": "输出根。显式相对路径基于进程工作目录，不基于 --project。可不存在，编译器按需创建；不得等于项目根或包含输入项目，根不能是符号链接。已有非空目录必须有与该输入项目匹配的 .ws-build-root。"
+        },
+        {
+          "name": "FILE.ws ...",
+          "type": "path[]",
+          "required": false,
+          "default": "server默认普通.ws，test包含测试，gen只选*.gen.ws入口",
+          "description": "入口路径规则同 check，允许多个。build 不接受 .wd 作为显式入口；可通过依赖进行类型导入，声明仍不生成 Lua。"
+        },
+        {
+          "name": "--test",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "测试编译模式；只有*.test.ws调用者可引用测试文件和ws.test，普通源不能借该模式越界。生成*.test.lua，不执行测试。与--gen互斥。"
+        },
+        {
+          "name": "--json",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "stdout输出机器报告；解析前预扫描--之前的--json，因此参数错误也使用JSON。帮助始终是文本。成功build才含output_directory。"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "required": false,
+          "default": "10000",
+          "description": "100..60000毫秒，仅约束编译 Lua 阶段；不为捕获、fsync、rename 等所有文件系统调用提供强制超时。"
+        },
+        {
+          "name": "--max-memory-mb N",
+          "type": "integer",
+          "required": false,
+          "default": "128",
+          "description": "16..1024，每单位1048576字节，仅限制 Lua 控制 VM 分配量。"
+        },
+        {
+          "name": "--",
+          "type": "delimiter",
+          "required": false,
+          "default": "继续解析选项",
+          "description": "之后只接收入口文件名。"
+        },
+        {
+          "name": "--help / -h",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "打印文本帮助并退出0，不执行构建。"
+        },
+        {
+          "name": "--version",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "打印当前WS核心、语言与来源版本并退出0，不捕获项目；与--json合用时返回language、language_version、compiler_build_id、target_lua、default_initialization，以及compiler_core、core_version、core_origin、teal_base、teal_commit；core_origin为{repository,commit,version}，其余为字符串。版本对象不含success或diagnostics。"
+        },
+        {
+          "name": "--gen",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "严格生成工具编译profile；默认选择*.gen.ws，可用typed io/os文件操作。只检查/构建，不执行工具；不能导入业务原生ws模块、测试或其他gen入口，与--test互斥。实际执行请用ws gen。"
+        },
+        {
+          "name": "--script",
+          "type": "flag",
+          "required": false,
+          "default": "false",
+          "description": "严格独立脚本run profile，允许普通.ws或.gen.ws入口和工具I/O/arg；无根声明时只在产物合成public。与--test/--gen互斥，不执行源码或生成指令。默认输出.ws-run。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：构建发布成功或帮助/版本成功；1：源码图诊断；2：调用、资源、生成 Lua 校验或发布 I/O 失败。"
+        },
+        {
+          "name": "output_directory",
+          "type": "string（仅成功build的JSON报告）",
+          "description": "规范化输出根/current的绝对路径；仅构建成功发布后返回，源码或驱动失败报告均无此字段。"
+        },
+        {
+          "name": "build_id",
+          "type": "64位小写十六进制 SHA-256",
+          "description": "成功检查得到的内容标识，generation 路径为 .ws-generations/build_id。不是活跃函数 ID 或热更新 ABI。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "ws check 的编译错误",
+          "description": "参数、捕获、语法、类型、权限或资源失败，退出码规则同 check。"
+        },
+        {
+          "code": "COMPILER_OUTPUT_NOT_OWNED / COMPILER_OUTPUT_PATH",
+          "description": "输出路径不适合由 WS 管理，或已有非空目录缺少匹配所有权标记；退出2。"
+        },
+        {
+          "code": "COMPILER_OUTPUT_CHANGED",
+          "description": "复用的同代 generation 被修改、内容不匹配，或 current 的链接/原代清单无效；退出2。原代清单校验合法 JSON、schema、语言、build_id、编译器身份字段与源项目，不重新逐项核对原代输出；复用同代才完整比对。"
+        },
+        {
+          "code": "COMPILER_OUTPUT_IO / COMPILER_PATH_LIMIT / COMPILER_OUTPUT_LIMIT",
+          "description": "写文件、同步或目录替换失败，路径或生成大小超过限制；退出2。可能留下未激活的临时目录或完整旧代。"
+        }
+      ],
+      "notes": [
+        "旧 generation 不会自动清理；运行中进程可能仍使用旧代。释放历史目录由外部部署或维护流程负责。",
+        "current 的目录项切换是原子的，不表示运行时 VM 已切换，也不提供整个跨文件读取过程的事务保证。需要固定发布版本时使用具体 generation 路径。",
+        "发布Lua实现及不可执行的WSMP1来源映射；不把SDK声明、编译器代码或stubs放入生产源码路径。",
+        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。"
+      ],
+      "examples": [
+        {
+          "title": "构建后用现有运行配置执行 Lua",
+          "language": "sh",
+          "code": "build/bin/ws build --project examples/ws_language/modules --out build/examples/ws_language\nbuild/bin/ws examples/ws_language/runtime.ws"
+        },
+        {
+          "title": "为外部工具获取发布报告",
+          "language": "sh",
+          "code": "build/bin/ws build --json --project examples/ws_language/modules --out build/examples/ws_language --timeout-ms 10000 --max-memory-mb 128"
+        }
+      ],
+      "status": "implemented",
+      "language": "Shell",
+      "source": "src/compiler/compiler.c"
+    },
+    {
+      "id": "language-json-report",
+      "name": "WS 编译 JSON 报告",
+      "signature": "ws check|build --json ... → schema_version=1 JSON",
+      "category": "机器报告",
+      "summary": "向编辑器和构建工具输出诊断、版本、候选文件与发布位置。",
+      "description": [
+        "普通编译报告与 --version --json 的版本对象是两种不同结构。普通报告提供 success 和 diagnostics；源诊断退出1，资源/调用失败退出2，不应仅按 stdout 是否可解析判断成功。",
+        "正常前端报告保留最多1000条排序后的诊断，单条 message 最多4096字节。源码文件转为项目根下绝对路径；SDK 位置保留 @sdk/... 虚拟路径。",
+        "原生驱动失败返回精简对象：schema_version=1、success=false、column_encoding=utf8 和一条 code=COMPILER_FAILURE 的诊断；实际 COMPILER_ARGUMENT、COMPILER_TIMEOUT 等前缀位于 message。极早的进程分配失败可能只返回退出2而无法构造 JSON。"
+      ],
+      "params": [
+        {
+          "name": "--json",
+          "type": "flag",
+          "required": true,
+          "description": "用于 check/build 的机器格式；建议放在其他可能失败的选项之前，使参数解析错误也能按 JSON 输出。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "schema_version",
+          "type": "integer",
+          "description": "固定1；消费者应据此选择解析规则。"
+        },
+        {
+          "name": "success",
+          "type": "boolean",
+          "description": "前端检查通过。build 成功发布后才返回最终成功报告；仍须结合进程退出码处理后续 I/O 失败。"
+        },
+        {
+          "name": "language / language_version",
+          "type": "string / string",
+          "description": "正常前端报告为 ws 和当前语言版本；原生精简失败对象可省略。"
+        },
+        {
+          "name": "compiler_build_id",
+          "type": "string",
+          "description": "当前嵌入编译器/SDK 构建身份，与本项目产物的 build_id 不同；正常报告存在。"
+        },
+        {
+          "name": "teal_base / teal_commit",
+          "type": "string / string",
+          "description": "原始Teal来源版本与提交，保留兼容字段；不表示当前加载Teal依赖，当前维护身份见compiler_core/core_version。"
+        },
+        {
+          "name": "target_lua",
+          "type": "string",
+          "description": "正常报告固定5.5。"
+        },
+        {
+          "name": "mode / profile",
+          "type": "string / string",
+          "description": "production 或 test，以及当前 ws-0.1 配置名。正常报告存在。"
+        },
+        {
+          "name": "default_initialization",
+          "type": "string",
+          "description": "正常前端报告为primitive-zero-v1：业务.ws整条无右侧表达式的local/global声明，基础类型及其已解析别名默认integer=0、number=0.0、boolean=false、string=空字符串；复杂类型保持nil。不改写显式nil、已有RHS、字段、参数或返回值，也不生成声明文件初始化。"
+        },
+        {
+          "name": "column_encoding",
+          "type": "string",
+          "description": "utf8；line、column均从1开始，column按UTF-8字节列表示，编辑器需转换为自身位置编码。"
+        },
+        {
+          "name": "diagnostics",
+          "type": "Diagnostic[]",
+          "description": "最多1000条正常前端诊断；没有诊断时是空数组。原生失败对象含一条兜底诊断。"
+        },
+        {
+          "name": "diagnostics[].file",
+          "type": "string",
+          "description": "绝对源码路径、@sdk/...虚拟路径，或项目级错误的项目根路径。"
+        },
+        {
+          "name": "diagnostics[].line / diagnostics[].column",
+          "type": "integer / integer",
+          "description": "从1开始；项目/驱动错误通常为1:1。"
+        },
+        {
+          "name": "diagnostics[].severity",
+          "type": "string",
+          "description": "error 或 warning。警告本身不改变成功为失败。"
+        },
+        {
+          "name": "diagnostics[].code / diagnostics[].message",
+          "type": "string / string",
+          "description": "机器诊断码和说明；正常 message 最多4096字节。不要依赖本地化文本进行判断。"
+        },
+        {
+          "name": "diagnostics_truncated",
+          "type": "boolean",
+          "description": "正常报告中，原诊断数量超过保留条数时为true；精简驱动失败对象可省略。"
+        },
+        {
+          "name": "source_map_kind",
+          "type": "string",
+          "description": "正常报告为ws-source-map-v1；提供已实现的生成行→原始WS行与编译绑定区间，不是完整列/表达式映射。"
+        },
+        {
+          "name": "build_id",
+          "type": "string（成功检查时）",
+          "description": "64位小写十六进制 SHA-256 内容身份；检查失败时省略。check 会计算它但不发布目录。"
+        },
+        {
+          "name": "files",
+          "type": "Artifact[]（成功检查时）",
+          "description": "成功检查时的候选或已发布文件清单，含Lua、package.wd和.lua.wsmap；按路径排序，失败时省略。"
+        },
+        {
+          "name": "files[].path / files[].sha256 / files[].bytes",
+          "type": "string / string / integer",
+          "description": "generation内的相对路径、64位小写SHA-256、文件字节数；不包含manifest自身。"
+        },
+        {
+          "name": "output_directory",
+          "type": "string（仅成功build时）",
+          "description": "绝对输出根/current；只在构建成功发布后出现。check、源码失败及驱动失败报告均无此字段。"
+        },
+        {
+          "name": "--version --json",
+          "type": "object",
+          "description": "返回language、language_version、compiler_build_id、target_lua、default_initialization，以及compiler_core、core_version、core_origin、teal_base、teal_commit；core_origin为{repository,commit,version}，其余为字符串。版本对象不含success或diagnostics。"
+        },
+        {
+          "name": "compiler_core / core_version / core_origin",
+          "type": "string / string / object",
+          "description": "当前维护核心ws、独立版本1.0.0及原始来源{repository,commit,version}；原生参数/I/O失败同样携带，不把来源版本当当前核心版本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "COMPILER_FAILURE",
+          "description": "原生驱动的精简错误结构，message给出详细前缀；退出2。"
+        },
+        {
+          "code": "输出中断",
+          "description": "宿主stdout不可写或进程异常结束时，调用方可能无法得到完整JSON，应结合退出状态处理。"
+        }
+      ],
+      "notes": [
+        "检查报告不是运行时监控数据，不含业务执行时长、MQ结果或测试报告。",
+        "新增字段可随schema扩展；消费者应容忍不认识的字段，并处理失败对象缺少成功字段。"
+      ],
+      "examples": [
+        {
+          "title": "请求机器诊断",
+          "language": "sh",
+          "code": "build/bin/ws check --json --project examples/ws_language/modules"
+        },
+        {
+          "title": "精简驱动失败结构示意",
+          "language": "json",
+          "code": "{\"schema_version\":1,\"success\":false,\"column_encoding\":\"utf8\",\"diagnostics\":[{\"file\":\"/project\",\"line\":1,\"column\":1,\"severity\":\"error\",\"code\":\"COMPILER_FAILURE\",\"message\":\"COMPILER_ARGUMENT: invalid timeout\"}]}"
+        }
+      ],
+      "status": "implemented",
+      "language": "JSON",
+      "source": "src/compiler/driver.lua"
+    },
+    {
+      "id": "language-build-artifacts",
+      "name": "WS generation 与 .ws-build.json",
+      "signature": "OUT/{.ws-build-root,.ws-generations/BUILD_ID/.ws-build.json,current}",
+      "category": "生成物与生命周期",
+      "summary": "说明编译输出的目录所有权、内容身份、依赖和来源记录。",
+      "description": [
+        "输出根 .ws-build-root 标记记录格式版本和规范化输入项目根；编译器不接管无匹配标记的非空目录。current 是指向 .ws-generations/BUILD_ID 的相对符号链接；每一代包含自己的完整文件清单和manifest。",
+        "输入清单记录所有捕获的 .ws、.wd 和 package.wd，不限于可达实现；输出清单记录生成的可达实现和保留的包声明。SDK为嵌入内容，其版本由compiler_build_id和Teal溯源字段追踪，不复制进业务目录。",
+        "manifest描述构建时状态，不是运行时热更新协议。managed_vm=false，hot_reload=experimental-model-only 明确表示完整热更新未落地。旧代和失败构建留下的未激活临时目录不自动回收。",
+        "WSMP1 sidecar包含原始.ws完整字节、构建时原始根/相对路径、生成Lua的SHA-256、生成行到WS行的表及source/compiler绑定区间。加载器在捕获时验证结构与生成Lua摘要，之后调试等来源消费者可使用同一不可变版本；各消费者的行映射支持以对应API为准；当前磁盘WS修改不能替代运行中源码。来源元数据不授予导入权限，也不是稳定FunctionID或签名机制。"
+      ],
+      "params": [
+        {
+          "name": "OUT",
+          "type": "path",
+          "required": true,
+          "description": "ws build 选定的专用输出根，规则见 --out；只由对应输入项目复用。"
+        },
+        {
+          "name": "BUILD_ID",
+          "type": "SHA-256 string",
+          "required": true,
+          "description": "64位小写十六进制。计算输入为compiler身份、mode、入口序列、排序的输入/输出内容摘要及字节数；不作为安全签名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": ".ws-build-root",
+          "type": "text file",
+          "description": "WS-BUILD-ROOT 1及规范化项目根；由构建器管理的输出所有权标记。"
+        },
+        {
+          "name": "current",
+          "type": "relative symlink",
+          "description": "最近一次成功发布的generation。原子更新目录项，旧generation保留；不是运行中VM的自动切换开关。"
+        },
+        {
+          "name": ".ws-generations/BUILD_ID",
+          "type": "directory",
+          "description": "生成.lua、对应.lua.wsmap、package.wd及.ws-build.json。已有同ID代必须逐文件与manifest核对后复用，拒绝用户修改的文件。"
+        },
+        {
+          "name": "manifest.schema_version",
+          "type": "integer",
+          "description": "当前为1。"
+        },
+        {
+          "name": "manifest.language / manifest.language_version",
+          "type": "string / string",
+          "description": "ws及语言版本。"
+        },
+        {
+          "name": "manifest.build_id / manifest.compiler_build_id",
+          "type": "string / string",
+          "description": "本代内容身份和嵌入编译器身份，分别用于产物寻址与工具链溯源。"
+        },
+        {
+          "name": "manifest.teal_commit / manifest.target_lua",
+          "type": "string / string",
+          "description": "原始来源提交与Lua5.5目标；当前核心身份另见compiler_core/core_version，manifest也含来源版本teal_base。"
+        },
+        {
+          "name": "manifest.profile / manifest.mode",
+          "type": "string / string",
+          "description": "ws-0.1，以及production或test。"
+        },
+        {
+          "name": "manifest.default_initialization",
+          "type": "string",
+          "description": "primitive-zero-v1；标明基础类型默认初始化规则，具体语义同编译报告的default_initialization。旧产物可能无此字段，不能据此假定其已使用默认值。"
+        },
+        {
+          "name": "manifest.source_root",
+          "type": "absolute path",
+          "description": "构建时规范化输入项目根，不是生成Lua的运行时source_root设置。"
+        },
+        {
+          "name": "manifest.entries",
+          "type": "string[]",
+          "description": "项目相对入口序列，保留显式调用顺序；省略入口时由捕获文件顺序确定。"
+        },
+        {
+          "name": "manifest.inputs / manifest.outputs",
+          "type": "Artifact[]",
+          "description": "按路径排序的输入/输出清单，每项含path、sha256、bytes；bytes单位字节。outputs不包括manifest自身。"
+        },
+        {
+          "name": "manifest.dependencies",
+          "type": "Dependency[]",
+          "description": "可达依赖边，每项from、to为相对路径或SDK虚拟路径，name为require模块名，type_only为是否仅类型导入。"
+        },
+        {
+          "name": "manifest.mappings",
+          "type": "Mapping[]",
+          "description": "轻量映射数组：source、output、map_file、generated_sha256、source_map_kind、source_lines、generated_lines、binding_count。实际原始源码、行表和绑定区间在二进制WSMP1 sidecar，不在manifest内展开。"
+        },
+        {
+          "name": "manifest.source_map_kind",
+          "type": "string",
+          "description": "ws-source-map-v1：WS源码行映射及只读变量可视化已实现；未知行0，不伪造为有效源行。不是完整列级映射或活栈热更新。"
+        },
+        {
+          "name": "manifest.managed_vm / manifest.hot_reload",
+          "type": "boolean / string",
+          "description": "固定false和experimental-model-only；不得解释为编译后已支持活跃栈、upvalue或状态迁移。"
+        },
+        {
+          "name": "manifest.compiler_core / manifest.core_version / manifest.core_origin",
+          "type": "string / string / object",
+          "description": "当前维护核心ws/1.0.0和原始来源分别记录；schema_version仍1追加字段。当前核心全部字节进入compiler_build_id，旧代不被误用为新编译身份。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "COMPILER_OUTPUT_CHANGED",
+          "description": "已有代被修改、清单不匹配或不符合预期目录结构，拒绝复用。"
+        },
+        {
+          "code": "COMPILER_OUTPUT_IO",
+          "description": "文件或链接发布失败；原current保持，可能留下未激活临时或完整代。"
+        }
+      ],
+      "notes": [
+        "不要手工编辑generation后继续复用同ID；修改输入后重新构建。",
+        "编译产物为源码，不提供签名验证、打包资源、自动部署或历史保留数量策略。"
+      ],
+      "examples": [
+        {
+          "title": "查看已发布manifest",
+          "language": "sh",
+          "code": "build/bin/ws build --project examples/ws_language/modules --out build/examples/ws_language\ncat build/examples/ws_language/current/.ws-build.json"
+        }
+      ],
+      "status": "implemented",
+      "language": "JSON",
+      "source": "src/compiler/driver.lua"
+    },
+    {
+      "id": "language-compiler-limits",
+      "name": "编译资源与捕获边界",
+      "signature": "WS compiler snapshot and control-VM budgets",
+      "category": "构建约束",
+      "summary": "给出控制 VM、源捕获与生成物的独立限制，避免将 Lua 配额误解为进程资源上限。",
+      "description": [
+        "源码捕获使用原生内存，编译使用独立Lua控制VM，输出还会复制为原生缓冲；--max-memory-mb只限制其中Lua分配部分。捕获的两份内容和临时缓冲可能同时存在，不能据此推导整个进程RSS上限。",
+        "捕获只接受普通源码文件；拒绝匹配源码名的符号链接。目录遍历不跟随目录符号链接，跳过隐藏目录、build、vendor以及构建输出子树。单次捕获后再次扫描比较文件清单和内容，观察到变化就失败。",
+        "超时从编译Lua阶段开始，由指令hook检查，结束编译调用后解除。文件扫描、open/read/fsync/rename及不返回的原生调用不具备同样的抢占式超时保证。",
+        "一个WSMP1最多1048576个生成行、65536个绑定，每个名字最多512字节，原始WS字节最多4MiB。map是数据而非可执行chunk；无效、重复、越界或Lua摘要不匹配时拒绝加载，不退回伪造来源。"
+      ],
+      "params": [
+        {
+          "name": "Lua控制VM内存",
+          "type": "bytes",
+          "required": false,
+          "default": "134217728（128MiB）",
+          "description": "--max-memory-mb可设16..1024MiB；包含编译器、SDK、AST、类型环境和Lua报告等该VM分配，不含所有原生缓冲和进程开销。"
+        },
+        {
+          "name": "Lua阶段时间预算",
+          "type": "milliseconds",
+          "required": false,
+          "default": "10000",
+          "description": "--timeout-ms为100..60000；每10000条Lua指令检查单调时钟。非整个CLI所有操作的强制终止时间。"
+        },
+        {
+          "name": "源文件数量",
+          "type": "integer",
+          "required": false,
+          "default": "固定上限1024",
+          "description": "每份快照最多1024个.ws/.wd/package.wd，包含未必可达的捕获文件；无CLI覆盖参数。"
+        },
+        {
+          "name": "单源文件大小",
+          "type": "bytes",
+          "required": false,
+          "default": "固定上限4194304（4MiB）",
+          "description": "按文件字节数限制；普通文件读取前后身份、大小、时间和内容观察不一致时失败。"
+        },
+        {
+          "name": "源码总字节数",
+          "type": "bytes",
+          "required": false,
+          "default": "固定上限33554432（32MiB）",
+          "description": "每份捕获快照的内容总字节数，独立于Lua内存配额。会创建第二份捕获用于比较，因此不是原生峰值内存上限。"
+        },
+        {
+          "name": "目录深度",
+          "type": "integer",
+          "required": false,
+          "default": "固定上限64",
+          "description": "项目根深度0，超过64层拒绝；输出已有代的验证也有深度限制。"
+        },
+        {
+          "name": "生成文件大小",
+          "type": "bytes",
+          "required": false,
+          "default": "Lua单文件4MiB；单个.wsmap8MiB；全部产物64MiB",
+          "description": "生成Lua逐文件按目标Lua语法校验；二进制WSMP1不当Lua执行。Lua、package.wd与map总量不超过64MiB；manifest单独不超过4MiB。原生缓冲峰值与逻辑产物限额不同。"
+        },
+        {
+          "name": "generation manifest大小",
+          "type": "bytes",
+          "required": false,
+          "default": "固定上限4194304（4MiB）",
+          "description": "序列化后的.ws-build.json上限，包含输入、输出、依赖和行提示，超过时不发布；与生成代码总量分别计数。"
+        },
+        {
+          "name": "诊断保留",
+          "type": "integer / bytes",
+          "required": false,
+          "default": "最多1000条；每条message最多4096字节",
+          "description": "截断时diagnostics_truncated为true；这不表示只有这些源码错误。"
+        },
+        {
+          "name": "路径长度与编码",
+          "type": "UTF-8 path within platform limit",
+          "required": false,
+          "default": "平台PATH_MAX（无定义时4096）",
+          "description": "项目根、输出根和捕获文件路径必须是有效 UTF-8，操作路径必须在固定原生缓冲范围内；相对源路径拒绝空分段、.、..、控制字符、反斜杠和越界。源码内容本身不受路径编码规则限制。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "COMPILER_SOURCE_LIMIT / COMPILER_OUTPUT_LIMIT / COMPILER_PATH_LIMIT",
+          "description": "文件数、内容大小、深度或路径超过固定上限；generation manifest 也限制为4MiB，确保后续可验证和复用；退出2。"
+        },
+        {
+          "code": "COMPILER_SOURCE_CHANGED / COMPILER_SOURCE_SYMLINK / COMPILER_SOURCE_IO",
+          "description": "捕获变化、不受支持链接或读取失败；退出2。双扫描不能证明外部写入者没有暂时停在半份数据。"
+        },
+        {
+          "code": "COMPILER_MEMORY_LIMIT / COMPILER_OUT_OF_MEMORY",
+          "description": "Lua配额耗尽或原生/控制VM分配失败；退出2。"
+        },
+        {
+          "code": "COMPILER_TIMEOUT",
+          "description": "Lua指令hook观察到预算到期；退出2。"
+        }
+      ],
+      "notes": [
+        "需要整个编译进程的CPU、RSS或强制墙钟限制时，由外部进程管理工具提供；当前CLI参数没有承诺这些功能。",
+        "编译期间不会执行业务源码，但类型检查本身仍消耗资源，适用上述独立预算。"
+      ],
+      "examples": [
+        {
+          "title": "调整控制VM预算",
+          "language": "sh",
+          "code": "build/bin/ws check --json --timeout-ms 5000 --max-memory-mb 64 --project examples/ws_language/modules"
+        }
+      ],
+      "status": "implemented",
+      "language": "Shell",
+      "source": "src/compiler/compiler.c"
+    },
+    {
+      "id": "c-ws-compiler-main",
+      "name": "ws_compiler_main",
+      "signature": "int ws_compiler_main(int argc, char **argv, int build);",
+      "category": "内部 C 接口",
+      "summary": "以check/build语义调用独立的WS编译控制VM，供ws命令分发使用。",
+      "description": [
+        "argc/argv只包含子命令之后的参数，不包含ws程序名和check/build。函数自行捕获输入、创建有界Lua状态、运行编译器、输出报告并关闭该状态；不会访问某个现有业务VM。",
+        "build=0使用check规则；非0使用build规则。调用语义、相对路径、选项、错误和产物生命周期与对应CLI一致。此接口是内部命令行驱动，不是稳定HostABI或业务Lua API。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "required": true,
+          "description": "非负的有效参数数量；由调用者保证，不包含子命令本身。"
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "required": true,
+          "description": "借用的参数指针数组；至少argc个非NULL、NUL结尾字符串，在整个同步调用期间存活。函数不取得字符串所有权、不修改业务源码；argc为0时可传NULL。"
+        },
+        {
+          "name": "build",
+          "type": "int",
+          "required": true,
+          "description": "0检查；非0构建并发布。函数是同步控制面调用，报告写进程stdout/stderr。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "0接受/帮助/版本；1源码诊断；2调用、资源、I/O或内部失败。函数返回前释放本次Lua状态、快照与输出缓冲；已发布磁盘代保留。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数前提不满足",
+          "description": "负argc、无效指针或NULL字符串不属于受支持输入；调用者必须先保证C参数有效。"
+        },
+        {
+          "code": "可恢复编译失败",
+          "description": "编译Lua调用处于受保护边界，失败转换为非零返回和诊断；极早分配失败可能无法输出完整报告。"
+        },
+        {
+          "code": "原生致命故障",
+          "description": "沿用项目原生致命故障诊断/退出策略，不承诺从内存破坏中恢复。"
+        }
+      ],
+      "notes": [
+        "没有返回可继续使用的lua_State或原生编译句柄；资源仅本次同步调用拥有。",
+        "调用者应在命令控制线程中调用并独占其报告通道，不把它放入业务任务或当作异步/yield接口。"
+      ],
+      "examples": [
+        {
+          "title": "内部命令分发示例",
+          "language": "c",
+          "code": "#include \"compiler/compiler.h\"\nint check_project(void) {\n    char *args[] = {\"--json\", \"--project\", \"examples/ws_language/modules\"};\n    return ws_compiler_main(3, args, 0);\n}"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h"
+    },
+    {
+      "id": "c-ws-compiler-print-version",
+      "name": "ws_compiler_print_version",
+      "signature": "void ws_compiler_print_version(void);",
+      "category": "内部 C 接口",
+      "summary": "输出WS语言、当前核心版本和原始来源信息，不创建编译VM。",
+      "description": [
+        "按行输出Language、LanguageVersion、LanguageCompilerBuildID、LanguageCompilerCore、LanguageCompilerCoreVersion、TealBase、TealCommit、LanguageTargetLua与LanguageDefaultInitialization。当前核心身份为ws、独立版本1.0.0；TealBase/TealCommit仅为兼容来源字段，不表示当前仍加载Teal依赖。",
+        "LanguageCompilerBuildID标识嵌入的语言工具链构建，不等同于运行时VM ABI，也不是某个项目的generation build_id。此内部C函数只输出文本，JSON版本对象由CLI分支单独生成。"
+      ],
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "stdout I/O",
+          "description": "底层printf输出失败不通过本void函数返回状态；调用方负责报告通道和进程级I/O处理。"
+        }
+      ],
+      "notes": [
+        "不捕获项目，不解析源码，不取得或释放业务VM资源。",
+        "字段值由编译器构建时固定；更新核心源码或SDK后应重新构建ws。"
+      ],
+      "examples": [
+        {
+          "title": "内部版本输出",
+          "language": "c",
+          "code": "#include \"compiler/compiler.h\"\nvoid print_language_provenance(void) {\n    ws_compiler_print_version();\n}"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h"
+    },
+    {
+      "id": "c-ws-compiler-loadfile",
+      "name": "ws_compiler_loadfile",
+      "signature": "int ws_compiler_loadfile(lua_State *L, const char *path);",
+      "category": "内部 C 接口",
+      "summary": "将可信.ws配置隔离编译并在调用方state上装载函数，兼容Lua文本文件；不执行该函数。",
+      "description": [
+        "这是控制面单文件入口，不是业务模块的即时编译器。.ws在独立控制VM中使用ws-config-0.1 profile，保留标准库类型和Lua兼容宽松边界，禁止宏；require等导入在编译期不执行，由后续可信配置加载策略处理。",
+        "默认控制VM配额128MiB、Lua阶段10秒，单个配置4MiB；返回前关闭控制VM并释放其捕获/生成缓冲，最终函数属于调用方L。对.lua等兼容路径调用Lua的text loader；.wd返回DECLARATION_NOT_EXECUTABLE，旧.d.ws要求改后缀。",
+        "生产配置策略在此入口外继续检查请求/真实路径的.test.ws和_test.lua，以及ws.test的require缓存/preload禁令。本函数对.ws真实文件名也执行测试禁令；不能用它替代宿主完整加载策略。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "存活且由当前owner线程独占访问的目标state或协程。函数/错误被压入该栈；target分配仍应位于宿主Lua保护边界。"
+        },
+        {
+          "name": "path",
+          "type": "const char * | NULL",
+          "required": true,
+          "description": "调用期间借用的NUL结尾路径。.ws规范化并读取，成功chunk标签为真实配置路径；NULL按Lua兼容text loader读取stdin。不会取得路径所有权。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "成功LUA_OK，栈净增一个已装载函数；失败净增错误对象。WS读取/编译失败通常LUA_ERRSYNTAX，调用方Lua装载可返回LUA_ERRMEM；兼容text loader保留LUA_ERRFILE等状态。调用方负责弹出结果或受保护执行。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WS_CONFIG_COMPILE / COMPILER_*",
+          "description": "源码、路径、宏、生成代码、内存或时间预算失败；不执行应用或配置入口。内部WS失败文本保留具体前缀。"
+        },
+        {
+          "code": "TEST_SOURCE_FORBIDDEN / DECLARATION_NOT_EXECUTABLE / DECLARATION_EXTENSION_RENAMED",
+          "description": "测试配置或不可执行声明被拒绝；不因可信profile放宽这些边界。"
+        },
+        {
+          "code": "调用方Lua分配错误",
+          "description": "目标L的错误压栈等分配仍可能抛Lua错误；宿主须保护，不能跨线程调用。"
+        }
+      ],
+      "notes": [
+        "同步、不yield；会读文件并创建原生/Lua资源，不属于noalloc接口。",
+        "10秒预算仅覆盖控制VM编译阶段，不能抢占所有文件系统或原生阻塞调用；这不是整个进程RSS或总墙钟限制。"
+      ],
+      "examples": [
+        {
+          "title": "受保护控制面装载",
+          "language": "c",
+          "code": "static int load_config(lua_State *L) {\n    int status = ws_compiler_loadfile(L, \"runtime.ws\");\n    if (status != LUA_OK) return lua_error(L);\n    return 1; /* caller owns the function; execute only via lua_pcall */\n}"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h"
+    },
+    {
+      "id": "c-ws-compiler-build-project",
+      "name": "ws_compiler_build_project",
+      "signature": "int ws_compiler_build_project(const char *project, const char *out, const char *const *entries, size_t count, const char *profile, char *error, size_t error_size);",
+      "category": "内部 C 接口",
+      "summary": "静默检查并发布隔离构建，供测试和生成命令调用。",
+      "description": [
+        "复用同一快照、预算及原子generation发布流程；不输出CLI报告，不执行业务源码。成功后out/current指向本次构建。"
+      ],
+      "params": [
+        {
+          "name": "project",
+          "type": "const char *",
+          "description": "借用有效输入根路径，调用期间存活。",
+          "required": true
+        },
+        {
+          "name": "out",
+          "type": "const char *",
+          "description": "借用有效输出根路径；遵守WS输出所有权校验。",
+          "required": true
+        },
+        {
+          "name": "entries / count",
+          "type": "const char *const * / size_t",
+          "description": "借用count个入口；相对project，count=0使用profile默认入口。",
+          "required": true
+        },
+        {
+          "name": "profile",
+          "type": "const char *",
+          "description": "server、test、gen或run；run为严格独立脚本环境，在缺根metadata时于产物合成public，不写源目录。",
+          "required": true
+        },
+        {
+          "name": "error / error_size",
+          "type": "char * / size_t",
+          "description": "调用者错误缓冲及容量，失败时提供有界诊断。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "0成功发布；1源码诊断；2调用、资源或I/O失败。函数返回后临时VM/快照已释放，磁盘代保留。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "COMPILER_*",
+          "description": "规则与ws build一致；调用者保证C参数有效。"
+        }
+      ],
+      "notes": [
+        "同步、不yield；不是业务即时编译接口。"
+      ],
+      "examples": [
+        {
+          "title": "测试控制面构建",
+          "language": "c",
+          "code": "char error[512];\nconst char *entries[] = {\"app/unit.test.ws\"};\nint result = ws_compiler_build_project(\"modules\", \"modules/.ws-test\", entries, 1, \"test\", error, sizeof error);"
+        }
+      ],
+      "source": "src/compiler/compiler.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-ws-compiler-build-project-report",
+      "name": "ws_compiler_build_project_report",
+      "signature": "int ws_compiler_build_project_report(const char *project, const char *out, const char *const *entries, size_t count, const char *profile, char **report_json, size_t *report_size, char *error, size_t error_size);",
+      "category": "内部 C 接口",
+      "summary": "隔离构建并返回由调用者释放的编译JSON报告。",
+      "description": [
+        "复用同一快照、预算及原子generation发布流程；不输出CLI报告，不执行业务源码。成功后out/current指向本次构建。",
+        "返回0或1时提供既有编译schema JSON，不打印console；调用者必须free(*report_json)。返回2时*report_json为NULL并通过error说明失败。报告长度由*report_size返回，不依赖调用者猜测长度。"
+      ],
+      "params": [
+        {
+          "name": "project",
+          "type": "const char *",
+          "description": "借用有效输入根路径，调用期间存活。",
+          "required": true
+        },
+        {
+          "name": "out",
+          "type": "const char *",
+          "description": "借用有效输出根路径；遵守WS输出所有权校验。",
+          "required": true
+        },
+        {
+          "name": "entries / count",
+          "type": "const char *const * / size_t",
+          "description": "借用count个入口；相对project，count=0使用profile默认入口。",
+          "required": true
+        },
+        {
+          "name": "profile",
+          "type": "const char *",
+          "description": "server、test、gen或run；run为严格独立脚本环境，在缺根metadata时于产物合成public，不写源目录。",
+          "required": true
+        },
+        {
+          "name": "report_json / report_size",
+          "type": "char ** / size_t *",
+          "required": true,
+          "description": "有效输出指针；返回报告缓冲由本函数分配，调用者取得所有权并free；报告长为字节数。"
+        },
+        {
+          "name": "error / error_size",
+          "type": "char * / size_t",
+          "description": "调用者错误缓冲及容量，失败时提供有界诊断。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "0成功发布；1源码诊断；2调用、资源或I/O失败。函数返回后临时VM/快照已释放，磁盘代保留。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "COMPILER_*",
+          "description": "规则与ws build一致；调用者保证C参数有效。"
+        }
+      ],
+      "notes": [
+        "同步、不yield；不是业务即时编译接口。"
+      ],
+      "examples": [
+        {
+          "title": "测试控制面构建",
+          "language": "c",
+          "code": "char error[512], *report = NULL; size_t size = 0;\nint result = ws_compiler_build_project_report(\"modules\", \"modules/.ws-gen\", NULL, 0, \"gen\", &report, &size, error, sizeof error);\n/* Use report[0..size), then free(report). */"
+        }
+      ],
+      "source": "src/compiler/compiler.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-gen-directive-callback",
+      "name": "WsGenDirectiveCallback",
+      "signature": "typedef int (*WsGenDirectiveCallback)(void *context, unsigned line, const char *command, size_t size);",
+      "category": "内部 C 接口",
+      "summary": "接收源文件中真实行首--ws:gen的原始命令字节。",
+      "description": [
+        "按源行顺序同步调用；command不包含前导space/tab或行尾CR/LF，尚未做命令分词或环境展开。借用字节只在回调期间有效，不保证可按NUL结尾读取。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "由调用者传入的上下文，回调期间借用。"
+        },
+        {
+          "name": "line",
+          "type": "unsigned",
+          "required": true,
+          "description": "原始WS的1起始行号。"
+        },
+        {
+          "name": "command / size",
+          "type": "const char * / size_t",
+          "required": true,
+          "description": "借用的命令原字节与长度；需自行验证命令参数和NUL等不支持内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "0继续；非零停止扫描并让外层API失败，回调上下文可写具体错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "回调失败",
+          "description": "不能从回调跨Lua边界longjmp；回调自己的阻塞/I/O不受Lua指令hook强制抢占。"
+        }
+      ],
+      "notes": [
+        "不执行用户源码或命令；调用者保证C指针有效，生命周期与同步调用一致。"
+      ],
+      "examples": [
+        {
+          "title": "内部生成任务发现",
+          "language": "c",
+          "code": "static int collect(void *context, unsigned line, const char *command, size_t size) {\n    /* Copy command[0..size) into an owned plan; never execute it here. */\n    return 0;\n}"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h"
+    },
+    {
+      "id": "c-scan-gen-directives",
+      "name": "ws_compiler_scan_gen_directives",
+      "signature": "int ws_compiler_scan_gen_directives(const char *source, size_t size, WsGenDirectiveCallback callback, void *context, char *error, size_t error_size);",
+      "category": "内部 C 接口",
+      "summary": "通过共享有界词法扫描器发现真实--ws:gen指令。",
+      "description": [
+        "加载与frontend相同的受信directives.lua helper，只解析字符串输入，不加载整个编译器核心、不访问源码路径、不执行用户命令。原始字符串不修改。",
+        "输入最多4MiB、单源最多4096条指令；隔离扫描VM默认64MiB、Lua阶段2秒。回调、原生I/O和OS阻塞不属于Lua hook抢占保证。"
+      ],
+      "params": [
+        {
+          "name": "source / size",
+          "type": "const char * / size_t",
+          "required": true,
+          "description": "有效借用原字节和长度，不依赖strlen；source非NULL，调用期间存活。"
+        },
+        {
+          "name": "callback / context",
+          "type": "WsGenDirectiveCallback / void *",
+          "required": true,
+          "description": "有效同步回调及其借用上下文。"
+        },
+        {
+          "name": "error / error_size",
+          "type": "char * / size_t",
+          "required": true,
+          "description": "调用者错误缓冲与容量，失败提供有界诊断。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "0扫描完成；1参数、资源、扫描或回调失败；返回前关闭扫描VM，借用命令字节失效。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "GEN_DIRECTIVE_* / 扫描预算",
+          "description": "源码大小、数量、内存、指令预算或回调失败；失败不是零任务成功。"
+        }
+      ],
+      "notes": [
+        "不执行用户源码或命令；调用者保证C指针有效，生命周期与同步调用一致。"
+      ],
+      "examples": [
+        {
+          "title": "内部生成任务发现",
+          "language": "c",
+          "code": "char error[512];\nint result = ws_compiler_scan_gen_directives(bytes, size, collect, context, error, sizeof error);"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h"
+    }
+  ]
+}

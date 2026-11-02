@@ -1,18 +1,18 @@
-# 自研 Lua module 框架总体设计 v0.5
+# 自研 WS module 框架总体设计 v0.6
 
-- 日期：2026-10-29。
-- 状态：架构目标与实施依据；已有 M0 热更新语义模型及 M1 首轮 C/Lua 实现，完整目标尚未完成。可运行能力、命令及限制见 [README](README.md)，不能把本文全部接口视为已经实现。
-- 当前选择：使用 Lua，不创建新语言；暂不建设静态类型、泛型、业务合同或状态权限检查系统。
-- 本次修订：确认一个具名 module 实例对应一个独立 VM；增加进程级共享只读数据，单发布者更新、多 VM 直接读取，不经过 MQ、不按 VM 完整复制。具名实例、负载分发、消费者拉取和单例 auto_restart 保持原有范围。
+- 日期：2026-11-02。
+- 状态：架构目标与实施依据；已有 M0 热更新语义模型、M1 首轮运行框架及 WS 前端，完整目标尚未完成。可运行能力、命令及限制见 [README](../../README.md)，不能把本文全部接口视为已经实现。
+- 当前选择：业务语言与开发契约统一使用 WS，保留 Lua 兼容能力；以 Teal 为前端基础、Lua 为内部执行内核，自有 WS 运行时承载服务能力和优化。类型、泛型已有首版支持；业务合同和状态权限系统仍待后续设计。兼容边界与阶段见 [WS 架构决策](ws_language_design.md)。
+- 本次修订：同步 WS 语言、自有运行时与 Lua 执行内核分层，保留显式检查/构建。一个具名 module 实例一个独立 VM、共享只读数据、具名实例、负载分发、消费者拉取和单例 auto_restart 保持原有范围。
 - 术语统一：业务消息队列统称 MQ（Message Queue），区分实例 MQ 与 module 组 MQ；原实例收件队列统一使用实例 MQ 名称。
-- 发布方式：业务直接使用 Lua 源码目录和 package.lua，不要求离线打包或手写逐文件清单；加载与热更准备时由框架自动生成内部源码快照和编译元数据。
-- 产品目标：建设自己的 Lua module 环境，具备 module 隔离、消息、请求响应、共享只读数据、协程调度、定时器、NIO、生命周期管理和在线热更新。不依赖 Skynet 运行。
+- 发布方式：业务使用 WS 源码目录和 package.wd，保留显式 ws check/build；当前编译成 Lua 后由自有运行时执行，现有 .lua 应用保留兼容入口。目标按原始 WS 来源组织加载与热更，无需手写逐文件清单；自动编译入口、完整来源映射和受管理发布另按阶段实现。
+- 产品目标：建设自己的 WS module 环境，具备 module 隔离、消息、请求响应、共享只读数据、协程调度、定时器、NIO、生命周期管理和在线热更新。不依赖 Skynet 运行。
 - 实施重点：先完成最小 module 闭环与完整热更新语义，再接入真实网络和扩大 module 基础设施。
-- 核心依据：[热更新需求](lua_hot_reload_design.md)、[Lua 热更新内核架构 v0.7](lua_runtime_architecture.md)。本文负责框架边界；函数、环境、发布、GC 和官方 Lua 升级细节以热更新内核文档为准。
+- 核心依据：[热更新需求](lua_hot_reload_design.md)、[WS 热更新内核架构](lua_runtime_architecture.md)、[WS 语言与运行时分层](ws_language_design.md)。本文负责框架边界；函数、环境、发布、GC 和官方 Lua 升级细节以热更新内核文档为准。
 
 ## 1. 产品形态与首版边界
 
-最终交付一个可独立运行的框架进程、Lua 框架库、运行时加载/编译与可选检查工具和管理 CLI。嵌入 ABI 保留为内核适配接口，首版以独立框架进程为主；一个框架进程容纳多个 module 实例。
+最终交付一个可独立运行的 WS 框架进程、WS SDK、编译与管理 CLI，并保留 Lua 兼容入口。当前运行路径仍使用生成 Lua；完整 WS 来源映射与受管理代码装载分阶段落地。嵌入 ABI 保留为内核适配接口，首版以独立框架进程为主；一个框架进程容纳多个 module 实例。
 
 | 部分 | 总体目标 | 第一轮实现 |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ flowchart TB
     IO --> POST[完成投递：PostPort / 有界事件队列]
     POST --> RUN
     API --> SHARE[SharedDataRegistry：原生不可变数据]
-    TOOL[源码目录 / package.lua / CLI] --> SVC
+    TOOL[源码目录 / package.wd / CLI] --> SVC
     TOOL --> HOT
     SVC --> OBS[任务 / 资源 / 队列 / 版本诊断]
     HOT --> OBS
@@ -239,7 +239,7 @@ local value = module.call("inventory#3", "lua", "query", item)
 -- require "modules.inventory.internal" 不能取得另一个 module 的业务实现
 ```
 
-require 先解析真实源码路径，再按有效 package.lua 声明、当前代码来源和 VM 归属校验，不接受业务自行修改的 package.path 绕过，也不把 module 路由名称当成本地脚本路径。这里仅定义目录可见性与加载规则，不引入类型系统、业务合同或状态权限语言。
+require 先解析真实源码路径，再按有效 package.wd 声明、当前代码来源和 VM 归属校验，不接受业务自行修改的 package.path 绕过，也不把 module 路由名称当成本地脚本路径。这里仅定义目录可见性与加载规则，不引入类型系统、业务合同或状态权限语言。
 
 业务环境拿不到原始不受限的 require/searchers、loadfile/dofile、package.loadlib 或能够重新装出它们的 registry/debug 入口。普通任意 load 仍按首版加载 profile 拒绝；原生库与文件能力通过已登记适配器提供，不能额外暴露任意代码装载通道。仅换 _ENV 或只修改 package.path 不足以落实这些边界。
 
@@ -253,36 +253,36 @@ debug 只保留框架封装的栈/版本等查询；能取回原始 registry、�
 
 首版保持显式 module.call/send；以后即使提供方法代理语法，也只能封装相同的消息/Session 路径，不能返回远端原始函数。以上约束覆盖框架管理的 Lua/适配器，任意原生代码本身不是独立 VM 能隔离的信任边界；若未来改变为共享 VM，模块间对象泄露须重新设计隔离边界。
 
-#### 4.2.2 目录 package.lua 与运行时归属判断
+#### 4.2.2 目录 package.wd 与运行时归属判断
 
-业务直接以 Lua 源码目录发布，不要求生成 JSON 清单、逐文件列 scripts/imports/exports 或先运行打包命令。目录放置 package.lua，框架加载时读取它，建立当前源码版本的目录归属索引。
+业务以 WS 源码目录及 package.wd 组织，保留显式检查/构建；现有 .lua 兼容入口仍可直接使用源码。无需手写 JSON 清单或逐文件列 scripts/imports/exports。当前 WS 构建产物仍为 Lua，后续由框架按原始 WS 来源组织装载和发布，并保存目录归属与编译元数据；不能把该目标写成当前已自动加载 .ws。
 
 ```text
 app/                       配置的源码根
   order/
-    package.lua            return { module = "order" }
+    package.wd            return { module = "order" }
     main.lua
     rules.lua
     detail/check.lua       没有新声明，继承 order
   inventory/
-    package.lua            return { module = "inventory" }
+    package.wd            return { module = "inventory" }
     query.lua
   shared/
-    package.lua            return { public = true }
+    package.wd            return { public = true }
     money.lua
 ```
 
 私有目录只需要：
 
 ```lua
--- app/order/package.lua
+-- app/order/package.wd
 return { module = "order" }
 ```
 
 公共目录只需要：
 
 ```lua
--- app/shared/package.lua
+-- app/shared/package.wd
 return { public = true }
 ```
 
@@ -290,21 +290,21 @@ return { public = true }
 
 | 情况 | 规则 |
 | --- | --- |
-| 本目录有 package.lua | 该声明管理本目录及未被子声明覆盖的后代文件 |
-| 子目录无 package.lua | 继承最近祖先声明，查找到配置的源码根为止 |
-| 子目录另有 package.lua | 完整覆盖，不拼接父字段；public 子目录不保留父 module 的私有身份 |
+| 本目录有 package.wd | 该声明管理本目录及未被子声明覆盖的后代文件 |
+| 子目录无 package.wd | 继承最近祖先声明，查找到配置的源码根为止 |
+| 子目录另有 package.wd | 完整覆盖，不拼接父字段；public 子目录不保留父 module 的私有身份 |
 | 找不到声明 | 归属未知，拒绝业务装载，不自动当公共代码 |
 | module 字段 | 指 module 定义名 order，而不是 order#1；各编号实例可加载相同归属的代码 |
 | public=true | 有效作用域内的 Lua 脚本均为公共库代码，首版不再要求逐文件 exports/imports |
 | 同时设置 module 与 public、缺少两者或取值非法 | INVALID_PACKAGE_DECLARATION，拒绝加载/发布 |
-| package.lua 本身 | 保留的元数据文件，不作为普通业务脚本 require |
+| package.wd 本身 | 保留的元数据文件，不作为普通业务脚本 require |
 
-package.lua 是 Lua 数据格式，不是可任意执行的初始化程序：首版只接受 return 字面量表及允许的字符串/布尔字段，不用普通 dofile 执行，不允许函数、循环、require 或真实 I/O。实例模式、编号、路由和启动参数仍在 module 启动配置中，不混入每个目录的归属字段。
+package.wd 是 Lua 数据格式，不是可任意执行的初始化程序：首版只接受 return 字面量表及允许的字符串/布尔字段，不用普通 dofile 执行，不允许函数、循环、require 或真实 I/O。实例模式、编号、路由和启动参数仍在 module 启动配置中，不混入每个目录的归属字段。
 
-框架在初始加载/prepare 时建立 require 的解析记录，步骤如下；已经运行的业务 require 使用执行段选定的记录/声明快照，不重新去磁盘找最新 package.lua：
+框架在初始加载/prepare 时建立 require 的解析记录，步骤如下；已经运行的业务 require 使用执行段选定的记录/声明快照，不重新去磁盘找最新 package.wd：
 
 1. 根据当前代码来源作用域和配置的源码根，把导入名解析为候选文件；支持约定的 name.lua/name/init.lua 形式。当前位置的归属目录可以解析本地短名，多个源码根产生歧义时拒绝，不随工作目录变化选文件。
-2. 对实际文件规范化真实路径，在允许源码根内查最近 package.lua；软链接的别名目录不代替真实目标归属。读取/核验过程中目标或声明变化时返回 SOURCE_CHANGED，不把一次 realpath 当作完整快照协议。
+2. 对实际文件规范化真实路径，在允许源码根内查最近 package.wd；软链接的别名目录不代替真实目标归属。读取/核验过程中目标或声明变化时返回 SOURCE_CHANGED，不把一次 realpath 当作完整快照协议。
 3. 若目标 public=true，允许导入；若目标 module=order，要求当前发起代码的 owner 和本 VM 的 module 定义均为 order，否则 IMPORT_NOT_ALLOWED。
 4. 校验归属后才查装载缓存。缓存按真实 ScriptID/目录声明版本/执行段绑定索引，不按一个裸字符串 package.loaded[name] 直接返回，防止不同来源使用同一短名时错拿已缓存对象。
 5. 在本 VM 编译/装载脚本，记录不可修改的 OriginScope：真实文件、有效目录声明快照、owner/public 和内容 hash。普通文件不会因此创建新的框架 module 或 VM。
@@ -318,11 +318,11 @@ local other = require "inventory.query" -- inventory 私有目录：报错
 
 框架在创建 VM 时记录实际实例/定义，私有入口的目录声明必须与启动的定义一致，不接收业务传入的 current_module 作为依据。公共库即使被 order 调用，其 OriginScope 仍是 public，不能自动 require order 私有目录；order 传入的普通回调按该回调自己的来源运行。首版静态 require 调用位置由加载编译器记录，不能借用另一作用域的 require 来扩大范围。
 
-order#1 和 order#2 可加载同一 order 目录，归属相同但 VM、闭包及 Cell 各自独立。固定 runtime 库由框架保留入口登记，不被业务目录或同名 package.lua 覆盖。修改目录声明只是修改磁盘上的待发布输入，不能即时改变已加载代码的 OriginScope。
+order#1 和 order#2 可加载同一 order 目录，归属相同但 VM、闭包及 Cell 各自独立。固定 runtime 库由框架保留入口登记，不被业务目录或同名 package.wd 覆盖。修改目录声明只是修改磁盘上的待发布输入，不能即时改变已加载代码的 OriginScope。
 
-不打包也要固定本次热更内容：hot.prepare 直接读取指定源码、实际静态依赖和生效的 package.lua 祖先链，形成内存 SourceSnapshot；文件捕获期间变化则重试或拒绝。prepare 完成后再改磁盘不会混入已准备候选，需重新 prepare。旧 Frame/Lease 继续使用已绑定源码、声明及依赖，不按当前路径重新读取磁盘。
+不打包也要固定本次热更内容：hot.prepare 直接读取指定源码、实际静态依赖和生效的 package.wd 祖先链，形成内存 SourceSnapshot；文件捕获期间变化则重试或拒绝。prepare 完成后再改磁盘不会混入已准备候选，需重新 prepare。旧 Frame/Lease 继续使用已绑定源码、声明及依赖，不按当前路径重新读取磁盘。
 
-目录声明增加/删除会影响继承范围，不能只把 package.lua 当一个普通 Lua 文件更新。首版对活跃目录改变 module/public 归属拒绝普通代码热更，要求显式维护/重建流程；不兼容变化不能仅靠清理缓存生效。普通函数修复不需要改目录声明。
+目录声明增加/删除会影响继承范围，不能只把 package.wd 当一个普通 Lua 文件更新。首版对活跃目录改变 module/public 归属拒绝普通代码热更，要求显式维护/重建流程；不兼容变化不能仅靠清理缓存生效。普通函数修复不需要改目录声明。
 
 同一批多个文件何时保存/复制完成仍须由发布请求明确给出 files/目录范围；文件 watcher 只提示变化，不推断业务批次完整。稳定 hash 能标识捕获内容，不证明若干文件属于开发者期望的同一次修改。具体捕获与发布见第 7.1 节。
 
@@ -553,13 +553,13 @@ R1 挂起时别的请求可能修改同一业务表。旧代码继续执行不�
 
 ### 7.1 受管理编译器承担有限职责
 
-运行时加载/编译器仍处理 Lua 5.5，不做类型、泛型、业务合同或状态权限分析。加载/prepare 时自动生成 ScriptID、FunctionID、VarID、创建点、捕获/共享关系、依赖描述和源码映射，不要求业务先调用离线编译器。可选 CLI 只提供预检查、差异和诊断。
+WS 前端已提供类型、泛型和当前框架规则检查；Lua 执行内核负责执行通过检查的代码，不负责这些静态分析。当前使用显式 ws check/build 生成 Lua；业务合同和状态权限系统尚未实现。后续从原始 WS 的检查后 AST/中间表示建立 ScriptID、FunctionID、VarID、创建点、捕获/共享关系、依赖描述和映射，再关联执行代码；自动编译可另作便利入口，不能替代已确认的显式构建流程，也不能宣称当前已有完整受管理元数据。
 
 ```text
 SourceSnapshot（框架内部对象，不是用户生成的发布包）
   snapshot_id / compiler_abi / vm_build_id / required_features
   resolved_source_roots / captured_source_bytes / content_hashes
-  directory_declarations（package.lua 字节 / hash / 有效继承范围）
+  directory_declarations（package.wd 字节 / hash / 有效继承范围）
   script_ids / effective_owners / origin_scope_bindings
   module_entry / entry_exports / import_graph / dependency_closure
   generated_identity_map / capture_layouts / initializer_plan
@@ -576,7 +576,7 @@ change_set 确定本次请求范围；框架捕获源码和有效目录声明，
 
 定义身份映射由加载器自动维护，必要时保存为框架生成的 sidecar，辅助后续修改和重启匹配，不要求业务人工枚举文件或打包。重命名/拆分歧义仍输出 IDENTITY_AMBIGUOUS，允许本次变更提供显式映射。运行时 ClosureID/EnvironmentID/CellID 仍按实例产生。
 
-SourceSnapshot 在准备结束后不可变，commit 只提交所捕获内容；不在短提交内扫描磁盘或执行 package.lua。准备后又修改源码不自动改候选，管理结果显示实际内容 hash，发布后续修改须重新 prepare。旧帧/Lease 只强持真正需要的代码、源码与声明对象，不能仅因持 SnapshotID 就反向强持整批历史源文件。
+SourceSnapshot 在准备结束后不可变，commit 只提交所捕获内容；不在短提交内扫描磁盘或执行 package.wd。准备后又修改源码不自动改候选，管理结果显示实际内容 hash，发布后续修改须重新 prepare。旧帧/Lease 只强持真正需要的代码、源码与声明对象，不能仅因持 SnapshotID 就反向强持整批历史源文件。
 
 活跃实例的 restart_snapshot 必须能重建完整当前源码组合，不是只保存本次 files 列表；这由运行时合成与预算管理。首版仅保证框架进程存活期间的 VM 重建，不因此承诺进程崩溃后持久恢复。
 
@@ -668,7 +668,7 @@ flowchart LR
 
 一实例一 VM 不等于每实例一进程。首版各 VM 在同一框架进程中，因此先使用进程原生堆即可，不需要先做跨进程 mmap/shm 协议。共享树里不能有任何 VM 的 Lua table、TString、闭包、upvalue、coroutine 或裸 lua_State 指针。各 VM 只创建小型 userdata 句柄和按需子视图，具体数据由独立的原生存储持有；userdata 的扩展方式见 [Lua C API](https://www.lua.org/manual/5.5/manual.html#lua_newuserdatauv)。
 
-目录 package.lua 的 public=true 表示**公共代码可以装载**；SharedDataRegistry 表示**数据在 VM 之外共享**。公共 Lua 文件 return 一张 table，仍会得到各 VM 独立的 Lua 对象，不会自动变成共享配置。
+目录 package.wd 的 public=true 表示**公共代码可以装载**；SharedDataRegistry 表示**数据在 VM 之外共享**。公共 Lua 文件 return 一张 table，仍会得到各 VM 独立的 Lua 对象，不会自动变成共享配置。
 
 #### 8.4.2 名称、发布者与数据格式
 
@@ -831,7 +831,7 @@ WriterHandle:publish(plain_table, expected_data_version) -> data_version
 
 共享数据错误另区分 NO_SHARED_DATA、SHARED_NOT_READY、SHARED_READ_ONLY、INVALID_SHARED_VALUE、NOT_DATA_PUBLISHER、STALE_WRITER、DATA_VERSION_CONFLICT、CLOSED_VIEW、SHARED_BUDGET_EXCEEDED 和 STALE_DATASET，报告数据名、数据集世代、期望/当前 DataVersion 和是否已经发布，不伪装成一次已接纳的 RPC。
 
-BAD_PAYLOAD 表示不符合当前动态 codec/协议边界，不表示存在静态类型系统。module 相关错误带目标实例、任务/Session/Operation、发布戳、是否已接纳与可重试性；超时不默认标记为安全重试。
+BAD_PAYLOAD 表示不符合当前动态 codec/协议边界；WS 静态类型检查不替代实际消息校验，也不证明远端协议一致。module 相关错误带目标实例、任务/Session/Operation、发布戳、是否已接纳与可重试性；超时不默认标记为安全重试。
 
 ### 10.2 工程组织
 
@@ -880,6 +880,6 @@ tests/scenarios/         同一组 module 与热更新验收
 
 加载边界验收：本 module 目录内脚本正常互调；其他归属目录引用报错；公共目录在不同 VM 保持各自状态；请求/返回值中嵌套函数不能穿过 codec；路径改写、动态装载和原生引用不能建立跨实例直调；仅热更某实例的公共源码版本不改变其他实例。
 
-归属/源码发布验收：子目录正确继承与覆盖，public 覆盖清空父归属；无声明拒绝，package.lua 不执行任意代码；软链接按真实文件归属校验；即使目标已缓存仍先校验访问；公共脚本不继承调用方私有身份；修改归属不瞬时改变旧帧；捕获期间文件变化拒绝，捕获后磁盘变化不混入候选；旧段/首次旧依赖调用不读新磁盘；不同实例选择性更新和原快照重启互不串版本。
+归属/源码发布验收：子目录正确继承与覆盖，public 覆盖清空父归属；无声明拒绝，package.wd 不执行任意代码；软链接按真实文件归属校验；即使目标已缓存仍先校验访问；公共脚本不继承调用方私有身份；修改归属不瞬时改变旧帧；捕获期间文件变化拒绝，捕获后磁盘变化不混入候选；旧段/首次旧依赖调用不读新磁盘；不同实例选择性更新和原快照重启互不串版本。
 
 共享数据验收：两个及多个独立 VM 的 latest 读取不产生 call/Session/MQ 流量，不随 VM 数量复制完整原生树；发布后新 acquire 看到该版或更晚版本，固定快照多字段一致。缓存 SharedHandle 仍能读新版；缓存子视图保持旧版，父快照 GC 后子视图仍安全，显式 close 使所有派生视图/迭代器失效。嵌套赋值、rawset/table 写操作、元表/循环/函数输入均拒绝；发布后改输入表不影响共享内容。覆盖获取/切换/最后 pin 释放的并发竞争，以及包装分配失败、构建失败、版本冲突、内存预算、同名重建和 Runtime 退出。发布者崩溃保留最后值，旧 token 拒绝，新实例不得隐式清空数据。V1 代码挂起时更新数据和代码，恢复后 latest/snapshot 各守其语义，restart_snapshot 不回退共享数据。单独测按需 Lua 字符串与视图成本、发布峰值及长期快照保留，不能仅凭 RSS 宣称零复制或已回收。

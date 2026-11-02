@@ -27,6 +27,19 @@ enum {
 };
 
 typedef struct {
+    char *path, *display_path;
+    const char *text;
+    size_t length, line_count, binding_count;
+    const unsigned char *lines;
+    struct SourceBinding *bindings;
+} WsSourceMap;
+typedef struct SourceBinding {
+    const unsigned char *name;
+    size_t length;
+    unsigned start, end, kind;
+} SourceBinding;
+
+typedef struct {
     char *relative;
     char *canonical;
     char *scope_directory;
@@ -35,7 +48,9 @@ typedef struct {
     char *owner;
     bool public_scope;
     bool declaration;
+    bool metadata;
     char *source_tag;
+    WsSourceMap *map;
 } Source;
 
 typedef struct {
@@ -51,6 +66,9 @@ struct WsLoader {
     char *definition;
     Capture capture;
     WsNativeRequire native;
+    bool tool;
+    bool script;
+    bool tool_started;
     void *native_context;
 #ifdef WS_LOADER_TESTING
     unsigned char override_key;
@@ -91,22 +109,38 @@ static bool lua_filename(const char *name) {
     return length >= 4 && strcmp(name + length - 4, ".lua") == 0;
 }
 
+static bool map_filename(const char *name) {
+    size_t length = strlen(name);
+    return length > 6 && !strcmp(name + length - 6, ".wsmap");
+}
+
 static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
 }
 
-#ifndef WS_LOADER_TESTING
 static bool test_source_path(const char *path) {
     const char *name = base_name(path);
     size_t length = strlen(name);
-    static const char suffix[] = "_test.lua";
-    return length >= sizeof suffix - 1 &&
-           !memcmp(name + length - (sizeof suffix - 1), suffix, sizeof suffix - 1);
+    return (length>=9&&(!strcmp(name+length-9,".test.lua")||!strcmp(name+length-9,"_test.lua")))||
+           (length>=8&&(!strcmp(name+length-8,".test.ws")||!strcmp(name+length-8,"_test.ws")));
 }
-#endif
+static bool canonical_test_path(const char *path) {
+    size_t n=strlen(path);return (n>=9&&!strcmp(path+n-9,".test.lua"))||(n>=8&&!strcmp(path+n-8,".test.ws"));
+}
+static bool gen_source_path(const char *path) {
+    size_t n=strlen(path);return (n>=8&&!strcmp(path+n-8,".gen.lua"))||(n>=7&&!strcmp(path+n-7,".gen.ws"));
+}
+static bool source_test(const Source *s) {return test_source_path(s->relative)||test_source_path(s->canonical)||(s->map&&test_source_path(s->map->path));}
+static bool source_canonical_test(const Source *s) {return canonical_test_path(s->relative)||canonical_test_path(s->canonical)||(s->map&&canonical_test_path(s->map->path));}
+static bool source_gen(const Source *s) {return gen_source_path(s->relative)||gen_source_path(s->canonical)||(s->map&&gen_source_path(s->map->path));}
+static bool valid_relative_path(const char *path);
 
 static void source_free(Source *source) {
+    if (source->map) {
+        free(source->map->path);free(source->map->display_path);
+        free(source->map->bindings);free(source->map);
+    }
     free(source->relative);
     free(source->canonical);
     free(source->scope_directory);
@@ -147,7 +181,11 @@ static bool same_stat(const struct stat *left, const struct stat *right) {
 
 static bool read_source(Capture *capture, const char *path,
                           const char *canonical, char **bytes, size_t *length) {
-    int fd = open(path, O_RDONLY);
+    int flags = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(path, flags);
     if (fd < 0) {
         errorf(capture->error, sizeof(capture->error),
                "SOURCE_MISSING: %s: %s", path, strerror(errno));
@@ -155,7 +193,7 @@ static bool read_source(Capture *capture, const char *path,
     }
     struct stat before, after, path_stat;
     if (fstat(fd, &before) || !S_ISREG(before.st_mode) || before.st_size < 0 ||
-        before.st_size > WS_MAX_FILE_BYTES) {
+        before.st_size > (map_filename(path) ? 8 * 1024 * 1024 : WS_MAX_FILE_BYTES)) {
         close(fd);
         errorf(capture->error, sizeof(capture->error),
                "SOURCE_LIMIT: source is not a bounded regular file: %s", path);
@@ -235,7 +273,8 @@ static bool append_source(Capture *capture, const char *root,
     memset(source, 0, sizeof(*source));
     source->relative = copy_string(relative);
     source->canonical = copy_string(actual);
-    source->declaration = strcmp(base_name(relative), "package.lua") == 0;
+    source->declaration = strcmp(base_name(relative), "package.wd") == 0;
+    source->metadata = map_filename(relative);
     source->scope_directory = source->declaration ? copy_string(directory) : NULL;
     if (!source->relative || !source->canonical ||
         (source->declaration && !source->scope_directory) ||
@@ -309,7 +348,7 @@ static bool scan_directory(Capture *capture, const char *root,
                 success = false;
                 break;
             }
-        } else if (lua_filename(entry->d_name)) {
+        } else if (lua_filename(entry->d_name) || map_filename(entry->d_name) || !strcmp(entry->d_name,"package.wd")) {
             if (!append_source(capture, root, next_relative, actual)) {
                 success = false;
                 break;
@@ -478,12 +517,17 @@ static Source *effective_declaration(Capture *capture, const char *root,
     }
 }
 
+#include "source_map.inc"
+
 static bool capture_root(Capture *capture, const char *root) {
     const char *ancestors[WS_MAX_DEPTH];
     if (!scan_directory(capture, root, "", ancestors, 0)) return false;
     qsort(capture->files, capture->count, sizeof(*capture->files), compare_sources);
     for (size_t i = 0; i < capture->count; ++i) {
         Source *source = &capture->files[i];
+        if(!strcmp(base_name(source->relative),"package.lua")) {
+            errorf(capture->error,sizeof capture->error,"PACKAGE_METADATA_RENAMED: rename package.lua to package.wd");return false;
+        }
         if (source->declaration && !parse_declaration(source)) {
             errorf(capture->error, sizeof(capture->error),
                    "INVALID_PACKAGE_DECLARATION: %s (expected return { module = \"name\" } or return { public = true })",
@@ -493,7 +537,7 @@ static bool capture_root(Capture *capture, const char *root) {
     }
     for (size_t i = 0; i < capture->count; ++i) {
         Source *source = &capture->files[i];
-        if (source->declaration) continue;
+        if (source->declaration || source->metadata) continue;
         Source *declaration = effective_declaration(capture, root, source->canonical);
         if (declaration) {
             source->public_scope = declaration->public_scope;
@@ -506,7 +550,7 @@ static bool capture_root(Capture *capture, const char *root) {
             }
         }
     }
-    return true;
+    return source_maps(capture);
 }
 
 static bool captures_equal(const Capture *left, const Capture *right) {
@@ -587,6 +631,45 @@ void ws_loader_destroy(WsLoader *loader) {
     free(loader);
 }
 
+WsLoader *ws_loader_create_tool(const char *root,char *error,size_t error_capacity) {
+    WsLoader *loader=ws_loader_create(root,"__ws_gen",error,error_capacity);
+    if(loader)loader->tool=true;
+    return loader;
+}
+
+WsLoader *ws_loader_create_script(const char *root,char *error,size_t error_capacity) {
+    WsLoader *loader=ws_loader_create_tool(root,error,error_capacity);
+    if(loader)loader->script=true;
+    return loader;
+}
+
+int ws_loader_project_package(const char *project,const char *relative,char *owner,size_t owner_capacity,
+                             char *package_directory,size_t directory_capacity,char *error,size_t error_capacity) {
+    if(owner_capacity)owner[0]=0;if(directory_capacity)package_directory[0]=0;if(error_capacity)error[0]=0;
+    char root[PATH_MAX],joined[PATH_MAX],actual[PATH_MAX],directory[PATH_MAX];
+    if(!project||!relative||!valid_relative_path(relative)||!realpath(project,root)||!join_path(joined,root,relative)||
+       !realpath(joined,actual)||!contained(root,actual)){errorf(error,error_capacity,"INVALID_SOURCE_PATH");return 1;}
+    snprintf(directory,sizeof directory,"%s",actual);char *slash=strrchr(directory,'/');if(slash==directory)slash[1]=0;else *slash=0;
+    for(;;){
+        char metadata[PATH_MAX],legacy[PATH_MAX];struct stat st;
+        if(!join_path(metadata,directory,"package.wd")||!join_path(legacy,directory,"package.lua")){errorf(error,error_capacity,"SOURCE_PATH_TOO_LONG");return 1;}
+        if(!lstat(legacy,&st)){errorf(error,error_capacity,"PACKAGE_METADATA_RENAMED: rename package.lua to package.wd");return 1;}
+        if(!lstat(metadata,&st)){
+            if(!S_ISREG(st.st_mode)){errorf(error,error_capacity,"INVALID_PACKAGE_DECLARATION: metadata must be a regular file");return 1;}
+            Capture capture={0};Source declaration={0};
+            if(!read_source(&capture,metadata,metadata,&declaration.bytes,&declaration.length)||!parse_declaration(&declaration)){
+                errorf(error,error_capacity,"INVALID_PACKAGE_DECLARATION: %s",capture.error);source_free(&declaration);return 1;
+            }
+            const char *name=declaration.owner?declaration.owner:"",*scope=directory+strlen(root);if(*scope=='/')scope++;
+            if(strlen(name)>=owner_capacity||strlen(scope)>=directory_capacity){source_free(&declaration);errorf(error,error_capacity,"OUTPUT_BUFFER_TOO_SMALL");return 1;}
+            memcpy(owner,name,strlen(name)+1);memcpy(package_directory,scope,strlen(scope)+1);source_free(&declaration);return 0;
+        }
+        if(!strcmp(directory,root))break;
+        slash=strrchr(directory,'/');if(slash==directory)slash[1]=0;else if(slash)*slash=0;else break;
+    }
+    errorf(error,error_capacity,"UNCLASSIFIED_SOURCE: missing package.wd");return 1;
+}
+
 void ws_loader_set_native(WsLoader *loader, WsNativeRequire resolver,
                           void *context) {
     loader->native = resolver;
@@ -605,8 +688,23 @@ const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag
     if (!loader || !source_tag) return NULL;
     for (size_t i = 0; i < loader->capture.count; ++i) {
         const Source *source = &loader->capture.files[i];
-        if (!source->declaration && !strcmp(source->source_tag, source_tag))
+        if (!source->declaration && !source->metadata && !strcmp(source->source_tag, source_tag))
             return source->relative;
+    }
+    return NULL;
+}
+
+const char *ws_loader_source_content(const WsLoader *loader, const char *path_or_tag,
+                                      size_t *length) {
+    if (length) *length = 0;
+    if (!loader || !path_or_tag) return NULL;
+    for (size_t i = 0; i < loader->capture.count; ++i) {
+        const Source *source = &loader->capture.files[i];
+        if (!source->declaration && !source->metadata && (!strcmp(source->source_tag, path_or_tag) ||
+                                     !strcmp(source->relative, path_or_tag))) {
+            if (length) *length = source->length;
+            return source->bytes;
+        }
     }
     return NULL;
 }
@@ -631,10 +729,56 @@ static Source *find_relative(WsLoader *loader, const char *relative) {
     return NULL;
 }
 
+static const Source *display_source(const WsLoader *loader,const char *path) {
+    if(!loader||!path)return NULL;
+    for(size_t i=0;i<loader->capture.count;i++){
+        const Source *s=&loader->capture.files[i];if(s->declaration||s->metadata)continue;
+        if(!strcmp(path,s->relative)||!strcmp(path,s->canonical)||!strcmp(path,s->source_tag)||
+           (s->map&&(!strcmp(path,s->map->path)||!strcmp(path,s->map->display_path))))return s;
+    }return NULL;
+}
+const char *ws_loader_executable_path(const WsLoader *loader,const char *path) {
+    const Source *s=display_source(loader,path);return s?s->relative:NULL;
+}
+const char *ws_loader_display_path(const WsLoader *loader,const char *path) {
+    const Source *s=display_source(loader,path);return s?(s->map?s->map->display_path:s->canonical):NULL;
+}
+const char *ws_loader_display_relative(const WsLoader *loader,const char *path) {
+    const Source *s=display_source(loader,path);return s?(s->map?s->map->path:s->relative):NULL;
+}
+const char *ws_loader_display_content(const WsLoader *loader,const char *path,size_t *length) {
+    if(length)*length=0;const Source *s=display_source(loader,path);if(!s)return NULL;
+    if(length)*length=s->map?s->map->length:s->length;return s->map?s->map->text:s->bytes;
+}
+int ws_loader_display_line(const WsLoader *loader,const char *path,int line) {
+    const Source *s=display_source(loader,path);if(!s||line<=0)return 0;
+    if(!s->map)return line;
+    return (size_t)line<=s->map->line_count?(int)map_u32(s->map->lines+4*((size_t)line-1)):0;
+}
+int ws_loader_has_source_map(const WsLoader *loader,const char *path) {
+    const Source *s=display_source(loader,path);return s&&s->map;
+}
+int ws_loader_source_line_exists(const WsLoader *loader,const char *path,int line) {
+    const Source *s=display_source(loader,path);if(!s||line<=0)return 0;
+    if(!s->map){size_t lines=1;for(size_t i=0;i<s->length;i++)if(s->bytes[i]=='\n')lines++;return (size_t)line<=lines;}
+    for(size_t i=0;i<s->map->line_count;i++)if(map_u32(s->map->lines+4*i)==(unsigned)line)return 1;
+    return 0;
+}
+int ws_loader_compiler_binding(const WsLoader *loader,const char *path,int line,const char *name) {
+    const Source *s=display_source(loader,path);if(!s||!s->map||!name||line<=0)return 0;
+    size_t length=strlen(name);bool compiler=false;
+    for(size_t i=0;i<s->map->binding_count;i++){
+        const SourceBinding *b=&s->map->bindings[i];
+        if(line>=(int)b->start&&line<=(int)b->end&&b->length==length&&!memcmp(b->name,name,length)){
+            if(!b->kind)return 0;compiler=true;
+        }
+    }return compiler;
+}
+
 const char *ws_loader_source_owner(const WsLoader *loader, const char *relative_path) {
     if (!loader || !relative_path) return NULL;
-    Source *source = find_relative((WsLoader *)loader, relative_path);
-    return source && !source->declaration && !source->public_scope ? source->owner : NULL;
+    const Source *source = display_source(loader, relative_path);
+    return source && !source->public_scope ? source->owner : NULL;
 }
 
 static void fingerprint_bytes(uint64_t *hash, const void *bytes, size_t length) {
@@ -711,7 +855,9 @@ static bool module_path(const char *name, char out[PATH_MAX]) {
     if (!length || length >= PATH_MAX - 10) return false;
     for (size_t i = 0; i < length; ++i) {
         unsigned char character = (unsigned char)name[i];
-        if (character == '.') out[i] = '/';
+        bool role_dot=(length>=5&&!strcmp(name+length-5,".test")&&i==length-5)||
+                      (length>=4&&!strcmp(name+length-4,".gen")&&i==length-4);
+        if (character == '.'&&!role_dot) out[i] = '/';
         else {
             if (character <= ' ' || character == '/' || character == '\\' ||
                 character == ':' || character == '\0') return false;
@@ -732,6 +878,8 @@ static Source *candidate(WsLoader *loader, const char *prefix,
     int size = snprintf(relative, sizeof(relative), "%s%s%s.lua", prefix,
                         prefix[0] ? "/" : "", name_path);
     Source *file = size >= 0 && size < PATH_MAX ? find_relative(loader, relative) : NULL;
+    size_t path_length=strlen(name_path);
+    if((path_length>=5&&!strcmp(name_path+path_length-5,".test"))||(path_length>=4&&!strcmp(name_path+path_length-4,".gen")))return file;
     size = snprintf(relative, sizeof(relative), "%s%s%s/init.lua", prefix,
                     prefix[0] ? "/" : "", name_path);
     Source *init = size >= 0 && size < PATH_MAX ? find_relative(loader, relative) : NULL;
@@ -758,6 +906,13 @@ static Source *resolve(lua_State *L, WsLoader *loader,
         local = candidate(loader, prefix, name_path, &ambiguous);
     }
     Source *global = candidate(loader, "", name_path, &ambiguous);
+    size_t name_length=strlen(name);
+    if((name_length>=5&&!strcmp(name+name_length-5,".test"))||(name_length>=4&&!strcmp(name+name_length-4,".gen"))){
+        char alternate[PATH_MAX];snprintf(alternate,sizeof alternate,"%s",name);for(char *p=alternate;*p;p++)if(*p=='.')*p='/';
+        Source *old_global=candidate(loader,"",alternate,&ambiguous),*old_local=NULL;
+        if(scope){const char *prefix=scope->scope_directory+strlen(loader->root);if(*prefix=='/')prefix++;old_local=candidate(loader,prefix,alternate,&ambiguous);}
+        if(old_global||old_local)ambiguous=true;
+    }
     if (ambiguous || (local && global && strcmp(local->canonical, global->canonical))) {
         luaL_error(L, "AMBIGUOUS_SOURCE_PATH: %s", name);
         return NULL;
@@ -771,6 +926,8 @@ static Source *resolve(lua_State *L, WsLoader *loader,
         luaL_error(L, "PACKAGE_METADATA_NOT_SCRIPT: %s", name);
         return NULL;
     }
+    if(source_gen(target)){luaL_error(L,"GEN_SOURCE_FORBIDDEN: generator files are explicit entries, not imports");return NULL;}
+    if(source_test(target)&&(!caller||!source_canonical_test(caller))){luaL_error(L,"TEST_SOURCE_FORBIDDEN: only .test sources may import tests");return NULL;}
     if (!target->owner && !target->public_scope) {
         luaL_error(L, "UNCLASSIFIED_SOURCE: %s", target->relative);
         return NULL;
@@ -787,10 +944,12 @@ static Source *resolve(lua_State *L, WsLoader *loader,
 }
 
 static int load_source(lua_State *L, WsLoader *loader, Source *source) {
+    if(source_gen(source)&&!loader->tool){lua_pushliteral(L,"GEN_SOURCE_FORBIDDEN");return LUA_ERRRUN;}
+    if(loader->tool&&source_test(source)){lua_pushliteral(L,"TEST_SOURCE_FORBIDDEN");return LUA_ERRRUN;}
 #ifndef WS_LOADER_TESTING
     /* Check both spellings before the cache: neither a normal symlink to a
      * test file nor a test-named alias to an already-cached source is allowed. */
-    if (test_source_path(source->relative) || test_source_path(source->canonical)) {
+    if (source_test(source)) {
         lua_pushfstring(L, "TEST_SOURCE_FORBIDDEN: %s", source->relative);
         return LUA_ERRRUN;
     }
@@ -915,11 +1074,15 @@ static int controlled_require(lua_State *L) {
     size_t length;
     const char *name = luaL_checklstring(L, 1, &length);
     if (strlen(name) != length) return luaL_error(L, "INVALID_IMPORT_NAME: embedded NUL");
+    Source *caller = caller_source(L, loader);
+    if(loader->tool&&!strncmp(name,"ws.",3))return luaL_error(L,loader->script?"RUN_NATIVE_API_FORBIDDEN":"GEN_NATIVE_API_FORBIDDEN");
+    if(!strcmp(name,"package")||(length>=8&&!strcmp(name+length-8,".package")))return luaL_error(L,"PACKAGE_METADATA_NOT_SCRIPT");
 #ifndef WS_LOADER_TESTING
     /* Reserved even for embedders with their own native resolver, and never
      * fall back to a same-named business Lua file in production. */
     if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
 #endif
+    if(!strcmp(name,"ws.test")&&(!caller||!source_canonical_test(caller)))return luaL_error(L,"TEST_MODE_REQUIRED: ws.test is only available to .test source files");
     if (loader->native) {
         int before = lua_gettop(L);
         int found = loader->native(L, name, loader->native_context);
@@ -930,7 +1093,6 @@ static int controlled_require(lua_State *L) {
         }
         lua_settop(L, before);
     }
-    Source *caller = caller_source(L, loader);
     if (!caller) return luaL_error(L, "IMPORT_NOT_ALLOWED: unknown caller origin");
     Source *target = resolve(L, loader, caller, name);
     int status = load_source(L, loader, target);
@@ -958,15 +1120,22 @@ int ws_loader_load_entry(lua_State *L, WsLoader *loader,
         lua_pushstring(L, loader->error);
         return LUA_ERRRUN;
     }
-    Source *source = find_relative(loader, relative_path);
+    const char *execution = ws_loader_executable_path(loader, relative_path);
+    Source *source = execution ? find_relative(loader, execution) : NULL;
     if (!source) {
         errorf(loader->error, sizeof(loader->error),
                "SOURCE_MISSING: entry %s", relative_path);
         lua_pushstring(L, loader->error);
         return LUA_ERRRUN;
     }
-    if (source->declaration || source->public_scope || !source->owner ||
-        strcmp(source->owner, loader->definition)) {
+    if(loader->tool){
+        if(source->declaration){lua_pushliteral(L,"PACKAGE_METADATA_NOT_SCRIPT");return LUA_ERRRUN;}
+        if((!loader->script&&!source_gen(source))||loader->tool_started){lua_pushstring(L,loader->script?"SCRIPT_ENTRY_ALREADY_LOADED":"GEN_ENTRY_REQUIRED");return LUA_ERRRUN;}
+        if(source->owner){char *owner=copy_string(source->owner);if(!owner){lua_pushliteral(L,"OUT_OF_MEMORY");return LUA_ERRMEM;}free(loader->definition);loader->definition=owner;}
+        loader->tool_started=true;
+    }
+    if (!loader->tool&&(source->declaration || source->public_scope || !source->owner ||
+        strcmp(source->owner, loader->definition))) {
         errorf(loader->error, sizeof(loader->error),
                "IMPORT_NOT_ALLOWED: entry %s does not belong to module %s",
                relative_path, loader->definition);

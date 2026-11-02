@@ -36,7 +36,12 @@ static int test_native_mark(lua_State *L) {
     for (int level = 0; lua_getstack(L, level, &frame); ++level) {
         if (!lua_getinfo(L, "Sl", &frame)) break;
         const char *path = frame.source ? ws_loader_source_path(m->loader, frame.source) : NULL;
-        if (path) { snprintf(location, sizeof location, "%.220s:%d", path, frame.currentline); break; }
+        if (path) {
+            int mapped=ws_loader_display_line(m->loader,path,frame.currentline);
+            const char *display=mapped>0?ws_loader_display_relative(m->loader,path):path;
+            snprintf(location,sizeof location,"%.220s:%d",display,mapped>0?mapped:frame.currentline);
+            break;
+        }
     }
     test_error(m->rt, location, message);
     return 0;

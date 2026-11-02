@@ -3,7 +3,7 @@ static _Thread_local Runtime *observed_runtime;
 static const char observed_coroutines_key;
 
 static void runtime_diagnostic_enter(Runtime *rt, lua_State *co) {
-    if (!rt->monitor && !rt->profiler) return;
+    if (!rt->monitor && !rt->profiler && !rt->debugger) return;
     observed_runtime = rt;
     if (rt->diagnostic_depth < 128) rt->diagnostic_stack[rt->diagnostic_depth++] = co;
     if (rt->profiler) ws_profiler_resume(rt->profiler, co);
@@ -25,11 +25,17 @@ static void runtime_diagnostic_hook(lua_State *L, lua_Debug *event) {
     if (rt->profiler) ws_profiler_hook(rt->profiler, L, event);
     /* The collector's hook has returned before polling can retire it. */
     if (rt->monitor) runtime_monitor_poll(rt);
+    if (rt->debugger) runtime_debug_hook(rt, L, event);
 }
 
 static void runtime_set_diagnostic_hook(Runtime *rt, lua_State *co) {
     int mask = rt->profiler ? ws_profiler_hook_mask(rt->profiler) : 0;
     int count = rt->profiler ? ws_profiler_hook_count(rt->profiler) : 0;
+    if (rt->debugger) {
+        mask |= ws_debugger_hook_mask(rt->debugger);
+        int debug_count = ws_debugger_hook_count(rt->debugger);
+        if (debug_count && (!count || count > debug_count)) count = debug_count;
+    }
     if (rt->monitor) {
         mask |= LUA_MASKCOUNT;
         if (!count || count > 100000) count = 100000;
@@ -37,31 +43,36 @@ static void runtime_set_diagnostic_hook(Runtime *rt, lua_State *co) {
     lua_sethook(co, mask ? runtime_diagnostic_hook : NULL, mask, count);
 }
 
-static void runtime_observe_coroutine(Module *m, lua_State *co, uint64_t task_id) {
+static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id) {
     Runtime *rt = m->rt;
-    if (!rt->monitor && !rt->profiler) return;
-    lua_rawgetp(co, LUA_REGISTRYINDEX, &observed_coroutines_key);
-    if (!lua_istable(co, -1)) {
-        lua_pop(co, 1);
-        lua_newtable(co);
-        lua_newtable(co);
-        lua_pushliteral(co, "k"); lua_setfield(co, -2, "__mode");
-        lua_setmetatable(co, -2);
-        lua_pushvalue(co, -1);
-        lua_rawsetp(co, LUA_REGISTRYINDEX, &observed_coroutines_key);
+    if (!rt->monitor && !rt->profiler && !rt->debugger) return;
+    lua_rawgetp(caller, LUA_REGISTRYINDEX, &observed_coroutines_key);
+    if (!lua_istable(caller, -1)) {
+        lua_pop(caller, 1);
+        lua_newtable(caller);
+        lua_newtable(caller);
+        lua_pushliteral(caller, "k"); lua_setfield(caller, -2, "__mode");
+        lua_setmetatable(caller, -2);
+        lua_pushvalue(caller, -1);
+        lua_rawsetp(caller, LUA_REGISTRYINDEX, &observed_coroutines_key);
     }
+    /* New coroutines have no errorJmp yet. Allocate registry values only
+     * on the active caller's protected frame. pushthread/xmove do not allocate. */
     lua_pushthread(co);
-    lua_pushinteger(co, (lua_Integer)task_id);
-    lua_rawset(co, -3);
-    lua_pop(co, 1);
+    if (co != caller) lua_xmove(co, caller, 1);
+    lua_pushinteger(caller, (lua_Integer)task_id);
+    lua_rawset(caller, -3);
+    lua_pop(caller, 1);
     if (rt->profiler)
         ws_profiler_register_coroutine(rt->profiler, co, m->L, m->name,
                                       m->incarnation, task_id, runtime_profile_source, m);
+    if (rt->debugger) runtime_debug_observe_coroutine(m, co, task_id);
     runtime_set_diagnostic_hook(rt, co);
 }
 
 static void runtime_observe_vm_close(Module *m) {
     if (m->rt->profiler) ws_profiler_unregister_vm(m->rt->profiler, m->L);
+    if (m->rt->debugger) runtime_debug_vm_close(m);
 }
 
 static void runtime_profile_all(Runtime *rt, bool registering) {
@@ -89,6 +100,7 @@ static int runtime_profile_start(void *context, const char *mode, const char *fi
                                  char *error, size_t error_capacity) {
     Runtime *rt = context;
     if (rt->shutting_down) { snprintf(error, error_capacity, "PROFILE_STOPPING"); return 0; }
+    if (ws_debugger_connected(rt->debugger)) { snprintf(error, error_capacity, "DAP_ACTIVE"); return 0; }
     if (rt->profiler) { snprintf(error, error_capacity, "PROFILE_BUSY"); return 0; }
     rt->profiler = ws_profiler_create(mode, filter);
     if (!rt->profiler) { snprintf(error, error_capacity, "PROFILE_OUT_OF_MEMORY"); return 0; }
@@ -134,9 +146,34 @@ static int runtime_profile_finish(void *context, lua_State *L, const char *stop_
     return 1;
 }
 
+static int runtime_log_control(void *context, lua_State *L, int request) {
+    Runtime *rt = context;
+    lua_getfield(L, request, "op");
+    const char *op = luaL_checkstring(L, -1);
+    if (!strcmp(op, "reload") || !strcmp(op, "file_status")) {
+        if (!strcmp(op, "reload")) {
+            char error[1024];
+            if (!ws_log_file_reload(rt->log_file, error, sizeof error)) return luaL_error(L, "%s", error);
+        }
+        lua_newtable(L);
+        lua_pushboolean(L, 1); lua_setfield(L, -2, "ok");
+        ws_log_file_push_state(L, rt->log_file); lua_setfield(L, -2, "result");
+        return 1;
+    }
+    lua_pop(L, 1);
+    return ws_log_control(L, rt->logger, request);
+}
+
 static void runtime_monitor_poll(Runtime *rt) {
     observed_runtime = rt;
-    if (rt->monitor) ws_monitor_poll(rt->monitor, rt, runtime_profile_start, runtime_profile_finish);
+    ws_log_tick(rt->logger, 0, 0);
+    char error[1024]; uint64_t now = clock_ms();
+    if (ws_log_file_tick(rt->log_file, now, error, sizeof error) < 0 && now >= rt->log_error_at) {
+        char message[1200]; int size = snprintf(message, sizeof message, "[ws.log.reload] %s\n", error);
+        ws_fault_write(message, size > 0 ? (size_t)size : 0);
+        rt->log_error_at = deadline_after(now, 10000);
+    }
+    if (rt->monitor) ws_monitor_poll_control(rt->monitor, rt, runtime_profile_start, runtime_profile_finish, runtime_log_control);
 }
 
 static int coroutine_observed_create(lua_State *L) {
@@ -147,7 +184,7 @@ static int coroutine_observed_create(lua_State *L) {
     lua_State *co = lua_tothread(L, -1);
     if (co) {
         if (m->rt->profiler) ws_profiler_unregister_coroutine(m->rt->profiler, co);
-        runtime_observe_coroutine(m, co, 0);
+        runtime_observe_coroutine(m, L, co, 0);
     }
     return 1;
 }

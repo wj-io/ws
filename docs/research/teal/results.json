@@ -1,0 +1,764 @@
+{
+  "evaluation_date": "2026-11-02",
+  "scope": "focused probes; not upstream conformance certification",
+  "compiler_revisions": {
+    "stable": "2b6b3c2e53249f3b910e07fc9e7cc03f6b14f3ea",
+    "development": "28b9e8148adf3aaec029c753c96034adcfd86c6b"
+  },
+  "ws_version": "ws 0.1.0-dev\nLuaBase=5.5.1\nPatchSetID=d5401ed612503d0020502091c2499cf79a2080ee7ec4cce55e48bdf5fee3c852\nVMBuildID=97f2ffadbb3ff962348725153eb8a654025037e973ee2752e0bc9a3078015076\nVM_ABI=lua55-upstream-backports-only\nHostABI=experimental-0\nCompilerABI=lua55-source-only\nManagedVM=false\nHotReload=experimental-model-only\n",
+  "results": {
+    "stable": {
+      "cases": [
+        {
+          "generated": "local function add(a, b) return a + b end\nprint(add(1, 'bad'))",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "wrong_arg",
+          "source": "local function add(a: number, b: number): number return a + b end\nprint(add(1, 'bad'))",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 14,
+              "line": 2,
+              "message": "argument 2: got string \"bad\", expected number"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u = { id = 1 }\nprint(u.missing)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "wrong_field",
+          "source": "local record User id: integer end\nlocal u: User = {id = 1}\nprint(u.missing)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 9,
+              "line": 3,
+              "message": "invalid key 'missing' in record 'u' of type User"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local dep = require('ws_evaluation_missing_module_74123')\nprint(dep)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "missing_module",
+          "source": "local dep = require('ws_evaluation_missing_module_74123')\nprint(dep)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 20,
+              "line": 1,
+              "message": "module not found: 'ws_evaluation_missing_module_74123'"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local s = nil\nprint(#s)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "nil_direct_flow",
+          "source": "local s: string = nil\nprint(#s)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 7,
+              "line": 2,
+              "message": "cannot use operator '#' on type nil (inferred at :1:19)"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local function size(s) return #s end\nprint(size(nil))",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "nil_argument",
+          "output": [],
+          "run_error": "nil_argument.lua:1: attempt to get length of a nil value (local 's')",
+          "run_success": false,
+          "source": "local function size(s: string): integer return #s end\nprint(size(nil))",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u = {}\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "missing_record_field",
+          "output": [],
+          "run_error": "missing_record_field.lua:3: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal u: User = {}\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local scores = {}\nprint(scores['nobody'] + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "missing_map_key",
+          "output": [],
+          "run_error": "missing_map_key.lua:2: attempt to perform arithmetic on a nil value (field 'nobody')",
+          "run_success": false,
+          "source": "local scores: {string: number} = {}\nprint(scores['nobody'] + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal raw = 'not_a_user'\nlocal u = raw\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "cast_assertion",
+          "output": [],
+          "run_error": "cast_assertion.lua:4: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal raw: any = 'not_a_user'\nlocal u = raw as User\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local path = 'ws_evaluation_missing_module_74123'\nlocal dep = require(path)\nprint(dep)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "dynamic_require",
+          "output": [],
+          "run_error": "dynamic_require.lua:2: module 'ws_evaluation_missing_module_74123' not found:",
+          "run_success": false,
+          "source": "local path: string = 'ws_evaluation_missing_module_74123'\nlocal dep = require(path)\nprint(dep)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local function identity(value) return value end\nlocal answer = identity(42)\nprint(answer)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "generic",
+          "output": [
+            "42"
+          ],
+          "run_success": true,
+          "source": "local function identity<T>(value: T): T return value end\nlocal answer: integer = identity(42)\nprint(answer)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\n\nlocal function query(id) return id end\nlocal order = 12\nprint(query(order))",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "nominal_ids",
+          "source": "local type UserId = integer\nlocal type OrderId = integer\nlocal function query(id: UserId): UserId return id end\nlocal order: OrderId = 12\nprint(query(order))",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 13,
+              "line": 5,
+              "message": "argument 1: OrderId is not a UserId"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u <const> = {}\nprint(u)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "total_record",
+          "source": "local record User id: integer end\nlocal u <total>: User = {}\nprint(u)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 7,
+              "line": 2,
+              "message": "record variable declared <total> does not declare values for all fields (missing: id)"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u <const> = { id = nil }\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "total_record_nil",
+          "output": [],
+          "run_error": "total_record_nil.lua:3: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal u <total>: User = {id = nil}\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local sum = 0\nfor i = 1, 3 do sum = sum + i end\nprint(sum)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "numeric_for",
+          "output": [
+            "6"
+          ],
+          "run_success": true,
+          "source": "local sum: integer = 0\nfor i = 1, 3 do sum = sum + i end\nprint(sum)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "for i = 1, 3 do\n   i = i + 1\nend",
+          "generated_despite_type_errors": false,
+          "load_error": "mutable_for.lua:2: attempt to assign to const variable 'i'",
+          "load_success": false,
+          "name": "mutable_for",
+          "source": "for i = 1, 3 do\n   i = i + 1\nend",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\n\n\nlocal h <close> = setmetatable({}, { __close = function() print('CLOSED') end })\nprint('BODY')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "close",
+          "output": [
+            "BODY",
+            "CLOSED"
+          ],
+          "run_success": true,
+          "source": "local record Resource\n   metamethod __close: function(Resource)\nend\nlocal h <close>: Resource = setmetatable({}, {__close = function() print('CLOSED') end})\nprint('BODY')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": [
+            {
+              "column": 7,
+              "line": 4,
+              "message": "unused variable h: Resource"
+            }
+          ]
+        },
+        {
+          "generated": false,
+          "generated_despite_type_errors": false,
+          "name": "named_vararg",
+          "source": "local function count(...args: boolean): integer, boolean\n   return args.n, args[1]\nend\nprint(count(true, false))",
+          "syntax_errors": [
+            {
+              "column": 25,
+              "line": 1,
+              "message": "syntax error, expected one of: ')', ','"
+            },
+            {
+              "column": 39,
+              "line": 1,
+              "message": "'...' can only be last argument"
+            }
+          ],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local function values() return 7, nil, 'end' end\nlocal a, b, c = values()\nassert(a == 7 and b == nil and c == 'end')\nprint('MULTI_OK')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "multiple_returns",
+          "output": [
+            "MULTI_OK"
+          ],
+          "run_success": true,
+          "source": "local function values(): integer, nil, string return 7, nil, 'end' end\nlocal a, b, c = values()\nassert(a == 7 and b == nil and c == 'end')\nprint('MULTI_OK')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local co = coroutine.create(function()\n   coroutine.yield(7)\n   return 9\nend)\nlocal ok, value = coroutine.resume(co)\nassert(ok and value == 7)\nlocal done, final_value = coroutine.resume(co)\nassert(done and final_value == 9)\nprint('CO_OK')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "coroutine",
+          "output": [
+            "CO_OK"
+          ],
+          "run_success": true,
+          "source": "local co = coroutine.create(function(): integer\n   coroutine.yield(7)\n   return 9\nend)\nlocal ok, value = coroutine.resume(co)\nassert(ok and value == 7)\nlocal done, final_value = coroutine.resume(co)\nassert(done and final_value == 9)\nprint('CO_OK')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        }
+      ],
+      "compiler_version": "0.24.8",
+      "detected_lua55_target": false,
+      "lua_version": "Lua 5.5",
+      "target": "5.4",
+      "ws_cases": {
+        "rpc": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local module = require('ws.module')\nlocal App = {}\nfunction App.init(_)\n   local result = module.call('server', 'lua', 'double', 21)\n   assert(result == 42)\n   module.sleep(0)\n   print('TEAL_WS_RPC_OK', result)\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 0,
+          "stdout": "TEAL_WS_RPC_OK\t42\n",
+          "stderr": ""
+        },
+        "private_import": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local helper = require('server.helper')\nlocal App = {}\nfunction App.init(_) print(helper.value()) end\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": "[ws.error phase=configuration] ...q76vmty00000gn/T/<fixture>/output/client/main.lua:1: IMPORT_NOT_ALLOWED: client/main.lua (client) -> server/helper.lua (server); VM=client\n"
+        },
+        "unavailable_global": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local App = {}\nfunction App.init(_) io.open('not-read-by-ws', 'r') end\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": "[ws.error phase=client] module=client incarnation=2 task=1: ...q76vmty00000gn/T/<fixture>/output/client/main.lua:2: attempt to index a nil value (global 'io')\n  at ...q76vmty00000gn/T/<fixture>/output/client/main.lua:2 in Lua\n  at [C]:-1 in C\n"
+        }
+      }
+    },
+    "development": {
+      "cases": [
+        {
+          "generated": "local function add(a, b) return a + b end\nprint(add(1, 'bad'))",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "wrong_arg",
+          "source": "local function add(a: number, b: number): number return a + b end\nprint(add(1, 'bad'))",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 14,
+              "line": 2,
+              "message": "argument 2: got string \"bad\", expected number"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u = { id = 1 }\nprint(u.missing)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "wrong_field",
+          "source": "local record User id: integer end\nlocal u: User = {id = 1}\nprint(u.missing)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 9,
+              "line": 3,
+              "message": "invalid key 'missing' in record 'u' of type User"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local dep = require('ws_evaluation_missing_module_74123')\nprint(dep)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "missing_module",
+          "source": "local dep = require('ws_evaluation_missing_module_74123')\nprint(dep)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 20,
+              "line": 1,
+              "message": "module not found: 'ws_evaluation_missing_module_74123'"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local s = nil\nprint(#s)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "nil_direct_flow",
+          "source": "local s: string = nil\nprint(#s)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 7,
+              "line": 2,
+              "message": "cannot use operator '#' on type nil (inferred at <input>.tl:1:19)"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "local function size(s) return #s end\nprint(size(nil))",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "nil_argument",
+          "output": [],
+          "run_error": "nil_argument.lua:1: attempt to get length of a nil value (local 's')",
+          "run_success": false,
+          "source": "local function size(s: string): integer return #s end\nprint(size(nil))",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u = {}\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "missing_record_field",
+          "output": [],
+          "run_error": "missing_record_field.lua:3: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal u: User = {}\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local scores = {}\nprint(scores['nobody'] + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "missing_map_key",
+          "output": [],
+          "run_error": "missing_map_key.lua:2: attempt to perform arithmetic on a nil value (field 'nobody')",
+          "run_success": false,
+          "source": "local scores: {string: number} = {}\nprint(scores['nobody'] + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal raw = 'not_a_user'\nlocal u = raw\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "cast_assertion",
+          "output": [],
+          "run_error": "cast_assertion.lua:4: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal raw: any = 'not_a_user'\nlocal u = raw as User\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local path = 'ws_evaluation_missing_module_74123'\nlocal dep = require(path)\nprint(dep)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "dynamic_require",
+          "output": [],
+          "run_error": "dynamic_require.lua:2: module 'ws_evaluation_missing_module_74123' not found:",
+          "run_success": false,
+          "source": "local path: string = 'ws_evaluation_missing_module_74123'\nlocal dep = require(path)\nprint(dep)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local function identity(value) return value end\nlocal answer = identity(42)\nprint(answer)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "generic",
+          "output": [
+            "42"
+          ],
+          "run_success": true,
+          "source": "local function identity<T>(value: T): T return value end\nlocal answer: integer = identity(42)\nprint(answer)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\n\nlocal function query(id) return id end\nlocal order = 12\nprint(query(order))",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "nominal_ids",
+          "source": "local type UserId = integer\nlocal type OrderId = integer\nlocal function query(id: UserId): UserId return id end\nlocal order: OrderId = 12\nprint(query(order))",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 13,
+              "line": 5,
+              "message": "argument 1: OrderId is not a UserId"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u <const> = {}\nprint(u)",
+          "generated_despite_type_errors": true,
+          "load_success": true,
+          "name": "total_record",
+          "source": "local record User id: integer end\nlocal u <total>: User = {}\nprint(u)",
+          "syntax_errors": [],
+          "type_errors": [
+            {
+              "column": 7,
+              "line": 2,
+              "message": "record variable declared <total> does not declare values for all fields (missing: id)"
+            }
+          ],
+          "warnings": []
+        },
+        {
+          "generated": "\nlocal u <const> = { id = nil }\nprint(u.id + 1)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "total_record_nil",
+          "output": [],
+          "run_error": "total_record_nil.lua:3: attempt to perform arithmetic on a nil value (field 'id')",
+          "run_success": false,
+          "source": "local record User id: integer end\nlocal u <total>: User = {id = nil}\nprint(u.id + 1)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local sum = 0\nfor i = 1, 3 do sum = sum + i end\nprint(sum)",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "numeric_for",
+          "output": [
+            "6"
+          ],
+          "run_success": true,
+          "source": "local sum: integer = 0\nfor i = 1, 3 do sum = sum + i end\nprint(sum)",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "for i = 1, 3 do local i = i\n   i = i + 1\nend",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "mutable_for",
+          "output": [],
+          "run_success": true,
+          "source": "for i = 1, 3 do\n   i = i + 1\nend",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "\n\n\nlocal h <close> = setmetatable({}, { __close = function() print('CLOSED') end })\nprint('BODY')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "close",
+          "output": [
+            "BODY",
+            "CLOSED"
+          ],
+          "run_success": true,
+          "source": "local record Resource\n   metamethod __close: function(Resource)\nend\nlocal h <close>: Resource = setmetatable({}, {__close = function() print('CLOSED') end})\nprint('BODY')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": [
+            {
+              "column": 7,
+              "line": 4,
+              "message": "unused variable h: Resource"
+            }
+          ]
+        },
+        {
+          "generated": "local function count(...args)\n   return args.n, args[1]\nend\nprint(count(true, false))",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "named_vararg",
+          "output": [
+            "2\ttrue"
+          ],
+          "run_success": true,
+          "source": "local function count(...args: boolean): integer, boolean\n   return args.n, args[1]\nend\nprint(count(true, false))",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local function values() return 7, nil, 'end' end\nlocal a, b, c = values()\nassert(a == 7 and b == nil and c == 'end')\nprint('MULTI_OK')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "multiple_returns",
+          "output": [
+            "MULTI_OK"
+          ],
+          "run_success": true,
+          "source": "local function values(): integer, nil, string return 7, nil, 'end' end\nlocal a, b, c = values()\nassert(a == 7 and b == nil and c == 'end')\nprint('MULTI_OK')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        },
+        {
+          "generated": "local co = coroutine.create(function()\n   coroutine.yield(7)\n   return 9\nend)\nlocal ok, value = coroutine.resume(co)\nassert(ok and value == 7)\nlocal done, final_value = coroutine.resume(co)\nassert(done and final_value == 9)\nprint('CO_OK')",
+          "generated_despite_type_errors": false,
+          "load_success": true,
+          "name": "coroutine",
+          "output": [
+            "CO_OK"
+          ],
+          "run_success": true,
+          "source": "local co = coroutine.create(function(): integer\n   coroutine.yield(7)\n   return 9\nend)\nlocal ok, value = coroutine.resume(co)\nassert(ok and value == 7)\nlocal done, final_value = coroutine.resume(co)\nassert(done and final_value == 9)\nprint('CO_OK')",
+          "syntax_errors": [],
+          "type_errors": [],
+          "warnings": []
+        }
+      ],
+      "compiler_version": "0.25.0-alpha+dev",
+      "detected_lua55_target": "5.5",
+      "lua_version": "Lua 5.5",
+      "target": "5.5",
+      "ws_cases": {
+        "rpc": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local module = require('ws.module')\nlocal App = {}\nfunction App.init(_)\n   local result = module.call('server', 'lua', 'double', 21)\n   assert(result == 42)\n   module.sleep(0)\n   print('TEAL_WS_RPC_OK', result)\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 0,
+          "stdout": "TEAL_WS_RPC_OK\t42\n",
+          "stderr": ""
+        },
+        "private_import": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local helper = require('server.helper')\nlocal App = {}\nfunction App.init(_) print(helper.value()) end\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": "[ws.error phase=configuration] ...q76vmty00000gn/T/<fixture>/output/client/main.lua:1: IMPORT_NOT_ALLOWED: client/main.lua (client) -> server/helper.lua (server); VM=client\n"
+        },
+        "unavailable_global": {
+          "strict_check_passed": true,
+          "compile": {
+            "client/main": {
+              "generated": "local App = {}\nfunction App.init(_) io.open('not-read-by-ws', 'r') end\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/main": {
+              "generated": "local App = {}\nfunction App.dispatch(command, value)\n   assert(command == 'double')\n   return value * 2\nend\nreturn App",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            },
+            "server/helper": {
+              "generated": "local Helper = {}\nfunction Helper.value() return 7 end\nreturn Helper",
+              "generated_despite_type_errors": false,
+              "syntax_errors": [],
+              "type_errors": [],
+              "warnings": []
+            }
+          },
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": "[ws.error phase=client] module=client incarnation=2 task=1: ...q76vmty00000gn/T/<fixture>/output/client/main.lua:2: attempt to index a nil value (global 'io')\n  at ...q76vmty00000gn/T/<fixture>/output/client/main.lua:2 in Lua\n  at [C]:-1 in C\n"
+        }
+      }
+    }
+  }
+}

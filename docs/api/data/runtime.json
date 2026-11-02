@@ -1,28 +1,29 @@
 {
   "system": "运行与装载系统",
   "module": "命令行、配置与加载",
-  "description": "ws 的进程入口、源码目录约定、module 启动配置和业务回调。此处描述当前 M1 实现；配置文件是受信任的启动代码，业务模块使用受控加载器。",
+  "description": "ws 的进程入口、源码目录约定、module 启动配置和业务回调。此处描述当前 M1 实现；配置文件是受信任的启动代码，业务模块使用受控加载器。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "cli-run",
       "name": "ws",
-      "signature": "ws [--max-steps N] CONFIG.lua",
+      "signature": "ws [--max-steps N] CONFIG.ws|CONFIG.lua",
       "category": "命令行",
       "summary": "读取配置并运行单 worker、多独立 VM 的框架进程。",
       "description": [
         "Lua 5.5.1 已静态链接到 ws。部署只需要 ws、应用源码及配置，不需要系统 Lua 解释器。配置文件通过独立的控制 Lua state 执行，然后创建业务实例。",
         "当前执行器在任务、等待和队列耗尽后退出，不是持续监听网络的 daemon。--max-steps 限制调度轮次，不限制单个 Lua/C 调用的 CPU 时间，也不能抢占长循环。",
-        "生产配置文件自身的文件名或 realpath 后的真实文件名以 _test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
-        "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 _test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。"
+        "生产配置文件自身的文件名或 realpath 后的真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
+        "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 .test.ws/.test.lua 及旧 _test.ws/_test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。",
+        "配置路径也拒绝.gen.ws/.gen.lua，require以.test或.gen结尾的保留角色名在查询缓存/preload前拒绝。生成工具只通过ws gen运行。"
       ],
       "status": "implemented",
       "language": "Shell",
       "params": [
         {
-          "name": "CONFIG.lua",
+          "name": "CONFIG.ws / CONFIG.lua",
           "type": "文件路径",
           "required": true,
-          "description": "返回配置 table 的 Lua 文本文件；相对路径基于启动 ws 时的工作目录。只能提供一个配置文件。文件名与真实文件名均不能以 _test.lua 结尾。"
+          "description": "可信运行配置。WS单文件通过隔离ws-config-0.1编译后执行，Lua保留文本兼容；文件名及真实目标不得以.test.ws/.test.lua或旧_test.ws/_test.lua结尾。配置目录决定相对路径，只允许一个配置。"
         },
         {
           "name": "--max-steps N",
@@ -62,7 +63,7 @@
         },
         {
           "code": "TEST_SOURCE_FORBIDDEN",
-          "description": "启动配置、module 入口/依赖或配置的正常文件加载目标，其请求/真实文件名以 _test.lua 结尾，拒绝执行。loadfile 返回 nil,error；dofile/require 抛错。未处理错误导致配置/启动失败时退出码为1。"
+          "description": "启动配置、module 入口/依赖或配置的正常文件加载目标，其请求/真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾，拒绝执行。loadfile 返回 nil,error；dofile/require 抛错。未处理错误导致配置/启动失败时退出码为1。"
         },
         {
           "code": "TEST_MODE_REQUIRED",
@@ -72,13 +73,14 @@
       "notes": [
         "所有时长单位均为毫秒，sleep 和 RPC 期限采用单调时钟。",
         "默认 make 仅生成 build/bin/ws。内部解释器 build/tools/lua 仅在测试时按需构建。",
-        "启动配置仍是受信任 Lua，保留 io/load 等能力；正常文件入口检查不是操作系统沙箱，不追踪经 io 读取后交给 load(reader) 的源码来源。"
+        "启动配置仍是受信任 Lua，保留 io/load 等能力；正常文件入口检查不是操作系统沙箱，不追踪经 io 读取后交给 load(reader) 的源码来源。",
+        "业务模块先显式构建；完整WS示例见examples/README.md，运行配置entry_script可引用原.ws并经已验证map定位Lua实现。配置profile保留stdlib/lax，不代表任意可信配置都通过严格业务检查。"
       ],
       "examples": [
         {
           "title": "构建并运行完整示例（仓库根目录）",
           "language": "sh",
-          "code": "make -j4\nbuild/bin/ws examples/demo/runtime.lua\n# 输出 ROOM_CONTINUATION_OK 和 DEMO_OK\n\n# 指定调度轮次上限\nbuild/bin/ws --max-steps 100000 examples/demo/runtime.lua"
+          "code": "make -j4\npython3 tools/build_examples.py --only demo\nbuild/bin/ws examples/demo/runtime.ws\n# 输出 ROOM_CONTINUATION_OK 和 DEMO_OK\n\n# 指定调度轮次上限\nbuild/bin/ws --max-steps 100000 examples/demo/runtime.ws"
         }
       ],
       "source": "src/main.c"
@@ -179,9 +181,9 @@
       "category": "启动配置",
       "summary": "定义源码根、模块集合、启动列表和进程级共享数据。",
       "description": [
-        "配置文件必须返回 table，运行于受信任的控制 state。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。",
+        "配置文件必须返回table，运行于受信任控制state；.ws由隔离编译器的ws-config-0.1单文件profile编译，.lua为文本兼容。编译期不执行导入，标准库和宽松Lua类型边界保留，宏禁用。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。",
         "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。",
-        "生产配置的 require/loadfile/dofile 正常文件加载入口同样禁止请求路径或真实路径的文件名以 _test.lua 结尾；配置 require ws.test 在读取 package.loaded/package.preload 前拒绝。",
+        "生产配置的 require/loadfile/dofile 正常文件加载入口同样禁止请求路径或真实路径的文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾；配置 require ws.test 在读取 package.loaded/package.preload 前拒绝。",
         "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。"
       ],
       "status": "implemented",
@@ -192,7 +194,7 @@
           "type": "string",
           "required": false,
           "default": ".",
-          "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.lua 在此根下捕获。"
+          "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.wd 在此根下捕获。"
         },
         {
           "name": "modules",
@@ -254,7 +256,7 @@
         },
         {
           "code": "TEST_SOURCE_FORBIDDEN",
-          "description": "生产启动配置本身，或配置通过 require/loadfile/dofile 加载的 Lua 文件，其请求/真实文件名以 _test.lua 结尾，拒绝执行。 loadfile 返回 nil,error，dofile/require 与文件搜索器抛错。"
+          "description": "生产启动配置本身，或配置通过 require/loadfile/dofile 加载的 Lua 文件，其请求/真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾，拒绝执行。 loadfile 返回 nil,error，dofile/require 与文件搜索器抛错。"
         },
         {
           "code": "TEST_MODE_REQUIRED",
@@ -262,15 +264,16 @@
         }
       ],
       "notes": [
-        "完整配置示例见仓库 examples/demo/runtime.lua。所有配置字段的当前默认值以这里及对应细分条目为准。",
-        "生产启动配置不能以 _test.lua 结尾，软链接的真实目标同样检查；受信任控制 state 的其他能力不因此成为安全沙箱。",
-        "控制 state 保留 io/load 等能力；这些检查不追踪经 io 读取并交给 load(reader) 的任意源码，也不把受信任配置变为操作系统沙箱。"
+        "完整配置示例见仓库 examples/demo/runtime.ws。所有配置字段的当前默认值以这里及对应细分条目为准。",
+        "生产启动配置不能以 .test.lua 或旧 _test.lua 结尾，软链接的真实目标同样检查；受信任控制 state 的其他能力不因此成为安全沙箱。",
+        "控制 state 保留 io/load 等能力；这些检查不追踪经 io 读取并交给 load(reader) 的任意源码，也不把受信任配置变为操作系统沙箱。",
+        "业务生成代携带.lua.wsmap；entry_script可用真实原始.ws身份。映射只提供来源与已验证实现定位，不改变所有者或生产测试禁令。"
       ],
       "examples": [
         {
-          "title": "最小运行配置",
+          "title": "Lua兼容片段：最小运行配置",
           "language": "lua",
-          "code": "-- runtime.lua；modules/main/main.lua 及其 package.lua 需存在\nreturn {\n    source_root = \"modules\",\n    modules = {\n        main = { entry_script = \"main/main.lua\" },\n    },\n    start = { {name = \"main\"} },\n}"
+          "code": "-- runtime.lua；modules/main/main.lua 及其 package.wd 需存在\nreturn {\n    source_root = \"modules\",\n    modules = {\n        main = { entry_script = \"main/main.lua\" },\n    },\n    start = { {name = \"main\"} },\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -292,7 +295,7 @@
           "name": "entry_script",
           "type": "string",
           "required": true,
-          "description": "相对 source_root 的业务入口路径，如 room/main.lua；入口归属必须等于此定义名，不能是 public。生产执行时，请求路径或真实路径的文件名以 _test.lua 结尾会报 TEST_SOURCE_FORBIDDEN。"
+          "description": "source_root内入口身份，如room/main.ws（通过已验证WSMP1原始路径定位实际Lua）或兼容room/main.lua。不是简单改后缀；映射缺失时报SOURCE_MISSING。入口owner必须等于定义名，不能public；生产.test.ws/.test.lua、旧_test.ws/_test.lua及.gen.ws/.gen.lua均禁止。"
         },
         {
           "name": "instance_mode",
@@ -395,7 +398,7 @@
         },
         {
           "code": "TEST_SOURCE_FORBIDDEN",
-          "description": "创建生产实例时入口或其依赖的请求/真实文件名以 _test.lua 结尾，拒绝加载；区分大小写。"
+          "description": "创建生产实例时入口或其依赖的请求/真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾，拒绝加载；区分大小写。"
         }
       ],
       "notes": [
@@ -403,7 +406,7 @@
       ],
       "examples": [
         {
-          "title": "配置带预算的多例模块",
+          "title": "Lua兼容片段：配置带预算的多例模块",
           "language": "lua",
           "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- 不能将该片段单独作为完整配置；还需 source_root、start 等根字段。\nroom = {\n    instance_mode = \"multiple\",\n    entry_script = \"room/main.lua\",\n    startup_args = { region = \"east\" },\n    max_active = 32,\n    mq_capacity = 256,\n    routing = { mode = \"push\", strategy = \"least_load\" },\n}"
         }
@@ -458,7 +461,7 @@
       ],
       "examples": [
         {
-          "title": "消费者主动领取",
+          "title": "Lua兼容片段：消费者主动领取",
           "language": "lua",
           "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- pool/main.lua 须存在，并在 init 中登记 module.consume。\npool = {\n    instance_mode = \"multiple\",\n    entry_script = \"pool/main.lua\",\n    routing = { mode = \"pull\" },\n}\n-- pool/main.lua 的 init 中执行 module.consume {handler=..., max_inflight=4}"
         }
@@ -516,7 +519,7 @@
       ],
       "examples": [
         {
-          "title": "为配置发布者开启监督",
+          "title": "Lua兼容片段：为配置发布者开启监督",
           "language": "lua",
           "code": "-- 配置片段：插入 runtime.lua 的 return { modules = { ... } } 中。\n-- 不能将该片段单独作为完整配置。\nconfig = {\n    entry_script = \"config/main.lua\",\n    auto_restart = true,\n    restart = {min_delay_ms=200, max_delay_ms=10000, max_attempts=5},\n}"
         }
@@ -579,7 +582,7 @@
       ],
       "examples": [
         {
-          "title": "登记配置数据",
+          "title": "Lua兼容片段：登记配置数据",
           "language": "lua",
           "code": "-- 配置片段：插入 runtime.lua 的 return { ... } 根表中。\n-- modules 须声明 config 单例和 catalog 多例；登记不自动启动实例。\nshared = {\n    global_config = {publisher = \"config\", max_bytes = 16 * 1024 * 1024},\n    item_catalog = {publisher = \"catalog#17\"},\n}"
         }
@@ -644,7 +647,7 @@
       ],
       "examples": [
         {
-          "title": "混合启动单例及多例",
+          "title": "Lua兼容片段：混合启动单例及多例",
           "language": "lua",
           "code": "-- 配置片段：插入 runtime.lua 的 return { ... } 根表中。\n-- modules 须声明 config 单例和 room 多例。\nstart = {\n    {name = \"config\"},\n    {name = \"room\", id = 17},\n    {name = \"room\"}, -- 自动分配，例如 room#1\n}"
         }
@@ -694,7 +697,7 @@
       ],
       "examples": [
         {
-          "title": "带异步启动的入口",
+          "title": "Lua兼容片段：带异步启动的入口",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function(args)\n        module.sleep(1)\n        print(\"READY soon\", module.self(), args.region)\n    end,\n    dispatch = function(command) return command end,\n}"
         }
@@ -753,7 +756,7 @@
       ],
       "examples": [
         {
-          "title": "命令分发并自动回复",
+          "title": "Lua兼容片段：命令分发并自动回复",
           "language": "lua",
           "code": "return {\n    dispatch = function(command, value)\n        if command == \"double\" then return value * 2 end\n        if command == \"notify\" then print(value); return end\n        error(\"unknown command: \" .. tostring(command))\n    end,\n}\n-- 其他模块任务中：module.call(\"worker#17\", \"lua\", \"double\", 21) --> 42"
         }
@@ -767,9 +770,9 @@
       "category": "源码加载",
       "summary": "从封存源码集合或固定 runtime 库中装载可见脚本。",
       "description": [
-        "框架替换全局 require，保留 ws.module、ws.shared、ws.log 与 ws.conf 固定入口。普通脚本先解析真实文件与生效 package.lua，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。",
+        "框架替换全局 require，保留 ws.module、ws.shared、ws.log 与 ws.conf 固定入口。普通脚本先解析真实文件与生效 package.wd，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。",
         "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。",
-        "生产 require 在原生解析器和文件回退之前拒绝保留名 ws.test，抛 TEST_MODE_REQUIRED。源码目标通过归属检查后，请求路径或规范化真实路径的文件名以 _test.lua 结尾时，抛 TEST_SOURCE_FORBIDDEN；区分大小写，在缓存和编译执行前检查，软链接和同真实文件的缓存别名不能绕过。"
+        "生产require在原生解析器和文件回退前拒绝ws.test；测试profile中也只允许测试调用者使用。*.test.ws对应*.test.lua，测试可以require \"helper.test\"，末尾.test作为文件角色保留，歧义仍拒绝。普通源码不能引用测试文件；生产还继续拒绝旧*_test.ws/*_test.lua。服务和测试加载器均拒绝*.gen.ws/*.gen.lua。请求/真实路径及缓存前均检查，软链接和缓存别名不能绕过。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -778,7 +781,7 @@
           "name": "import_name",
           "type": "string",
           "required": true,
-          "description": "非空、不含 NUL 的导入名；使用点分隔路径，如 shared.money，不接受 /、反斜杠、冒号、空白或空路径段。候选为当前归属声明目录与 source_root 下的 name.lua/name/init.lua；不同真实文件同时命中会拒绝歧义，不读取业务可改的 package.path。"
+          "description": "非空、不含 NUL 的导入名；使用点分隔路径，如 shared.money，不接受 /、反斜杠、冒号、空白或空路径段。候选为当前归属声明目录与 source_root 下的 name.lua/name/init.lua；不同真实文件同时命中会拒绝歧义，不读取业务可改的 package.path。 末尾.test保留为测试文件后缀，其他点仍表示目录；生成工具仅由ws gen显式执行。"
         }
       ],
       "returns": [
@@ -807,7 +810,7 @@
         },
         {
           "code": "PACKAGE_METADATA_NOT_SCRIPT",
-          "description": "目标是目录声明 package.lua，不能作为普通脚本 require。"
+          "description": "目标是目录声明 package.wd，不能作为普通脚本 require。"
         },
         {
           "code": "UNCLASSIFIED_SOURCE",
@@ -823,11 +826,15 @@
         },
         {
           "code": "TEST_SOURCE_FORBIDDEN",
-          "description": "生产加载目标的请求文件名或真实文件名以 _test.lua 结尾；包括普通名软链接指向测试文件，以及测试名别名指向已缓存普通源码。"
+          "description": "生产测试目标、普通调用者引用测试目标，或其请求/真实路径别名命中测试角色。"
         },
         {
           "code": "TEST_MODE_REQUIRED",
-          "description": "生产请求 ws.test；不调用自定义原生解析器，也不回退至业务 ws/test.lua。仅 ws test/bench 的测试加载器提供此模块。"
+          "description": "生产请求ws.test，或测试profile中普通调用者请求该模块；原生或业务同名文件不能绕过。"
+        },
+        {
+          "code": "GEN_SOURCE_FORBIDDEN",
+          "description": "服务/测试加载器试图执行生成工具，或工具之间互相导入。"
         }
       ],
       "notes": [
@@ -839,7 +846,7 @@
       ],
       "examples": [
         {
-          "title": "内部代码与公共代码",
+          "title": "Lua兼容片段：内部代码与公共代码",
           "language": "lua",
           "code": "-- 位于 order 归属目录的入口文件\nlocal module = require \"ws.module\"\nlocal rules = require \"rules\"          -- order/rules.lua\nlocal money = require \"shared.money\"   -- public 目录\nreturn {dispatch=function(command, value) return rules.apply(money.round(value)) end}\n-- require \"inventory.private\" 会拒绝跨 module 私有引用"
         }
@@ -848,13 +855,14 @@
     },
     {
       "id": "loader-package",
-      "name": "package.lua",
+      "name": "package.wd",
       "signature": "return { module = \"name\" } | return { public = true }",
       "category": "源码加载",
       "summary": "给目录及继承该声明的子目录指定代码归属。",
       "description": [
-        "从真实目标目录向 source_root 查找最近的 package.lua；子目录自己的声明完整覆盖父声明。没有声明不自动公开。module 字段是定义名，不是 room#17 这样的实例名。",
-        "声明是受限 Lua 字面量格式，框架不执行其中的任意 Lua 代码；元数据本身不能作为普通业务脚本 require。源码软链接按真实文件归属判断，不能用别名目录扩大访问。"
+        "从真实目标目录向 source_root 查找最近的 package.wd；子目录自己的声明完整覆盖父声明。没有声明不自动公开。module 字段是定义名，不是 room#17 这样的实例名。",
+        "声明是受限 Lua 字面量格式，框架不执行其中的任意 Lua 代码；元数据本身不能作为普通业务脚本 require。源码软链接按真实文件归属判断，不能用别名目录扩大访问。",
+        "保留名称package.wd不是一般.wd类型声明；不能值导入、类型导入或执行。旧package.lua必须迁移，同目录不能保留两份元数据。Lua兼容源码目录也统一使用package.wd。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -887,21 +895,25 @@
         {
           "code": "UNCLASSIFIED_SOURCE",
           "description": "目标没有有效归属声明。"
+        },
+        {
+          "code": "PACKAGE_METADATA_RENAMED",
+          "description": "仍存在旧package.lua；请迁移为package.wd，不能当作普通脚本执行。"
         }
       ],
       "notes": [
         "首轮字段名仅支持 module/public 标识符；可使用普通单/双引号字符串、行注释、逗号或分号分隔及末尾分隔符。module 名称不能含空白、#、/、反斜杠或转义；字符串转义、长注释、require、函数和任意执行语句不支持。目录声明变化不会即时改变已运行实例的捕获内容。",
-        "首轮实例创建会扫描并校验整个 source_root 内的声明；其他目录的无效 package.lua 也可能导致本次源码捕获失败。"
+        "首轮实例创建会扫描并校验整个 source_root 内的声明；其他目录的无效 package.wd 也可能导致本次源码捕获失败。"
       ],
       "examples": [
         {
-          "title": "私有目录声明：modules/order/package.lua",
-          "language": "lua",
+          "title": "受限元数据：私有目录声明：modules/order/package.wd",
+          "language": "text",
           "code": "return { module = \"order\" }"
         },
         {
-          "title": "公共目录声明：modules/shared/package.lua",
-          "language": "lua",
+          "title": "受限元数据：公共目录声明：modules/shared/package.wd",
+          "language": "text",
           "code": "return { public = true }"
         }
       ],
@@ -945,7 +957,7 @@
       ],
       "examples": [
         {
-          "title": "保留 nil 和二进制字符串",
+          "title": "Lua兼容片段：保留 nil 和二进制字符串",
           "language": "lua",
           "code": "local module = require \"ws.module\"\n-- 前提：已 READY 的 echo 处理器返回 select(\"#\", ...), ...。\nreturn {init=function()\n    local result = table.pack(module.call(\"echo\", \"lua\", \"echo\", nil, false, \"a\\0b\", nil))\n    assert(result.n == 5 and result[1] == 4)\n    assert(result[2] == nil and result[3] == false and result[4] == \"a\\0b\" and result[5] == nil)\nend}"
         }

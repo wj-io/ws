@@ -6,10 +6,18 @@ static bool configuration_test_source_name(const char *path) {
     if (!path) return false;
     const char *name = strrchr(path, '/');
     name = name ? name + 1 : path;
-    static const char suffix[] = "_test.lua";
-    size_t length = strlen(name), suffix_length = sizeof suffix - 1;
-    return length >= suffix_length &&
-           !memcmp(name + length - suffix_length, suffix, suffix_length);
+    size_t length = strlen(name);
+    return (length >= 9 && !memcmp(name + length - 9, "_test.lua", 9)) ||
+           (length >= 9 && !memcmp(name + length - 9, ".test.lua", 9)) ||
+           (length >= 8 && !memcmp(name + length - 8, ".test.ws", 8)) ||
+           (length >= 8 && !memcmp(name + length - 8, "_test.ws", 8));
+}
+
+static bool configuration_gen_source_path(const char *path) {
+    if(!path)return false;size_t n=strlen(path);char actual[PATH_MAX];
+    if((n>=7&&!strcmp(path+n-7,".gen.ws"))||(n>=8&&!strcmp(path+n-8,".gen.lua")))return true;
+    if(!realpath(path,actual))return false;n=strlen(actual);
+    return (n>=7&&!strcmp(actual+n-7,".gen.ws"))||(n>=8&&!strcmp(actual+n-8,".gen.lua"));
 }
 
 static bool configuration_test_source_path(const char *path) {
@@ -22,6 +30,7 @@ static bool configuration_test_source_path(const char *path) {
 static void configuration_check_source_path(lua_State *L, const char *path) {
     if (configuration_test_source_path(path))
         luaL_error(L, "TEST_SOURCE_FORBIDDEN: %s", path);
+    if(configuration_gen_source_path(path))luaL_error(L,"GEN_SOURCE_FORBIDDEN: %s",path);
 }
 
 static int configuration_delegate_continue(lua_State *L, int status,
@@ -45,10 +54,14 @@ static int configuration_require(lua_State *L) {
     const char *name = luaL_checkstring(L, 1);
     /* Reject before the standard require can return a cached/preloaded value. */
     if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
+    size_t length=strlen(name);
+    if(length>=5&&!strcmp(name+length-5,".test"))return luaL_error(L,"TEST_SOURCE_FORBIDDEN");
+    if(length>=4&&!strcmp(name+length-4,".gen"))return luaL_error(L,"GEN_SOURCE_FORBIDDEN");
     return configuration_delegate(L);
 }
 
 static int configuration_loadfile(lua_State *L) {
+    int nargs = lua_gettop(L);
     const char *path = luaL_optstring(L, 1, NULL);
     if (configuration_test_source_path(path)) {
         /* loadfile reports loading failures as nil,error; dofile throws. */
@@ -56,11 +69,29 @@ static int configuration_loadfile(lua_State *L) {
         lua_pushfstring(L, "TEST_SOURCE_FORBIDDEN: %s", path);
         return 2;
     }
+    if(configuration_gen_source_path(path)){lua_pushnil(L);lua_pushliteral(L,"GEN_SOURCE_FORBIDDEN");return 2;}
+    size_t length = path ? strlen(path) : 0;
+    if (length >= 3 && (!strcmp(path + length - 3, ".ws") || !strcmp(path + length - 3, ".wd"))) {
+        const char *mode = luaL_optstring(L, 2, "bt");
+        if (!strchr(mode, 't')) { lua_pushnil(L); lua_pushliteral(L, "WS configuration requires text mode"); return 2; }
+        int status = ws_compiler_loadfile(L, path);
+        if (status != LUA_OK) { lua_pushnil(L); lua_insert(L, -2); return 2; }
+        if (nargs >= 3) { lua_pushvalue(L, 3); (void)lua_setupvalue(L, -2, 1); }
+        return 1;
+    }
     return configuration_delegate(L);
 }
 
 static int configuration_dofile(lua_State *L) {
-    configuration_check_source_path(L, luaL_optstring(L, 1, NULL));
+    const char *path = luaL_optstring(L, 1, NULL);
+    configuration_check_source_path(L, path);
+    size_t length = path ? strlen(path) : 0;
+    if (length >= 3 && (!strcmp(path + length - 3, ".ws") || !strcmp(path + length - 3, ".wd"))) {
+        lua_settop(L, 1);
+        if (ws_compiler_loadfile(L, path) != LUA_OK) return lua_error(L);
+        lua_remove(L, 1);lua_callk(L, 0, LUA_MULTRET, 0, configuration_delegate_continue);
+        return lua_gettop(L);
+    }
     return configuration_delegate(L);
 }
 
@@ -81,7 +112,9 @@ static int configuration_lua_searcher(lua_State *L) {
     configuration_check_source_path(L, filename);
     /* Load the selected file directly instead of searching package.path twice.
      * Match the standard Lua searcher's mode and loader-data return value. */
-    if (luaL_loadfilex(L, filename, "bt") != LUA_OK)
+    size_t length = strlen(filename);
+    bool ws = length >= 3 && (!strcmp(filename + length - 3, ".ws") || !strcmp(filename + length - 3, ".wd"));
+    if ((ws ? ws_compiler_loadfile(L, filename) : luaL_loadfilex(L, filename, "bt")) != LUA_OK)
         return luaL_error(L, "error loading module '%s' from file '%s':\n\t%s",
                           name, filename, lua_tostring(L, -1));
     lua_pushvalue(L, -2);

@@ -1,7 +1,7 @@
 {
   "system": "热更新实验系统",
   "module": "ws.hot_model（实验）",
-  "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。",
+  "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "model-new",
@@ -32,7 +32,7 @@
       ],
       "examples": [
         {
-          "title": "创建空 Realm",
+          "title": "Lua兼容片段：创建空 Realm",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nassert(realm:publication() == 0)"
         }
@@ -74,7 +74,7 @@
       ],
       "examples": [
         {
-          "title": "读取提交后的版本",
+          "title": "Lua兼容片段：读取提交后的版本",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nassert(realm:publication() == 1)"
         }
@@ -130,7 +130,7 @@
       ],
       "examples": [
         {
-          "title": "两个工厂计数器互不混合",
+          "title": "Lua兼容片段：两个工厂计数器互不混合",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal first = realm:new_environment({count = 100})\nlocal second = realm:new_environment({count = 100})\nlocal a = realm:ref(\"increment\", first)\nlocal b = realm:ref(\"increment\", second)\nassert(a(1) == 101 and a(1) == 102 and b(1) == 101)\nassert(realm:cell(\"count\", first) ~= realm:cell(\"count\", second))"
         }
@@ -195,7 +195,7 @@
       ],
       "examples": [
         {
-          "title": "状态保持同一个 Cell",
+          "title": "Lua兼容片段：状态保持同一个 Cell",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal cell = realm:cell(\"count\")\ncell.value = 40\nassert(realm:ref(\"increment\")(2) == 42)\nassert(rawequal(cell, realm:cell(\"count\")))"
         }
@@ -247,7 +247,7 @@
       ],
       "examples": [
         {
-          "title": "共享对象内容与重新赋值分开",
+          "title": "Lua兼容片段：共享对象内容与重新赋值分开",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({cells = {state = {count = 1}}})\nlocal cell = realm:cell(\"state\")\nlocal original = cell.value\ncell.value.count = 2\nassert(original.count == 2)\ncell.value = {count = 3}\nassert(cell.value ~= original and original.count == 2)"
         }
@@ -306,7 +306,7 @@
       ],
       "examples": [
         {
-          "title": "缓存引用在下一次独立调用时选择新版",
+          "title": "Lua兼容片段：缓存引用在下一次独立调用时选择新版",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal cached = realm:ref(\"f\")\nassert(cached(2) == 3)\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\nassert(cached(2) == 12)\nassert(cached == realm:ref(\"f\"))"
         }
@@ -371,7 +371,7 @@
       ],
       "examples": [
         {
-          "title": "普通调用语法",
+          "title": "Lua兼容片段：普通调用语法",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nassert(f(41) == 42)"
         }
@@ -418,7 +418,7 @@
       ],
       "examples": [
         {
-          "title": "缓存脚本引用",
+          "title": "Lua兼容片段：缓存脚本引用",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\npublish({scripts = {main = {handle = \"f\"}}})\nlocal script = realm:script(\"main\")\nassert(script.handle(41) == 42)\nassert(script == realm:script(\"main\"))"
         }
@@ -483,7 +483,7 @@
       ],
       "examples": [
         {
-          "title": "状态导出保存的是当时的值",
+          "title": "Lua兼容片段：状态导出保存的是当时的值",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({cells = {state = {version = 1}}, scripts = {cfg = {value = {cell = \"state\"}}}})\nlocal script = realm:script(\"cfg\")\nlocal original = script.value\nrealm:cell(\"state\").value = {version = 2}\nassert(script.value == original and script.value.version == 1)\nassert(script.missing == nil)"
         }
@@ -549,7 +549,7 @@
       ],
       "examples": [
         {
-          "title": "显式执行稳定引用",
+          "title": "Lua兼容片段：显式执行稳定引用",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nassert(realm:call(f, 41) == 42)"
         }
@@ -617,7 +617,7 @@
       ],
       "examples": [
         {
-          "title": "独立事件与旧 continuation 分开",
+          "title": "Lua兼容片段：独立事件与旧 continuation 分开",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\nlocal f\npublish({functions = {\n    run = {deps = {\"f\"}, body = function(ctx)\n        coroutine.yield(\"waiting\")\n        return realm:entry(f), ctx:call(\"f\")\n    end},\n    f = {body = function() return \"old\" end},\n}})\nf = realm:ref(\"f\")\nlocal old = coroutine.create(function() return realm:ref(\"run\")() end)\nassert(select(2, coroutine.resume(old)) == \"waiting\")\npublish({functions = {f = {body = function() return \"new\" end}}})\nlocal ok, independent, continued = coroutine.resume(old)\nassert(ok and independent == \"new\" and continued == \"old\")"
         }
@@ -687,7 +687,7 @@
       ],
       "examples": [
         {
-          "title": "显式声明并调用依赖",
+          "title": "Lua兼容片段：显式声明并调用依赖",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    twice = {body = function(_, x) return x * 2 end},\n    run = {deps = {\"twice\"}, body = function(ctx, x)\n        return ctx:call(\"twice\", x) + 1\n    end},\n}})\nassert(realm:ref(\"run\")(20) == 41)"
         }
@@ -740,7 +740,7 @@
       ],
       "examples": [
         {
-          "title": "通过 imports 使用脚本函数",
+          "title": "Lua兼容片段：通过 imports 使用脚本函数",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    functions = {\n        value = {body = function() return 42 end},\n        run = {imports = {\"lib\"}, body = function(ctx)\n            return ctx:script(\"lib\").answer()\n        end},\n    },\n    scripts = {lib = {answer = \"value\"}},\n})\nassert(realm:ref(\"run\")() == 42)"
         }
@@ -797,7 +797,7 @@
       ],
       "examples": [
         {
-          "title": "修改共享捕获状态",
+          "title": "Lua兼容片段：修改共享捕获状态",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal run = realm:ref(\"increment\")\nassert(run(2) == 2 and run(3) == 5)"
         }
@@ -933,7 +933,7 @@
       ],
       "examples": [
         {
-          "title": "准备、计划、提交一个计数器",
+          "title": "Lua兼容片段：准备、计划、提交一个计数器",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal batch = {\n    cells = {count = 0},\n    functions = {run = {\n        captures = {\"count\"},\n        body = function(ctx)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + 1\n            return cell.value\n        end,\n    }},\n    scripts = {main = {run = \"run\"}},\n}\nlocal prepared = realm:prepare(batch, 0)\nassert(realm:publication() == 0)\nlocal plan = realm:plan(prepared)\nassert(realm:commit(plan, 0) == 1)\nassert(realm:script(\"main\").run() == 1)"
         }
@@ -995,7 +995,7 @@
       ],
       "examples": [
         {
-          "title": "在创建引用后重新生成计划",
+          "title": "Lua兼容片段：在创建引用后重新生成计划",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal p = realm:prepare({functions = {f = {body = function(_, x) return x + 2 end}}}, 1)\nlocal f = realm:ref(\"f\")\nlocal plan = realm:plan(p) -- 引用已创建，再记录本次世代\nassert(realm:commit(plan, 1) == 2)\nassert(f(40) == 42)"
         }
@@ -1073,7 +1073,7 @@
       ],
       "examples": [
         {
-          "title": "提交后保留已有 Cell 身份",
+          "title": "Lua兼容片段：提交后保留已有 Cell 身份",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({\n    cells = {count = 0},\n    functions = {increment = {\n        captures = {\"count\"},\n        body = function(ctx, step)\n            local cell = ctx:cell(\"count\")\n            cell.value = cell.value + (step or 1)\n            return cell.value\n        end,\n    }},\n})\nlocal cell = realm:cell(\"count\")\ncell.value = 10\nlocal p = realm:prepare({cells = {count = 999}}, 1)\nlocal version = realm:commit(realm:plan(p), 1)\nassert(version == 2 and realm:cell(\"count\") == cell and cell.value == 10)"
         }
@@ -1126,7 +1126,7 @@
       ],
       "examples": [
         {
-          "title": "幂等中止不改变当前版本",
+          "title": "Lua兼容片段：幂等中止不改变当前版本",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal p = realm:prepare({cells = {unused = 1}}, 0)\nassert(realm:abort(p) == true)\nassert(realm:abort(p) == false)\nassert(realm:publication() == 0)"
         }
@@ -1191,7 +1191,7 @@
       ],
       "examples": [
         {
-          "title": "独立回调使用最新版本，固定回调继续旧版",
+          "title": "Lua兼容片段：独立回调使用最新版本，固定回调继续旧版",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal f = realm:ref(\"f\")\nlocal independent = realm:callback(f)\nlocal fixed = realm:callback(f, \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\nassert(independent:fire(1) == 11)\nassert(fixed:fire(1) == 2)"
         }
@@ -1254,7 +1254,7 @@
       ],
       "examples": [
         {
-          "title": "触发并得到多返回值",
+          "title": "Lua兼容片段：触发并得到多返回值",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"))\nassert(event:fire(41) == 42)"
         }
@@ -1295,7 +1295,7 @@
       ],
       "examples": [
         {
-          "title": "迁移后固定回调开始使用新版",
+          "title": "Lua兼容片段：迁移后固定回调开始使用新版",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 100 end}}})\nassert(event:fire(1) == 2)\nevent:migrate()\nassert(event:fire(1) == 101)"
         }
@@ -1332,7 +1332,7 @@
       ],
       "examples": [
         {
-          "title": "释放后拒绝触发",
+          "title": "Lua兼容片段：释放后拒绝触发",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\nassert(event:release() == true)\nassert(event:release() == false)\nlocal ok, err = pcall(function() return event:fire(1) end)\nassert(not ok and tostring(err):find(\"CALLBACK_RELEASED\", 1, true))"
         }
@@ -1397,7 +1397,7 @@
       ],
       "examples": [
         {
-          "title": "观察固定回调保留的旧实现",
+          "title": "Lua兼容片段：观察固定回调保留的旧实现",
           "language": "lua",
           "code": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot = require \"ws.hot_model\"\nlocal realm = hot.new()\nlocal function publish(batch)\n    local p = realm:prepare(batch, realm:publication())\n    return realm:commit(realm:plan(p), realm:publication())\nend\npublish({functions = {\n    f = {body = function(_, x) return x + 1 end},\n}})\nlocal event = realm:callback(realm:ref(\"f\"), \"fixed\")\npublish({functions = {f = {body = function(_, x) return x + 10 end}}})\ncollectgarbage(\"collect\")\nlocal before = realm:diagnostics()\nassert(#before.implementations == 2)\nevent:release()\ncollectgarbage(\"collect\")\nassert(#realm:diagnostics().implementations == 1)"
         }

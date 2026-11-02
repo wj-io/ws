@@ -1,6 +1,9 @@
 /* Separate test loader symbols; production require has no override lookup. */
 #define WS_LOADER_TESTING 1
 #define ws_loader_create ws_testing_loader_create
+#define ws_loader_create_tool ws_testing_loader_create_tool
+#define ws_loader_create_script ws_testing_loader_create_script
+#define ws_loader_project_package ws_testing_loader_project_package
 #define ws_loader_destroy ws_testing_loader_destroy
 #define ws_loader_set_native ws_testing_loader_set_native
 #define ws_loader_install ws_testing_loader_install
@@ -8,8 +11,17 @@
 #define ws_loader_error ws_testing_loader_error
 #define ws_loader_root ws_testing_loader_root
 #define ws_loader_source_path ws_testing_loader_source_path
+#define ws_loader_source_content ws_testing_loader_source_content
 #define ws_loader_source_count ws_testing_loader_source_count
 #define ws_loader_source_bytes ws_testing_loader_source_bytes
+#define ws_loader_executable_path ws_testing_loader_executable_path
+#define ws_loader_display_path ws_testing_loader_display_path
+#define ws_loader_display_relative ws_testing_loader_display_relative
+#define ws_loader_display_content ws_testing_loader_display_content
+#define ws_loader_display_line ws_testing_loader_display_line
+#define ws_loader_has_source_map ws_testing_loader_has_source_map
+#define ws_loader_source_line_exists ws_testing_loader_source_line_exists
+#define ws_loader_compiler_binding ws_testing_loader_compiler_binding
 #define ws_loader_source_owner ws_testing_loader_source_owner
 #define ws_loader_fingerprint ws_testing_loader_fingerprint
 #define ws_loader_mock_import ws_testing_loader_mock_import

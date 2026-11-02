@@ -433,6 +433,7 @@ static void read_report(lua_State *L, int tools, const char *path) {
 }
 
 static int report_command(lua_State *L) {
+    luaL_openlibs(L);
     ReportOptions *options = lua_touserdata(L, 1);
     report_tools(L); int tools = lua_gettop(L);
     read_report(L, tools, options->run); int summary = lua_gettop(L);
@@ -485,7 +486,6 @@ int ws_report_main(int argc, char **argv) {
     }
     lua_State *L = luaL_newstate();
     if (!L) return 2;
-    luaL_openlibs(L);
     lua_pushcfunction(L, report_command); lua_pushlightuserdata(L, &options);
     int status = lua_pcall(L, 1, 1, 0), result = 2;
     if (status == LUA_OK) result = (int)lua_tointeger(L, -1);

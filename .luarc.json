@@ -1,0 +1,7 @@
+{
+  "runtime.version": "Lua 5.5",
+  "workspace.library": ["stubs"],
+  "workspace.checkThirdParty": false,
+  "workspace.ignoreDir": ["build", "vendor", ".git"],
+  "runtime.path": ["?.lua", "?/init.lua"]
+}

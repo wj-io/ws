@@ -1,0 +1,22 @@
+# File baseline. Runtime setters and configure temporarily override these.
+enabled: true
+level: info
+format: "{sys.time} [{sys.level}] [{sys.name}] {sys.moduleid} {sys.file}:{sys.line} {fields}"
+output:
+  type: console
+  stream: stderr
+limits:
+  max_depth: 3
+  max_table_items: 32
+  max_string_bytes: 512
+  max_nodes: 128
+  max_record_bytes: 4096
+rate_limit:
+  enabled: true
+  rate: 2
+  burst: 2
+  summary_interval_ms: 100
+  max_sites: 64
+names:
+  audit:
+    rate_limit: false

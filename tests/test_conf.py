@@ -25,7 +25,7 @@ def fixture(code: str, *, text: str = "[CONF]\nvalue=1\n", shared_bytes: int = 1
         module_dir = application / "modules" / "config"
         module_dir.mkdir(parents=True)
         (module_dir / "main.lua").write_text(code)
-        (module_dir / "package.lua").write_text('return {module="config"}\n')
+        (module_dir / "package.wd").write_text('return {module="config"}\n')
         (application / "app.conf").write_text(text)
         (application / "runtime.lua").write_text(
             'return {source_root="modules", modules={'
@@ -259,7 +259,7 @@ end}
         with fixture("return {}") as (app, work, environment):
             other=app/"modules"/"other"
             other.mkdir()
-            (other/"package.lua").write_text('return {module="other"}')
+            (other/"package.wd").write_text('return {module="other"}')
             (other/"main.lua").write_text(r'''
 local conf=require "ws.conf"
 return {init=function()
@@ -317,7 +317,7 @@ end}
 ''') as (app,work,environment):
             controller=app/"modules"/"controller"
             controller.mkdir()
-            (controller/"package.lua").write_text('return {module="controller"}')
+            (controller/"package.wd").write_text('return {module="controller"}')
             (controller/"main.lua").write_text(r'''
 local module=require "ws.module"
 local shared=require "ws.shared"

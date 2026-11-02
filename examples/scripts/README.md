@@ -1,0 +1,16 @@
+# 独立 WS 脚本
+
+```sh
+make
+build/bin/ws run examples/scripts/hello.ws -- Alice
+# Hello, Alice
+build/bin/ws gen --project examples/scripts --list --json
+build/bin/ws gen --project examples/scripts
+# Hello, generated
+```
+
+这个目录不需要 `package.wd`。`ws run` 自动严格检查并编译指定脚本；其工作目录保留调用命令时的目录，`arg[0]` 是源文件的绝对路径，`arg[1...]` 是参数。stdin/stdout/stderr 继承终端或调用方管道。
+
+`hello.ws` 的第一行 `--ws:gen` 只由显式 `ws gen` 执行。这里的 `ws run $WSFILE generated` 在该源文件目录运行；直接 `ws run hello.ws` 时指令只作为注释，不会递归生成。
+
+独立脚本可以使用有类型的 `io` 和 `os` 文件操作，但不能导入服务用的 `ws.module/shared/test`。文件返回一个 table 不会启动服务；启动服务仍用 `ws runtime.ws`。普通独立脚本的编辑器检查可将 `wsLanguage.profile` 设为 `script`，或用 `ws check --script --project examples/scripts hello.ws`。

@@ -1,0 +1,41 @@
+#include "runtime.h"
+#include "diagnostics/fault.h"
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct Allocation { size_t calls, fail_at, bytes; } Allocation;
+static void *allocate(void *context, void *pointer, size_t old, size_t size) {
+    Allocation *state = context;
+    if (!pointer) old = 0;
+    if (!size) { free(pointer); state->bytes -= old; return NULL; }
+    if (size > old && ++state->calls >= state->fail_at && state->fail_at) return NULL;
+    void *next = realloc(pointer, size);
+    if (next) state->bytes = state->bytes - old + size;
+    return next;
+}
+
+int main(int argc, char **argv) {
+    char error[256];
+    if (!ws_fault_install(error, sizeof error)) { fprintf(stderr, "%s\n", error); return 2; }
+    if (argc == 2 && !strcmp(argv[1], "signal")) { raise(SIGSEGV); return 3; }
+    if (argc != 2 && argc != 3) return 2;
+    Allocation baseline = {0};
+    WsRuntimeOptions options = {.allocator=allocate, .allocator_context=&baseline,
+                                .admin_socket=argc == 3 ? argv[2] : NULL};
+    int result = ws_runtime_run_options(argv[1], 10000, &options);
+    if (result || baseline.bytes) { fprintf(stderr, "baseline=%d leaked=%zu\n", result, baseline.bytes); return 1; }
+    /* Exhaust each growth allocation in turn, permanently denying growth
+     * thereafter so Lua's emergency-GC retry cannot hide a missing boundary. */
+    size_t failures = baseline.calls + 16;
+    for (size_t limit = 1; limit <= failures; ++limit) {
+        Allocation state = {.fail_at=limit};
+        options.allocator_context = &state;
+        (void)ws_runtime_run_options(argv[1], 10000, &options);
+        if (state.bytes) { fprintf(stderr, "allocation #%zu leaked=%zu\n", limit, state.bytes); return 1; }
+    }
+    printf("runtime OOM boundaries: %zu allocation failures, no live Lua memory\n", failures);
+    return 0;
+}

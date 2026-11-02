@@ -1,27 +1,49 @@
 {
   "system": "测试与基准系统",
   "module": "ws.test 与 ws test/bench",
-  "description": "真实框架中的Lua业务测试、私有owner隔离、断言/fixture、基准重复实验及按需离线报告。默认只输出终端，未显式 --report-dir 不生成报告文件。 ws.test 与 *_test.lua 的执行仅在测试路径开放；生产运行拒绝保留测试模块和该文件后缀。",
+  "description": "真实框架中的WS业务测试（保留Lua兼容）、私有owner隔离、自动发现/构建、断言/fixture、基准及可选离线报告。默认终端汇总；--report-dir才生成文件。WS测试统一*.test.ws，普通代码不能导入测试或ws.test；完整可运行WS样例见examples/README.md。",
   "entries": [
     {
       "id": "test-cli",
       "name": "ws test",
-      "signature": "ws test [--config FILE] [--list] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
+      "signature": "ws test [--project DIR] [--module NAME ...] [--path PATH ...] [--config FILE] [--list] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
       "category": "命令行",
-      "summary": "在真实框架中运行 Lua 业务测试；默认只显示终端结果。",
+      "summary": "自动发现WS测试，在真实框架的隔离进程中执行；默认显示终端汇总。",
       "description": [
         "每条 case 使用独立受监管进程，包含独立的 module VM、shared registry、logger 和临时配置目录。测试清单、runtime 配置及 suite 收集也在有硬超时的子进程内执行。父进程持续读取专用结果协议和有界 stdout/stderr，CPU 死循环、子进程崩溃或没有最终结果不会误判通过。",
         "默认不生成 HTML、JSON、profile 或日志报告文件。只有显式 --report-dir DIR 才在该目录创建 index.html、summary.json 及相关 artifact；不额外创建 run-id 子目录。框架为隔离创建的系统临时目录会在用例结束后回收。",
         "unit 模式以被测 module 的真实 owner 身份执行私有测试，跳过生产 entry/init；integration 模式使用 __ws_test_driver，通过真实 module.call 与显式 fixture 协作。start 列表逐个等待 READY。初始化失败不会被 auto_restart 后的成功掩盖。",
-        "ws test/bench 使用单独编译的测试 runtime/loader，允许 require ws.test 并执行 *_test.lua。生产 ws CONFIG.lua 对配置、入口及依赖的请求/真实文件名检查 _test.lua 后缀并报 TEST_SOURCE_FORBIDDEN；生产 require ws.test 固定报 TEST_MODE_REQUIRED。测试 loader 仍执行原有 owner 与来源鉴权。"
+        "自动发现只选*.test.ws，生成*.test.lua；保持test.suite/case API。测试文件可引用其他测试文件（例如require \"helper.test\"）；普通源即使处于测试构建也不能引用测试文件或ws.test。module私有边界继续有效。普通table导出的测试助手允许被收集但不贡献case。生产同时继续阻止旧*_test.ws/*_test.lua。",
+        "无显式配置时自动建立unit测试宿主并跳过业务entry/init；--config保留fixture、预算及兼容清单能力。--project自动构建选中的测试及依赖后再收集，不需要手写逐文件列表或先手动build。普通build不会执行测试或生成工具。"
       ],
       "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "required": false,
+          "default": "当前目录（自动发现模式）",
+          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口。指定后不会使用生产产物作为测试执行根。"
+        },
+        {
+          "name": "--module NAME",
+          "type": "string[]",
+          "required": false,
+          "default": "全部module",
+          "description": "按最近package.wd的module名称筛选；可重复，多个名称取并集。与--path同时使用时取交集。 最多128项；未知module报错，存在但没有测试时成功。"
+        },
+        {
+          "name": "--path PATH",
+          "type": "path[]",
+          "required": false,
+          "default": "项目内全部测试",
+          "description": "相对project的文件或目录，可重复并去重；目录递归选择*.test.ws。选择不放宽module私有导入边界。 支持DIR/...递归；空目录或普通文件范围显示[no tests]，越根路径拒绝。最多128项。"
+        },
         {
           "name": "--config FILE",
           "type": "path",
           "required": false,
-          "description": "返回测试清单 table 的 Lua 文件；相对当前工作目录。",
-          "default": "ws.test.lua"
+          "description": "可选可信WS配置（兼容Lua），提供runtime、预算和fixtures。--project启用自动发现时files项作为同路径fixture覆盖；无配置的unit测试自动建立宿主。",
+          "default": "project/ws.tests.ws优先，否则兼容project/ws.test.lua；均不存在则自动发现"
         },
         {
           "name": "--list",
@@ -56,7 +78,7 @@
         {
           "name": "exit_code",
           "type": "integer",
-          "description": "0：所选执行均通过或 skip；1：断言/用例/收集/超时/后台错误/泄漏等失败；2：命令、计划、协议、报告等基础设施错误，或没有匹配用例。profile 完整性约定另见 --profile。"
+          "description": "0：所选执行均通过/skip，或自动发现没有测试；1：用例/收集失败；2：参数、计划准备（含构建）、协议、资源或报告错误，及显式--filter没有匹配用例。"
         }
       ],
       "errors": [
@@ -66,7 +88,7 @@
         },
         {
           "code": "NO_TESTS",
-          "description": "筛选没有用例，返回2，避免拼错名称假绿。"
+          "description": "默认空项目或只有助手时显示[no tests]并成功；显式--filter零匹配仍返回2，防止拼错筛选假绿。"
         },
         {
           "code": "REPORT_IO",
@@ -75,13 +97,13 @@
       ],
       "notes": [
         "报告不是默认副作用。--help/-h 显示此子命令用法；性能采集选项见诊断系统。",
-        "私有导入沿用目录 package.lua 鉴权，不开放 debug、package.loaded 或跨 VM 函数引用。"
+        "私有导入沿用目录 package.wd 鉴权，不开放 debug、package.loaded 或跨 VM 函数引用。"
       ],
       "examples": [
         {
           "title": "终端执行与显式报告",
           "language": "sh",
-          "code": "build/bin/ws test --config examples/testing/ws.test.lua\nbuild/bin/ws test --config examples/testing/ws.test.lua --filter \"*::计算金额\"\n# 仅此命令写报告\nbuild/bin/ws test --config examples/testing/ws.test.lua --report-dir build/test-report"
+          "code": "build/bin/ws test --project examples/testing/modules --module app\nbuild/bin/ws test --project examples/testing/modules --module app --filter \"*::计算金额\"\nbuild/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --report-dir build/test-report"
         }
       ],
       "status": "implemented",
@@ -91,21 +113,29 @@
     {
       "id": "test-manifest",
       "name": "TestPlan",
-      "signature": "return {runtime=\"runtime.lua\", seed=1, defaults={...}, files={...}}",
+      "signature": "return {runtime?, source_root?, seed=1, defaults={...}, files?={...}}",
       "category": "配置与隔离",
-      "summary": "声明被测源码、fixture 和时间预算。",
+      "summary": "可选测试配置，补充runtime、fixture和预算；自动发现不要求手写文件清单。",
       "description": [
-        "清单/runtime 是受信任 Lua，执行结果冻结成纯数据后交给子进程，不是安全沙箱。runtime/source_root 路径按各配置文件目录解释；file、replace.entry_script 相对 source_root。fixture files.from 相对测试清单目录，to 相对 case 临时配置目录。",
-        "复用 runtime 的 module 定义和 shared 声明，替换生产 start。unit owner 由测试文件的 package.lua 推导且必须已定义，多例测试宿主使用 #1；与宿主冲突的 start/replace 明确报错。integration 文件必须属于 __ws_test_driver，生产定义使用该保留名字时报冲突。",
-        "replace 在实例创建之前替换指定 module 的 entry_script，源文件仍必须属于该 module。每条 case 复制已捕获的 fixture 数据；t:write_file 只修改临时配置，不修改发布源码。源码捕获指纹在收集/执行重验，变化报 SOURCE_CHANGED。"
+        "清单与runtime为可信WS配置（兼容Lua），隔离编译后在控制面执行，结果冻结为纯数据交给子进程；不是安全沙箱。runtime路径相对清单，runtime.source_root相对运行配置；清单source_root覆盖值相对清单目录。file、replace.entry_script相对最终source_root，fixture from相对清单、to相对case临时目录。",
+        "复用 runtime 的 module 定义和 shared 声明，替换生产 start。unit owner 由测试文件的 package.wd 推导且必须已定义，多例测试宿主使用 #1；与宿主冲突的 start/replace 明确报错。integration 文件必须属于 __ws_test_driver，生产定义使用该保留名字时报冲突。",
+        "replace 在实例创建之前替换指定 module 的 entry_script，源文件仍必须属于该 module。每条 case 复制已捕获的 fixture 数据；t:write_file 只修改临时配置，不修改发布源码。源码捕获指纹在收集/执行重验，变化报 SOURCE_CHANGED。",
+        "指定--project时，自动检查选中的*.test.ws及依赖并构建到项目/.ws-test；覆盖本次测试source_root，不修改生产runtime。files[].file使用源码相对路径匹配fixture覆盖。兼容显式files模式仍可指向预构建产物。"
       ],
       "params": [
         {
           "name": "runtime",
           "type": "string",
           "required": false,
-          "description": "业务运行配置路径。",
-          "default": "runtime.lua"
+          "description": "业务可信WS/兼容Lua运行配置，路径相对清单目录；显式字段优先，未指定时同目录优先runtime.ws再回退runtime.lua。",
+          "default": "同目录runtime.ws存在时优先，否则runtime.lua"
+        },
+        {
+          "name": "source_root",
+          "type": "string | nil",
+          "required": false,
+          "default": "使用runtime.source_root",
+          "description": "可选测试源码根覆盖；绝对路径或相对测试清单目录。用于选择build/examples/<name>-test/current，控制测试代的捕获、owner、指纹和加载。不会修改磁盘runtime配置。"
         },
         {
           "name": "seed",
@@ -117,14 +147,15 @@
         {
           "name": "files",
           "type": "array",
-          "required": true,
-          "description": "1..1024个测试文件装配项，显式列表。"
+          "required": false,
+          "description": "最多1024项。自动发现模式为同路径测试的fixture覆盖；兼容清单模式仍可提供显式列表。",
+          "default": "自动发现模式可省略"
         },
         {
           "name": "files[].file",
           "type": "string",
           "required": true,
-          "description": "source_root 内测试入口源码，必须有明确私有 owner。 推荐以 _test.lua 结尾，生产加载器会拒绝执行该后缀；测试执行器允许。"
+          "description": "项目内*.test.ws相对路径；测试产物保持*.test.lua。兼容显式Lua测试路径沿用既有规则。"
         },
         {
           "name": "files[].mode",
@@ -205,21 +236,28 @@
         }
       ],
       "notes": [
-        "计划准备有固定5000ms父进程硬期限；不能由尚未返回的清单无限延长。",
+        "可信配置准备保留5000ms父进程硬期限；进入自动发现/构建阶段后使用独立30000ms预算，准备总预算35000ms。单条配置不能自行无限延长。",
         "默认保留真实调度和GC；没有虚拟时间、任意生产进程attach或外部NIO压测。",
         "各VM使用独立PRNG但相同初始种子；固定seed不等于确定性的线程/协程调度重放。",
-        "生产的 _test.lua 后缀限制区分大小写，只阻止执行而不跳过源码捕获；tests.lua 等其他命名不受此规则保护。测试计划可从完整捕获中查询 owner 与指纹。"
+        "生产拒绝*.test.ws/*.test.lua和旧*_test.ws/*_test.lua；不能借测试模式让普通源导入测试文件。测试配置使用ws.tests.ws，避免撞上*.test.ws角色。",
+        "测试文件必须有私有module owner；public目录不能作为测试宿主。选中测试及其声明归属在构建捕获后重验，变化失败。",
+        "即使使用兼容显式files，原始WS测试身份也必须以.test.ws结尾，不能传生成.lua别名绕过命名规则；fixture的普通entry_script不受测试入口命名约束。"
       ],
       "examples": [
         {
-          "title": "ws.test.lua",
-          "language": "lua",
-          "code": "return {\n  runtime=\"runtime.lua\",\n  defaults={timeout_ms=1000,cleanup_timeout_ms=1000},\n  files={{file=\"app/tests.lua\",mode=\"unit\"}},\n}"
+          "title": "完整WS测试构建与清单入口",
+          "language": "sh",
+          "code": "python3 tools/build_examples.py --only testing\nbuild/bin/ws test --config examples/testing/ws.tests.ws\nbuild/bin/ws bench --config examples/testing/ws.tests.ws"
+        },
+        {
+          "title": "测试代清单配置（可信WS）",
+          "language": "ws",
+          "code": "return {\n  runtime=\"runtime.ws\",\n  source_root=\"../../build/examples/testing-test/current\",\n  files={{file=\"app/tests/pricing.test.ws\",mode=\"unit\"}},\n}"
         }
       ],
       "status": "implemented",
       "source": "src/testing/runner.c",
-      "language": "Lua"
+      "language": "WS"
     },
     {
       "id": "test-suite",
@@ -293,11 +331,11 @@
       "notes": [
         "before_each失败时after_each必须容忍尚未完成的初始化。每case/repetition都有独立t上下文。",
         "测试executor与mock loader单独编译；生产loader不含override registry或每次require的override查询。",
-        "通过 ws test/bench 的专用加载器导入 ws.test；生产保留此名称，即使存在业务 ws/test.lua 也会抛 TEST_MODE_REQUIRED。测试文件可使用生产禁止执行的 _test.lua 后缀。"
+        "通过 ws test/bench 的专用加载器导入 ws.test；生产保留此名称，即使存在业务 ws/test.lua 也会抛 TEST_MODE_REQUIRED。WS测试统一使用*.test.ws（生成*.test.lua）；Lua兼容测试使用*.test.lua，生产继续阻止旧*_test.lua。"
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:eq(2+3, 5)\n    end),\n}}"
         }
@@ -373,7 +411,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:truthy(true)\n    end),\n}}"
         }
@@ -385,21 +423,43 @@
     {
       "id": "test-bench-cli",
       "name": "ws bench",
-      "signature": "ws bench [--config FILE] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
+      "signature": "ws bench [--project DIR] [--module NAME ...] [--path PATH ...] [--config FILE] [--filter GLOB] [--timeout-ms N] [--report-dir DIR]",
       "category": "命令行",
       "summary": "在真实框架中运行显式声明的基准场景。",
       "description": [
         "一个repetition一个独立进程；同一进程内setup→warmup→计时重复操作→清理，不把进程/VM启动成本算进单次函数成本。默认正常GC，profile关闭；诊断轮与无profiler基线分开。",
         "只执行suite.benchmarks。micro执行自适应同步batch，批间让出调度，ns/op使用批次累计计时，ops/s使用实际测量阶段时长；不输出伪造的逐次调用P99。rpc是同worker闭环驱动，fn返回才算完成，报告成功/错误、窗口内完成与late completion。",
-        "默认不生成报告文件。--report-dir直接在指定目录输出HTML/JSON；命令同样支持--list、--profile等选项。已保存的无profiler结果可用ws report做保守基线比较；开环恒定到达率和独立外部NIO负载机仍未实现。"
+        "默认不生成报告文件。--report-dir直接在指定目录输出HTML/JSON；命令同样支持--list、--profile等选项。已保存的无profiler结果可用ws report做保守基线比较；开环恒定到达率和独立外部NIO负载机仍未实现。",
+        "与ws test使用相同的*.test.ws自动发现、隔离构建、helper跳过和module/path筛选，只执行已注册suite的benchmarks。"
       ],
       "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "required": false,
+          "default": "当前目录（自动发现模式）",
+          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口。指定后不会使用生产产物作为测试执行根。"
+        },
+        {
+          "name": "--module NAME",
+          "type": "string[]",
+          "required": false,
+          "default": "全部module",
+          "description": "按最近package.wd的module名称筛选；可重复，多个名称取并集。与--path同时使用时取交集。 最多128项；未知module报错，存在但没有测试时成功。"
+        },
+        {
+          "name": "--path PATH",
+          "type": "path[]",
+          "required": false,
+          "default": "项目内全部测试",
+          "description": "相对project的文件或目录，可重复并去重；目录递归选择*.test.ws。选择不放宽module私有导入边界。 支持DIR/...递归；空目录或普通文件范围显示[no tests]，越根路径拒绝。最多128项。"
+        },
         {
           "name": "--config FILE",
           "type": "path",
           "required": false,
-          "description": "业务测试清单。",
-          "default": "ws.test.lua"
+          "description": "业务测试清单。 未显式指定时优先ws.tests.ws，否则兼容ws.test.lua；显式字段优先。",
+          "default": "project/ws.tests.ws优先，否则兼容project/ws.test.lua；均不存在则自动发现"
         },
         {
           "name": "--filter GLOB",
@@ -443,13 +503,13 @@
       "notes": [
         "当前只有一个worker，driver占用同一worker，不能宣称测得排除驱动成本的服务器上限。",
         "warmup RPC会先drain再重置计数；超时不是取消callee，剩余工作仍受清理检查。",
-        "与 ws test 共用专用测试 runtime/loader，允许 *_test.lua 与 ws.test；生产 ws CONFIG.lua 的加载限制仍独立生效。"
+        "与ws test共用专用测试runtime/loader。*.test.ws可用ws.test，普通业务源继续受测试导入禁令约束。"
       ],
       "examples": [
         {
           "title": "运行并按需报告",
           "language": "sh",
-          "code": "build/bin/ws bench --config examples/testing/ws.test.lua\nbuild/bin/ws bench --config examples/testing/ws.test.lua --report-dir build/bench-report"
+          "code": "build/bin/ws bench --config examples/testing/ws.tests.ws\nbuild/bin/ws bench --config examples/testing/ws.tests.ws --report-dir build/bench-report"
         }
       ],
       "status": "implemented",
@@ -564,7 +624,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test=require \"ws.test\"\nreturn test.suite{name=\"算术\",benchmarks={\n  test.bench(\"加法\",function() return 2+3 end,\n    {kind=\"micro\",warmup_ms=100,measure_ms=500,repeats=3}),\n}}"
         }
@@ -627,7 +687,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:eq(2+3,5)\n    end),\n}}"
         }
@@ -691,7 +751,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:deep_eq({a={1,2}},{a={1,2}})\n    end),\n}}"
         }
@@ -748,7 +808,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:truthy(0)\n    end),\n}}"
         }
@@ -806,7 +866,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:raises(function() error(\"invalid quantity\") end,\"invalid quantity\")\n    end),\n}}"
         }
@@ -857,7 +917,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:fail(\"业务状态不符合预期\")\n    end),\n}}"
         }
@@ -907,7 +967,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:skip(\"本场景无需执行\")\n    end),\n}}"
         }
@@ -958,7 +1018,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        local resource={closed=false}\n        t:defer(function() resource.closed=true end)\n    end),\n}}"
         }
@@ -1030,7 +1090,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        local attempts=0\n        t:eventually(function() attempts=attempts+1;return attempts>=3 end,\n          {timeout_ms=100,interval_ms=1})\n    end),\n}}"
         }
@@ -1100,7 +1160,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test=require \"ws.test\"\nreturn test.suite{name=\"替身\",before_each=function(t)\n  t:mock_import(\"repository\",{price=12})\nend,cases={test.case(\"读取\",function(t)\n  t:eq(require(\"repository\").price,12)\nend)}}"
         }
@@ -1160,7 +1220,7 @@
       ],
       "examples": [
         {
-          "title": "业务测试文件",
+          "title": "Lua兼容片段：业务测试文件",
           "language": "lua",
           "code": "local test = require \"ws.test\"\nreturn test.suite {name=\"示例\", cases={\n    test.case(\"检查结果\", function(t)\n        t:write_file(\"config/app.yaml\",\"limit: 20\\n\")\n    end),\n}}"
         }
@@ -1177,14 +1237,15 @@
       "summary": "可信内置Lua库与C执行器之间的内部方法。",
       "description": [
         "_collect返回不含闭包的case/benchmark元数据。_run在K_TEST managed task中执行setup/body/cleanup，返回status/errors/skip/duration_ns/benchmark等纯数据。",
-        "内部桥不是业务测试入口，不应手工调用；它依赖C层阶段预算、sticky失败、微基准限制及父进程watchdog。"
+        "内部桥不是业务测试入口，不应手工调用；它依赖C层阶段预算、sticky失败、微基准限制及父进程watchdog。",
+        "自动发现时_collect允许普通table导出的helper，返回helper标记和空case列表；实际_run仍要求注册的Suite，错误suite或抛错不当作通过。"
       ],
       "params": [
         {
           "name": "suite",
-          "type": "Suite",
+          "type": "Suite | plain table（_collect）",
           "required": true,
-          "description": "当前VM中由test.suite构造的声明。"
+          "description": "_run必须为本VM中test.suite注册的声明；_collect也接收无metatable普通helper表并返回helper=true及空用例。"
         },
         {
           "name": "name",

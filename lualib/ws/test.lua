@@ -307,7 +307,14 @@ function M.suite(spec)
 end
 
 function M._collect(suite)
-    if not suites[suite] then argument("entry must return test.suite") end
+    if not suites[suite] then
+        -- Discovery also visits helper-only *.test.ws exports. Only plain
+        -- tables qualify; malformed entries must not silently become helpers.
+        if type(suite) == "table" and getmetatable(suite) == nil then
+            return {name="<helper>", cases={}, benchmarks={}, helper=true}
+        end
+        argument("entry must return test.suite")
+    end
     local result = {name=suite.name, cases={}, benchmarks={}}
     for _, field in next, {"cases", "benchmarks"} do
         for i, item in next, suite[field] do

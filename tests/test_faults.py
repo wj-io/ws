@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Recoverable errors stay at runtime boundaries; corruption terminates."""
+import argparse
+from pathlib import Path
+import os
+import signal
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = ROOT / 'build/bin/ws'
+DRIVER = ROOT / 'build/tests/test_runtime_faults'
+
+class Faults(unittest.TestCase):
+    def fixture(self, body):
+        directory = tempfile.TemporaryDirectory(prefix='ws-faults-')
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / 'package.wd').write_text("return {module='app'}")
+        (root / 'app.lua').write_text(body)
+        (root / 'runtime.lua').write_text("return {source_root='.',modules={app={entry_script='app.lua'}},start={{name='app'}}}")
+        return root
+
+    def run_ws(self, body):
+        root = self.fixture(body)
+        return subprocess.run([str(BINARY), str(root/'runtime.lua')], capture_output=True, text=True, timeout=10)
+
+    def test_error_trace_has_source_and_runtime_boundary(self):
+        result = self.run_ws("return {init=function() local function broken() error('recoverable') end; broken() end}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('recoverable', result.stderr)
+        self.assertIn('app.lua:1', result.stderr)
+        self.assertNotIn('WS_LUA_PANIC', result.stderr)
+
+    def test_close_errors_are_reported_without_process_signal(self):
+        result = self.run_ws("return {init=function() local x <close> = setmetatable({}, {__close=function() error('close-failed') end}) end}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('close-failed', result.stderr)
+
+    def test_caught_nonstring_and_nan_errors_are_not_new_close_errors(self):
+        result=self.run_ws("""local m=require('ws.module')
+return {init=function()
+  for i=1,5 do local ok=pcall(m.call,'app','lua',i); assert(not ok) end
+end, dispatch=function(i)
+  if i==1 then error(0/0) elseif i==2 then error(string.rep('long',2048))
+  elseif i==3 then error({}) elseif i==4 then error(nil) else error(9223372036854775807) end
+end}
+""")
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertNotIn('coroutine.close',result.stderr)
+
+    def test_gc_errors_are_reported_but_ordinary_warning_is_not_failure(self):
+        result = self.run_ws("return {init=function() local x=setmetatable({}, {__gc=function() error('gc-failed') end}); x=nil; collectgarbage('collect') end}")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('finalizer', result.stderr)
+        self.assertIn('gc-failed', result.stderr)
+        result = self.run_ws("return {init=function() warn('error in handled business warning') end}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_native_fatal_signal_records_and_preserves_signal_exit(self):
+        result = subprocess.run([str(DRIVER), 'signal'], capture_output=True, timeout=5)
+        if b'AddressSanitizer' in result.stderr:
+            # Preserve ASan's SIGSEGV handler and its exit convention. ASan
+            # may abort after reporting; ws can then diagnose that distinct
+            # SIGABRT through a handler that was originally still default.
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b'WS_FATAL signal=SIGSEGV', result.stderr)
+            if b'WS_FATAL' in result.stderr:
+                self.assertIn(b'WS_FATAL signal=SIGABRT', result.stderr)
+                self.assertEqual(result.returncode, -signal.SIGABRT, result.stderr)
+        else:
+            self.assertEqual(result.returncode, -signal.SIGSEGV, result.stderr)
+            self.assertIn(b'WS_FATAL signal=SIGSEGV', result.stderr)
+        if b'WS_FATAL' in result.stderr:
+            self.assertIn(b'external_restart_required', result.stderr)
+
+    def test_all_runtime_lua_growth_allocation_boundaries(self):
+        root = self.fixture("local m=require('ws.module'); local log=require('ws.log'); return {init=function() log.info('', 'ready',true); m.spawn_child(function() m.sleep(0) end) end}")
+        # Hundreds of expected OOM diagnostics are discarded; assertion failures
+        # and signal exits retain their process status, success prints coverage.
+        result = subprocess.run([str(DRIVER), str(root/'runtime.lua')], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('allocation failures', result.stdout)
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--binary', type=Path, default=BINARY)
+    parser.add_argument('--driver', type=Path, default=DRIVER)
+    args, extra = parser.parse_known_args()
+    BINARY, DRIVER = args.binary.resolve(), args.driver.resolve()
+    unittest.main(argv=[__file__, *extra])

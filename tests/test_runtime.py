@@ -42,7 +42,7 @@ class RuntimeScenarios(unittest.TestCase):
                 target.write_text(text, encoding="utf-8")
             for definition in definitions:
                 name = definition.split("=", 1)[0].strip()
-                path = directory / "modules" / name / "package.lua"
+                path = directory / "modules" / name / "package.wd"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if not path.exists():
                     path.write_text(f'return {{module="{name}"}}\n', encoding="utf-8")
@@ -77,7 +77,7 @@ class RuntimeScenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ws-config-loaders-") as temporary:
             directory = Path(temporary)
             for relative, text in {
-                "modules/app/package.lua": 'return {module="app"}\n',
+                "modules/app/package.wd": 'return {module="app"}\n',
                 "modules/app/main.lua": "return {}\n",
                 **helpers,
             }.items():
@@ -209,7 +209,7 @@ class RuntimeScenarios(unittest.TestCase):
 
     def test_demo_shared_live_snapshot_rpc_wait_and_routing(self) -> None:
         result = subprocess.run(
-            [str(BINARY), str(ROOT / "examples/demo/runtime.lua")],
+            [str(BINARY), str(ROOT / "examples/demo/runtime.ws")],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -382,7 +382,7 @@ return { init = function()
 end, dispatch = function() return true end }
 ''',
                 "private/secret.lua": 'return { secret="private" }\n',
-                "public/package.lua": 'return {public=true}\n',
+                "public/package.wd": 'return {public=true}\n',
                 "public/helper.lua": r'''
 return { steal = function() return require "private.secret" end }
 ''',

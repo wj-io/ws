@@ -40,7 +40,7 @@ class LogScenarios(unittest.TestCase):
                 target = directory / "modules" / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
-                package = directory / "modules" / relative.split("/", 1)[0] / "package.lua"
+                package = directory / "modules" / relative.split("/", 1)[0] / "package.wd"
                 if not package.exists():
                     package.write_text(
                         'return {module="' + relative.split("/", 1)[0] + '"}\n',

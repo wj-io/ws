@@ -1,10 +1,23 @@
 # ws
 
-自己的 Lua module 运行环境，使用 C17 与固定的 Lua 5.5.1。每个具名 module 实例拥有独立 VM；同进程实例通过 MQ 调用，通过原生共享数据直接读取公共配置。业务直接部署源码目录，用 `package.lua` 声明归属。
+自己的 WS 语言与服务运行框架，保留 Lua 兼容能力，使用 C17 与固定的 Lua 5.5.1 执行内核。每个具名 module 实例拥有独立 VM；同进程实例通过 MQ 调用，通过原生共享数据直接读取公共配置。源码目录用 `package.wd` 声明归属。
+
+已确认的架构方向是：业务语言、工具和发布契约统一使用 WS，Lua 作为内部执行后端；运行时由我们维护和持续优化。当前编译器仍显式生成 Lua，WS行与绑定来源映射已贯通调试；稳定身份、受管理热更新及直接代码生成后端按阶段推进，见 [WS 语言与自有运行时决策](docs/design/ws_language_design.md)。
 
 当前是 **M0 语义模型与 M1 首轮可运行实现**。已有原生执行器、加载器、通信、共享数据及验收场景；完整受管理 VM 热更新、NIO 和多 worker 尚待后续阶段。可执行程序的 `--version` 明确输出 `ManagedVM=false`，没有把模型注册成业务 `hot` API。
 
 完整接口查询见 [HTML API 参考手册](docs/api/index.html)：按系统、模块和功能组织，支持离线搜索、状态筛选和样例复制。接口维护要求见 [AGENTS.md](AGENTS.md)。
+
+已加入使用自维护 WS 编译器核心的 **WS 语言 0.1**：`.ws` 源码由同一个 `ws` 的 `check` / `build` 检查并编译为 Lua 5.5，复用现有 module 运行环境。语言、类型、SDK、编译命令与后续设计见 [HTML 语言/API 手册](docs/language/index.html)，实现边界见 [WS 语言设计](docs/design/ws_language_design.md)，前期研究见 [Teal 与 ws 可行性评估](docs/design/teal_ws_feasibility.md)。
+
+独立工具脚本可以直接运行，无需手动构建：
+
+```sh
+build/bin/ws run examples/scripts/hello.ws -- Alice
+build/bin/ws gen --project examples/scripts
+```
+
+源码行首 `--ws:gen COMMAND ARGS` 由显式 `ws gen` 执行，例如 `--ws:gen ws run $WSFILE generated`。普通检查、构建、测试和运行都不会自动执行注释指令。`ws run` 保留调用cwd、接收 `arg` 并实时使用标准输入输出，不把脚本返回的table当作服务配置；服务仍使用 `ws runtime.ws`。独立脚本可用 `ws check --script` 或 VSCode `wsLanguage.profile=script` 检查。
 
 ## 构建与运行
 
@@ -13,15 +26,24 @@
 ```sh
 make -j4
 build/bin/ws --version
+make examples
+make test-examples
 make demo
 make test
 make sanitize
 make test-upstream
 make docs
 make check-docs
+make stubs
+make check-stubs
+make language-sdk
+make test-compiler
+make vscode-extension
 ```
 
-默认 `make` 只生成业务运行入口 `build/bin/ws`。Lua 已静态链接进 `ws`，部署时只需这个可执行文件和应用源码、配置，无需另带 `lua`。
+`make test` 的编辑器调试插件测试还需要 Node.js 18+；仅验证 C/Lua 核心时可传 `TEST_IDE=0`。本机 socket 测试默认启用，`TEST_MONITOR=0` 可跳过此组测试。
+
+默认 `make` 只生成业务运行入口 `build/bin/ws`。Lua 已静态链接进 `ws`，部署时使用这个可执行文件、业务构建代（Lua及WSMP1来源快照）和配置，无需另带 `lua`。
 
 `make test` 和 `make test-upstream` 会按需生成内部测试解释器 `build/tools/lua`，供热更新模型与上游测试使用，不属于业务发布文件。
 
@@ -31,60 +53,87 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 
 执行器读取配置后运行到任务、定时等待与 MQ 耗尽再退出；失败返回非零。`--max-steps N` 限制调度轮次，不能抢占正在执行的 Lua 长循环或阻塞 C 调用。当前还不是接入网络后持续监听的服务进程。
 
+## WS 语言开发
+
+```sh
+build/bin/ws check --project examples/ws_language/modules
+python3 tools/build_examples.py --only ws_language
+build/bin/ws examples/ws_language/runtime.ws
+```
+
+全部示例作者态均为`.ws`（目录元数据`package.wd`及YAML/INI/Python保留各自格式），说明见[examples/README.md](examples/README.md)。`make examples`统一生成10组生产代和2组独立测试代，`make demo`与运行测试依赖该构建；`python3 tests/test_examples.py`验证真实运行与测试隔离。运行/测试配置可用`runtime.ws`/`ws.tests.ws`，由可信控制面单文件编译，业务模块仍须显式构建。未指定测试配置时优先当前目录`ws.tests.ws`再回退兼容`ws.test.lua`；都不存在时自动发现源码测试；清单未指定runtime时，同目录优先`runtime.ws`再回退`runtime.lua`，显式字段优先。测试清单的`source_root`可覆盖到`build/examples/<name>-test/current`；`entry_script`和测试`file`可使用原`.ws`身份，运行时通过真实映射定位Lua，不做纯后缀改名。
+
+完整示例输出 `WS_LANGUAGE_RPC_OK … 42`，包含泛型、多返回值、`<close>` 和多 VM RPC。`.ws` 与现有源码一样用 `package.wd` 声明 module/public 归属；编译器提前拒绝跨 module 私有导入、生产测试引用和可静态发现的类型错误。产物在输出目录的独立 generation 中，完整构建成功后才原子切换 `current`；运行配置的 `source_root` 指向 `current`。
+
+实现文件使用 `.ws`，接口/类型声明使用 `.wd`（WS Declaration）。框架 SDK 的 `.wd` 自动生成，普通业务不必为已有 `.ws` 实现重复写声明。`.wd` 不生成执行代码；C 库仍需实际绑定和框架注册/装载，单独声明不能让任意 C 库直接运行。旧声明后缀 `.d.ws` 会提示改用 `.wd`。
+
+`make vscode-extension` 同时生成 `build/extensions/ws-language-0.1.0.vsix` 和 `ws-lua-debug-0.1.0.vsix`。安装 WS Language 后设置 `wsLanguage.compilerPath` 为 `ws` 路径，可使用保存检查、构建、SDK 补全/悬停/声明跳转。统一WS Language VSIX已包含type=`ws`的launch/attach：WS行断点、单步、原始捕获源码及有界只读变量。launch拥有其启动的子进程，外部attach只连接/分离；旧Lua调试插件仍为可选兼容。不承诺完整列/表达式映射或evaluate。仓库已有F5的WS launch配置。
+
+没有初始化表达式的基础类型变量使用默认值：`integer=0`、`number=0.0`、`boolean=false`、`string=""`；复杂类型保持 `nil`。规则只用于 `.ws` 中整条没有右侧表达式的 local/global 声明，不自动填充 record 字段，也不改写显式 `nil`、参数、返回值或缺失索引；`.wd` 仍是纯声明。基础类型别名同样支持默认值。执行无右侧表达式的业务 global 声明会初始化或重置该全局；仅为外部全局提供类型时使用声明文件。
+
+首版保留 Teal 的 nil 赋值兼容性，尚无严格非空、强类型跨 module RPC、深只读或完整 LSP。共享数据权限和对象生命周期等规则继续在运行时检查。编译链接切换也不等于正在运行的 VM 已完成代码热更新；完整热更新仍按后续阶段推进。
+
+WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样；性能采集图表仍使用生成代码位置，尚未宣称全部WS映射。
+
+文档与 SDK 维护命令为 `make stubs language-sdk docs`，一致性检查为 `make check-stubs check-docs`。`make test-compiler` 检查前端、SDK、文档样例和真实构建发布；`make test` 和 `make sanitize` 均包含这组测试。
+
 ## 当前能力
 
 | 部分 | 已落地行为 |
 | --- | --- |
 | Lua 基线 | 官方 5.5.1 干净源码、归档/文件哈希锁、四项上游修复、有序补丁、生成构建指纹 |
+| WS 语言 | WS 自维护核心的 `.ws` → Lua 5.5；类型/导入/环境检查、75 项 SDK API、原子构建、VSCode 语言扩展与离线 HTML 手册 |
 | module | 每实例独立 Lua state；单例、多例、自动/指定正整数编号；精确名称与组名分开 |
-| 加载 | 最近 `package.lua` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；生产禁止 `*_test.lua` 与 `ws.test`；隐藏原版装载入口 |
+| 加载 | 最近 `package.wd` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；生产禁止`*.test.ws`/`*.test.lua`、旧`*_test.ws`/`*_test.lua`、生成工具与`ws.test`；隐藏原版装载入口 |
 | 源码捕获 | 启动时两次扫描整个源码根并比较；运行期间从捕获内容加载；同实例重启复用原捕获字节 |
 | 调度与通信 | 单 worker、协作 coroutine、实例 MQ、异步 call/自动 reply、send、sleep、超时、同实例 self-call |
 | 组路由 | round_robin、least_traffic、least_load；精确目标不可用时不转投其他实例 |
 | 主动消费 | 定义级组 MQ、消费者 credits、暂停/恢复；精确实例 MQ 单独归属，使用本实例 consumer 处理 |
 | 共享数据 | 单发布者、原生不可变树、最新读取/固定快照、嵌套只读、版本 CAS、容量与租约回收 |
 | 配置文件 | YAML/INI、默认对象绑定、点路径和分段；原子更新对象与 shared、手动重载和定时监控，失败保留旧数据 |
-| 日志 | 具名四级日志、自动 module/线程/协程/源码上下文、格式与全局变量、终端/文件输出、按日/小时及大小滚动和归档保留 |
+| 日志 | 具名四级、上下文、有界对象渲染、终端/滚动文件；按位置限流及摘要、临时屏蔽、运行开关、分层配置与文件重载 |
 | 生命周期 | 启动、排空停止、停止后重启；单例失败退避重建；共享数据保留，实例世代变化 |
 | 业务测试 | `ws test`、`ws.test`、私有 owner 单测、真实 RPC fixture、进程隔离、硬超时、断言/清理与基础泄漏检查 |
 | 性能与报告 | `ws bench`、可选离线 HTML/JSON、Lua 指令火焰图、函数耗时散点、运行 trace；报告与采集默认关闭 |
-| 在线诊断 | 显式 `--admin-socket` 开启本地控制，`ws monitor` 限时采集，支持 CPU/RSS/collector 内存阈值 |
+| 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值，采集期间仍可通过 `ws log` 管理日志 |
+| 编辑器与调试 | 独立EmmyLua/LuaLS声明；统一WS Language VSIX、launch/attach和多个ws独立会话，WS/Lua行断点、单步、只读变量和不可变原始源码 |
+| 异常边界 | 初始化/任务/关闭/OOM可恢复边界，有界上下文诊断；原生致命信号保留诊断后退出，交外部重启 |
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
 
 原生共享树只保存普通数据，不含任何 VM 的 table、字符串对象、闭包或指针。各 VM 的句柄不会全量复制数据；字符串转成普通 Lua string 时仍有本地存储成本。树按发布整份构建，字段索引采用排序键二分查找。被快照持有的旧版本继续计入预算，最后引用实际释放后才返还容量。
 
 ## 应用目录与配置
 
-完整示例见 [examples/demo/runtime.lua](examples/demo/runtime.lua)。`source_root` 相对配置文件目录解释，`entry_script` 相对源码根解释；业务不需要执行编译或打包命令。
+完整示例见 [examples/demo/runtime.ws](examples/demo/runtime.ws)。`source_root` 相对配置文件目录解释，`entry_script`相对业务构建代解释；业务源码先显式check/build，原.ws入口通过真实map定位生成实现。
 
 ```text
 app/
-  runtime.lua
+  runtime.ws
   modules/
-    config/package.lua     return { module = "config" }
-    config/main.lua
-    room/package.lua       return { module = "room" }
-    room/main.lua
-    common/package.lua     return { public = true }
-    common/math.lua
+    config/package.wd     return { module = "config" }
+    config/main.ws
+    room/package.wd       return { module = "room" }
+    room/main.ws
+    common/package.wd     return { public = true }
+    common/math.ws
 ```
 
-```lua
--- app/runtime.lua：受信任的启动配置，与业务 VM 分开执行
+```ws
+-- app/runtime.ws：可信控制面配置，与业务VM分开编译/执行
 return {
-    source_root = "modules",
+    source_root = "../build/app/current",
     call_timeout_ms = 5000,
     max_instances = 256,
     modules = {
         config = {
             instance_mode = "singleton",
-            entry_script = "config/main.lua",
+            entry_script = "config/main.ws",
             auto_restart = true,
             restart = { min_delay_ms = 20, max_delay_ms = 1000, max_attempts = 5 },
         },
         room = {
             instance_mode = "multiple",
-            entry_script = "room/main.lua",
+            entry_script = "room/main.ws",
             routing = { mode = "push", strategy = "round_robin" },
             mq_capacity = 128,
             mq_bytes = 1024 * 1024,
@@ -104,9 +153,11 @@ return {
 
 首轮定义名限制为不超过 80 字节的 ASCII 字母、数字、下划线、点和短横线；`#` 留作实例编号分隔符。路由名必须是字符串，不接受内嵌 NUL 或数字自动转名。
 
-`package.lua` 是受限字面量声明，不执行 Lua 代码。首轮解析支持字符串 module 或 `public=true` 二选一、普通单/双引号及行注释；转义字符串和长注释尚未支持。子目录声明完整覆盖父声明，无归属拒绝加载。公共代码不能继承调用方身份来导入其私有文件。
+`package.wd` 是受限字面量声明，不执行 Lua 代码。首轮解析支持字符串 module 或 `public=true` 二选一、普通单/双引号及行注释；转义字符串和长注释尚未支持。子目录声明完整覆盖父声明，无归属拒绝加载。公共代码不能继承调用方身份来导入其私有文件。
 
-## 业务 API
+## 业务 API速查（Lua兼容片段）
+
+以下零散片段保留Lua兼容写法，未逐条独立严格WS类型检查；它们不是可直接执行的完整入口。副作用调用放在init/消息处理任务中；可构建运行的WS版本见[全部示例](examples/README.md)。
 
 ```lua
 local module = require "ws.module"
@@ -164,7 +215,7 @@ end -- 显式关闭会使该快照的所有子视图/迭代器失效
 
 ## 配置文件与 shared 发布
 
-`ws.conf` 同时支持 YAML 和 INI，按扩展名自动选择：`.yaml/.yml` 不区分大小写，其余文件名使用 INI。YAML 适合嵌套对象和数组，INI 适合简单键值。两者都是纯数据，不执行 Lua；相对路径以 `runtime.lua` 所在目录为准。配置每次 reload 都从当前磁盘读取，可以发现编辑器原子替换后的文件。
+`ws.conf` 同时支持 YAML 和 INI，按扩展名自动选择：`.yaml/.yml` 不区分大小写，其余文件名使用 INI。YAML 适合嵌套对象和数组，INI 适合简单键值。两者都是纯数据，不执行 Lua；相对路径以可信`runtime.ws`（兼容`runtime.lua`）所在目录为准。配置每次 reload 都从当前磁盘读取，可以发现编辑器原子替换后的文件。
 
 优先用 `conf.load(filename, obj, section1, sectionobj1, ...)`：对象先写默认值，文件只覆盖已配置字段，之后直接访问对象。下面两个文件表达相同覆盖：
 
@@ -216,7 +267,7 @@ end}
 -- shared={app_config={publisher="config",max_bytes=16777216}}
 ```
 
-其他 module 在任务中用 `shared.open("app_config"):get("server","port")` 直接读最新值，不通过 `module.call`，也不复制整棵配置。旧 SharedSnapshot/SharedView 保持原版本。命名分段在共享数据中使用调用时传入的分段名作为键。可运行示例见 [examples/config/runtime.lua](examples/config/runtime.lua)。
+其他 module 在任务中用 `shared.open("app_config"):get("server","port")` 直接读最新值，不通过 `module.call`，也不复制整棵配置。旧 SharedSnapshot/SharedView 保持原版本。命名分段在共享数据中使用调用时传入的分段名作为键。可运行示例见 [examples/config/runtime.ws](examples/config/runtime.ws)。
 
 `cfg:reload()` 返回 `changed,version`，失败返回 `nil,error`。只有完整读盘、解析、类型转换及 shared CAS 发布成功后，才同步提交所有绑定对象、本地快照与共享版本；失败保留上一份成功配置。对象的根与可复用嵌套 table 保持身份。每次重载从首次 `conf.load` 开始时的默认值构造结果，因此删除文件中的字段会恢复原默认值；重新调用 `conf.load` 则使用对象当前值作为新的默认值。字节未变不产生新版本，`cfg:reload(true)` 可强制重新解析环境并发布。
 
@@ -228,7 +279,7 @@ end}
 
 `ws.log` 在各 VM 共用一份宿主配置，默认以 info 等级写入 stderr。日志名是逻辑分类，空字符串或 nil 使用默认名 default；文件路径另行配置。设置与写入请放在 init、dispatch 等任务中，源码加载/prepare 阶段禁止调用。
 
-可直接运行 [examples/logging/runtime.lua](examples/logging/runtime.lua)：在仓库根目录执行 `build/bin/ws examples/logging/runtime.lua`，终端可见默认日志，审计日志写入 `build/logging-example.log`。
+可直接运行 [examples/logging/runtime.ws](examples/logging/runtime.ws)：在仓库根目录执行 `build/bin/ws examples/logging/runtime.ws`，终端可见默认日志，审计日志写入 `build/logging-example.log`。
 
 ```lua
 local log = require "ws.log"
@@ -260,35 +311,88 @@ end }
 
 当前同步输出：终端直接 write，文件逐条写入并 fflush；不 yield，不执行 fsync，也没有异步写盘线程。写入成功返回 true、被过滤返回 false、I/O 失败返回 nil,error；配置参数错误抛 Lua 错误。终端管道关闭时返回 LOG_IO，不因本次日志写入的 SIGPIPE 终止 ws，也不改变进程全局信号处理器。`log.flush` 对终端为空操作，不刷新宿主 print/C stdio 缓冲。多个进程不要共同管理同一日志文件。完整格式占位符、输出选项和失败行为见 [日志 API](docs/api/index.html#system-log)。
 
+## 日志控制与配置重载
+
+[日志控制样例](examples/log_controls/README.md) 演示 YAML/INI、洪泛摘要、临时屏蔽和运行开关。洪泛保护默认关闭，按需启用；位置按日志名、源码文件、行号和等级划分，过滤在对象展开之前完成。
+
+```lua
+local log = require "ws.log"
+-- 在 init/dispatch 等任务中调用
+log.configure {rate_limit={enabled=true,rate=100,burst=200,summary_interval_ms=10000}}
+local mute_id = log.mute({name="network",level="warn"},30000)
+log.set_name_enabled("audit",true)
+log.set_level("debug")
+log.unmute(mute_id)
+log.reset() -- 清除运行时覆盖，恢复文件基线；临时屏蔽单独管理
+```
+
+启动配置可添加 `logging={config_file="logging.yaml",watch_ms=1000}`；CLI 的 `--log-config FILE [--log-watch-ms N]` 可覆盖文件选择。配置按“内置默认 → 文件基线 → 运行时覆盖”生效。重载校验和输出预打开全部成功后一次切换；失败保留旧设置。删除文件字段恢复内置默认，文件重载保留运行时覆盖。业务长时间不返回调度安全点时，定时处理可能延后。
+
+```sh
+# 终端一：运行20秒的管理示例
+build/bin/ws --admin-socket /tmp/ws-log.sock examples/log_controls/runtime_watch.ws
+# 终端二：可与 ws monitor 采集同时使用
+build/bin/ws log --socket /tmp/ws-log.sock status
+build/bin/ws log --socket /tmp/ws-log.sock level debug
+build/bin/ws log --socket /tmp/ws-log.sock mute --name network --duration-ms 30000
+build/bin/ws log --socket /tmp/ws-log.sock reload
+build/bin/ws log --socket /tmp/ws-log.sock reset
+```
+
+## 编辑器识别与多进程WS调试
+
+仓库的 `.luarc.json` 引用 [stubs/](stubs/README.md)，为 `ws.module/log/conf/shared/test` 提供补全和参数说明；EmmyLua 可把此目录作为外部库。声明由 API 文档数据生成，不加入生产加载路径。新增 API 后执行 `make docs stubs`，检查使用 `make check-docs check-stubs`。
+
+[统一VSCode插件说明](extensions/ws-language/README.md) 和 [可运行调试样例](examples/debugging/README.md) 给出安装步骤。先执行 `make examples vscode-extension`，在 VSCode 从本地 VSIX 安装插件，然后执行 **WS: Start Debug Listener**。将输出面板中的 socket 路径用于多个终端：
+
+```sh
+build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
+build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
+```
+
+各 PID 为独立会话，暂停一个不影响其他进程。当前单 worker 在断点时暂停该进程全部业务任务，并冻结 RPC/sleep/restart 的逻辑计时；管理请求仍可响应。支持无条件行断点、暂停/继续、单步、调用栈、局部变量/upvalue/全局变量和捕获源码。变量只读，未提供任意表达式执行；条件断点、日志断点及变量修改尚未支持。调试与性能采集互斥。分离外部attach会恢复业务且不杀进程；统一插件launch会话拥有其子进程，停止时先SIGTERM再按期限SIGKILL。未启用调试时不安装 LINE hook。
+
+## 异常诊断
+
+Lua 初始化、任务执行和协程关闭的错误位于保护边界。未处理任务错误输出 module、incarnation、task 和可用源码栈；被调用方处理器错误仍可由 `pcall(module.call,...)` 捕获。GC finalizer 和新增 close 错误会被报告，普通业务 `warn` 不会误判为 finalizer 失败。故障测试逐个拒绝 Lua 增长分配，核验无 panic 且 Lua 内存回收。
+
+SIGSEGV、原生内存破坏等无法安全继续的错误，CLI尽力写入最小 `WS_FATAL` 诊断后保留原信号终止行为，由外部 supervisor 重启。不会把进程损坏当成可恢复 Lua 错误；SIGKILL 和系统 OOM killer 没有进程内拦截能力。已有 sanitizer/宿主信号 handler 保留。
+
 ## 测试与来源
 
-`ws test` 让业务测试直接运行在真实框架中，不需要另装 Lua。默认每条 case 一个进程，unit 测试以被测 module 的身份访问私有源码，integration 测试通过真实 RPC 与 fixture 协作。示例见 [examples/testing](examples/testing/ws.test.lua)，完整参数见 [测试 API](docs/api/index.html#system-testing)。
+`ws test` 让业务测试直接运行在真实框架中，不需要另装 Lua。默认每条 case 一个进程，unit 测试以被测 module 的身份访问私有源码，integration 测试通过真实 RPC 与 fixture 协作。示例见 [examples/testing](examples/testing/ws.tests.ws)，完整参数见 [测试 API](docs/api/index.html#system-testing)。
 
-生产运行 `ws CONFIG.lua` 时，启动配置、module 入口或 `require` 目标的文件名以 `_test.lua` 结尾就会在执行前被拒绝，报告 `TEST_SOURCE_FORBIDDEN`。配置 state 中正常的 `require`、`loadfile`、`dofile` 文件加载入口也执行同样检查。检查区分大小写，同时检查请求路径和解析后的真实文件名；软链接与业务源码已有缓存不能绕过。生产 `require "ws.test"` 固定报 `TEST_MODE_REQUIRED`，配置 state 中也在查询 `package.loaded`/`package.preload` 前拒绝，业务目录中的同名文件不能替代它。`ws test`、`ws bench` 使用独立测试加载器，允许加载这些测试源码和 `ws.test`。
+测试统一命名 `*.test.ws`，通过 `ws test --project DIR` 自动发现并构建到源码根 `.ws-test/current`。`--module NAME` 和 `--path PATH` 可重复；前者按 `package.wd` 的 module 名选择，后者按文件或目录选择，同时提供时取交集。没有配置也能跑 unit 测试，不启动生产 entry/init；integration 通过可选 `ws.tests.ws` 配置补充 runtime 和 fixture。
 
-可运行的正反样例见 [examples/test_loading](examples/test_loading/README.md)，使用 `python3 examples/test_loading/run.py` 一次验证生产拦截与测试模式例外。
+保留 `test.suite/case` API。普通 table 导出的测试助手可以被其他测试 `require "helper.test"` 引用，自动发现会跳过其空用例列表；module 私有边界继续有效。普通源码即使在测试构建中也不能引用测试文件或 `ws.test`。生产拒绝 `*.test.ws`、`*.test.lua`，同时保留旧 `*_test.ws`、`*_test.lua` 禁令；配置标准加载入口及缓存/preload同样执行限制。
 
-源码根中保留测试文件不会使普通应用启动失败；源码捕获仍会读取它们，但生产加载器不编译或执行它们。建议测试文件统一命名为 `*_test.lua`；其他名称（例如 `tests.lua`）不受此后缀规则保护，这项限制也不识别普通 `.lua` 文件中是否含有测试逻辑。
+默认没有测试时显示 `[no tests]` 并成功；显式 `--filter` 没有匹配仍返回2。可运行的正反样例见 [examples/test_loading](examples/test_loading/README.md)。
 
-启动配置仍是受信任 Lua，保留 `io`、`load` 等控制能力。上述规则约束正常文件加载入口，不构成操作系统沙箱，也不追踪经 `io` 读取后交给 `load(reader)` 的源码来源。
+`*.gen.ws` 只由显式 `ws gen --project DIR` 发现执行，普通 build/run/test 不触发。生成器使用独立严格工具环境、文件I/O与进程预算，先检查全部选中工具，再按 module 和路径排序执行；失败停止后续工具，已写文件不承诺回滚。参见 [生成器样例](examples/generation/README.md)。
+
+```sh
+build/bin/ws test --project examples/testing/modules --module app
+build/bin/ws gen --project examples/generation/modules --list --json
+build/bin/ws gen --project examples/generation/modules
+```
 
 **报告默认不生成。** `ws test`、`ws bench` 只输出终端结果；显式添加 `--report-dir DIR` 才写入 `DIR/index.html`、`DIR/summary.json` 及按需的 case/profile 产物，不额外创建 run-id 子目录。隔离使用的临时配置目录在运行结束后回收。
 
 ```sh
-build/bin/ws test --config examples/testing/ws.test.lua
-build/bin/ws test --config examples/testing/ws.test.lua --list
-build/bin/ws test --config examples/testing/ws.test.lua --filter '*::计算金额'
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --list
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --filter '*::计算金额'
 
 # 显式生成离线报告
-build/bin/ws test --config examples/testing/ws.test.lua --report-dir build/test-report
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --report-dir build/test-report
 
 # 基准：每个独立 repetition 内预热、重复测量，默认不写文件
-build/bin/ws bench --config examples/testing/ws.test.lua
-build/bin/ws bench --config examples/testing/ws.test.lua --report-dir build/bench-report
+build/bin/ws bench --project examples/testing/modules --config examples/testing/ws.tests.ws
+build/bin/ws bench --project examples/testing/modules --config examples/testing/ws.tests.ws --report-dir build/bench-report
 
 # 诊断轮与正常性能基线分开；选择一种采集模式
-build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples --report-dir build/flame-report
-build/bin/ws test --config examples/testing/ws.test.lua --profile calls --report-dir build/calls-report
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --profile lua-samples --report-dir build/flame-report
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --profile calls --report-dir build/calls-report
 ```
 
 Lua 火焰图使用指令样本，不能当作完整 CPU 栈采样；函数耗时曲线来自详细调用事件，可切换逐次调用及 1 秒窗口 mean/P50/P95。elapsed、on-worker 和可用的 thread CPU 分开显示，尾调用替换/不完整调用不混入完整调用曲线。采集/导出有固定容量，超限标记 PARTIAL；需要完整结果时加 `--require-complete-profile`。P99 要求每窗口至少 1000 个完整调用，当前导出上限 256 条达不到该门槛，因此不画该曲线，不用少量样本制造尾延迟结论。完整分配/GC 分析和原生 CPU 栈采样仍待扩展。
@@ -297,9 +401,9 @@ Lua 火焰图使用指令样本，不能当作完整 CPU 栈采样；函数耗�
 
 ```sh
 # 先显式保存两组相同场景/环境的数据；此处只选择 micro 场景
-build/bin/ws bench --config examples/testing/ws.test.lua --filter 'app/*::bench::*' --report-dir build/bench-baseline
+build/bin/ws bench --project examples/testing/modules --config examples/testing/ws.tests.ws --filter 'app/*::bench::*' --report-dir build/bench-baseline
 # 修改被测业务代码后，保持输入、运行环境和参数一致
-build/bin/ws bench --config examples/testing/ws.test.lua --filter 'app/*::bench::*' --report-dir build/bench-current
+build/bin/ws bench --project examples/testing/modules --config examples/testing/ws.tests.ws --filter 'app/*::bench::*' --report-dir build/bench-current
 
 # 默认只读并输出终端比较，不生成新文件
 build/bin/ws report build/bench-current --baseline build/bench-baseline
@@ -310,11 +414,11 @@ build/bin/ws report build/bench-current --baseline build/bench-baseline \
 
 未配置双门槛只说明结果可比较，不宣称性能达标；确认回归返回 1，格式/基础设施错误返回 2，环境或样本不足返回 3。比较 ws/Lua 实现升级时显式使用 `--compare-variable runtime`；默认 `code` 要求相同 ws 二进制与 ABI。RPC 吞吐可展示比较，但不能套用 ns/op 门禁。
 
-生产 runtime 与测试 executor、普通 loader 与 mock loader 分别编译，普通业务执行不创建测试宿主、CaseContext 或测试 guard，生产 require 路径没有 override 查询。未启用 admin socket 时不安装在线控制 hook；通用诊断空检查仍存在，不宣称所有诊断代码零开销。需要在线采集时显式启用本地控制：
+生产 runtime 与测试 executor、普通 loader 与 mock loader 分别编译，普通业务执行不创建测试宿主、CaseContext 或测试 guard，生产 require 路径没有 override 查询。未启用 admin socket 或调试时不安装在线控制 hook；通用诊断空检查仍存在，不宣称所有诊断代码零开销。需要在线采集时显式启用本地控制：
 
 ```sh
 # 终端一：正常业务运行，显式启用本地 Unix socket
-build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.lua
+build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.ws
 
 # 终端二：默认只显示终端采集结果
 build/bin/ws monitor --socket /tmp/ws-app.sock --duration-ms 1000
@@ -348,6 +452,8 @@ M1 的源码捕获是每实例整根两次扫描，限制 64 MiB 总源码、4 M
 
 当前单 worker、内存 MQ、lua 一种协议，尚无 socket/NIO、跨进程路由、持久队列、显式取消/ReplyToken、周期 timer 和完整维护 CLI。路由采用等权重、固定流量衰减窗口及可计量队列/任务压力，未实现业务权重和所有可调指标。停止是排空；实例名保留，尚无 remove/编号回收入口。重启预算目前按实例累计次数，滑动时间窗口和监督拓扑仍待实现。
 
-共享统计已有版本、原生字节和 lease 数量；逐 Task/对象的完整持有链诊断、跨进程共享、多发布者和增量结构共享待扩展。当前测试覆盖共享接口的 Lua OOM 清理，不能据此承诺任意宿主初始化 OOM 都已完成故障注入验证。
+共享统计已有版本、原生字节和 lease 数量；逐 Task/对象的完整持有链诊断、跨进程共享、多发布者和增量结构共享待扩展。当前测试覆盖共享/配置/日志接口和生产运行时 Lua 初始化与任务边界的 OOM 清理；宿主原生 malloc 的全部失败位置仍未穷举。
 
 下一阶段按 [内核设计 M2–M4](lua_runtime_architecture.md#16-实施顺序与退出条件) 实现受管理函数、自动身份、真实 Cell/EnvironmentView/FrameBinding、源码批次 prepare/commit、引用迁移及回收观测。实验模型继续作为行为回归，不能用导出表替换或 VM 重启宣称完整热更新已经实现。
+
+WS编译器核心位于 [src/compiler/core](src/compiler/core)，使用私有 `ws.compiler.core.*` 命名空间。它从Teal提交 `28b9e8148adf3aaec029c753c96034adcfd86c6b` 正式fork，保留MIT许可证和逐文件原始来源记录；当前Lua核心源码由本项目直接维护，不需要安装Teal或保留`vendor/teal`。来源版本与当前核心版本分别记录，迁移不会因此宣称为从零实现或改变既有类型语义。构建身份包含当前核心源码，未来修改核心会生成不同的编译器/产物身份。

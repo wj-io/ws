@@ -1,0 +1,7 @@
+{
+  "Typed local": { "prefix": "local", "body": "local ${1:name}: ${2:string} = ${3:value}", "description": "Declare a typed WS local" },
+  "Record": { "prefix": "record", "body": ["local record ${1:Name}", "    ${2:field}: ${3:string}", "end"], "description": "Declare a record type" },
+  "Typed function": { "prefix": "function", "body": ["local function ${1:name}(${2:value}: ${3:string}): ${4:string}", "    return ${2:value}", "end"], "description": "Declare a typed function" },
+  "Framework import": { "prefix": "wsrequire", "body": "local ${1:module} = require(\"ws.${1:module}\")", "description": "Import a WS framework module" },
+  "Generation directive": { "prefix": "wsgen", "body": "--ws:gen ws run ${1:tools/schema.gen.ws}", "description": "Explicit ws gen command, executed only by ws gen or Run Generator" }
+}

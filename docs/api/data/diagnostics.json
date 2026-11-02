@@ -1,7 +1,7 @@
 {
   "system": "诊断与报告系统",
   "module": "profiler、离线报告与 ws monitor",
-  "description": "显式开启的Lua指令火焰图、函数耗时散点、runtime trace及本地在线诊断。报告默认关闭；CPU/RSS资源guard只停止采集，不终止业务。",
+  "description": "显式开启的Lua指令火焰图、函数耗时散点、runtime trace及本地在线诊断。报告默认关闭；CPU/RSS资源guard只停止采集，不终止业务。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "profile-test-cli",
@@ -74,7 +74,7 @@
         {
           "title": "测试性能采集",
           "language": "sh",
-          "code": "build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples\n# 显式保存火焰图/函数曲线等报告\nbuild/bin/ws test --config examples/testing/ws.test.lua --profile calls --report-dir build/calls-report"
+          "code": "build/bin/ws test --config examples/testing/ws.tests.ws --profile lua-samples\n# 显式保存火焰图/函数曲线等报告\nbuild/bin/ws test --config examples/testing/ws.tests.ws --profile calls --report-dir build/calls-report"
         }
       ],
       "status": "implemented",
@@ -249,7 +249,7 @@
         {
           "title": "显式报告",
           "language": "sh",
-          "code": "build/bin/ws test --config examples/testing/ws.test.lua --profile lua-samples --report-dir build/test-report\n# 离线打开 build/test-report/index.html"
+          "code": "build/bin/ws test --config examples/testing/ws.tests.ws --profile lua-samples --report-dir build/test-report\n# 离线打开 build/test-report/index.html"
         }
       ],
       "status": "implemented",
@@ -259,11 +259,11 @@
     {
       "id": "monitor-enable",
       "name": "ws --admin-socket",
-      "signature": "ws [--admin-socket PATH] [--max-steps N] CONFIG.lua",
+      "signature": "ws [--admin-socket PATH] [--max-steps N] CONFIG.ws|CONFIG.lua",
       "category": "命令行",
       "summary": "显式启用本地在线性能诊断控制入口。",
       "description": [
-        "未设置--admin-socket时不创建监听socket，也不安装用于在线控制的COUNT hook。设置后在owner线程的scheduler/指令安全点轮询控制请求，只允许一个active client。",
+        "未设置--admin-socket时不创建监听socket，也不安装用于在线控制的COUNT hook。设置后在owner线程的scheduler/指令安全点轮询控制请求，最多 8 个有界客户端，并且只允许一个 active collector；短日志管理命令可在采集中处理。",
         "socket创建为0600，拒绝覆盖任何已存在路径。生产执行器始终不提供ws.test。线上控制与测试case状态分离，但启用admin后即使未采集也会增加控制轮询/COUNT安全点开销，应按实际业务测量。",
         "CPU长循环可在COUNT安全点处理控制；任意不可返回的C调用/原生阻塞期间无法响应启动或停止，也不能通过另一个线程并发读取Lua栈。入口不会把当前短生命周期执行器改造成NIO daemon。"
       ],
@@ -276,10 +276,10 @@
           "default": "关闭在线控制"
         },
         {
-          "name": "CONFIG.lua",
+          "name": "CONFIG.ws / CONFIG.lua",
           "type": "path",
           "required": true,
-          "description": "正常业务启动配置。"
+          "description": "正常业务启动配置。 支持可信WS配置单文件编译，兼容Lua文本；业务模块仍须先显式构建。"
         }
       ],
       "returns": [
@@ -303,7 +303,7 @@
         {
           "title": "启用控制入口",
           "language": "sh",
-          "code": "build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.lua"
+          "code": "build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.ws"
         }
       ],
       "status": "implemented",
@@ -319,7 +319,7 @@
       "description": [
         "通过独立Unix socket协议请求采集并接收结果；默认只打印模式、完整性和停止原因，不写报告文件。显式--report-dir才在本地生成离线HTML/JSON。",
         "CPU/RSS阈值在采集前检查，已经超限则拒绝；采集中超限只终止诊断会话、保留partial结果，业务继续。CPU使用进程总CPU的500ms滚动观察窗，一个逻辑核满载为100%，多线程进程可超过100%。RSS为平台读取的当前驻留字节，不是Lua heap。",
-        "collector为固定预分配C缓冲，须小于max-profile预算；此外monitor控制Lua state和响应分别有4MiB上限，请求8KiB。max-profile不是整个业务进程的内存配额，也不包括所有输出临时内存。",
+        "collector为固定预分配C缓冲，须小于max-profile预算；此外每个客户端的 monitor 控制 Lua state 和响应分别有 4 MiB 上限，请求 8 KiB；最多 8 个客户端共享一个 collector。max-profile不是整个业务进程的内存配额，也不包括所有输出临时内存。",
         "RSS_LIMIT/PROFILE_MEMORY_LIMIT触发停采时优先降低服务内存：先分离并释放collector，再返回snapshot_omitted_for_memory=true的小PARTIAL结果，不在内存告警时构建大snapshot；慢函数列表/frames/trace此时可能缺失。"
       ],
       "params": [
@@ -427,6 +427,10 @@
         {
           "code": "protocol/transport timeout",
           "description": "服务退出或C阻塞无法处理安全点等，客户端有界等待后返回错误。"
+        },
+        {
+          "code": "ADMIN_BUSY",
+          "description": "另一个性能采集正在进行，当前请求拒绝且不影响已有采集；ws log 短控制不受整个采集时长阻挡。"
         }
       ],
       "notes": [
@@ -1168,7 +1172,7 @@
       "category": "内部C接口",
       "summary": "单owner线程的本地诊断控制器。",
       "description": [
-        "管理0600 Unix监听socket、单client、有界协议和资源guard；业务runtime拥有，destroy时回收自身socket和buffer，不覆盖外部已有路径。"
+        "管理0600 Unix监听socket、最多 8 个有界客户端和 1 个 collector、有界协议和资源guard；业务runtime拥有，destroy时回收自身socket和buffer，不覆盖外部已有路径。"
       ],
       "params": [],
       "returns": [
@@ -1367,7 +1371,7 @@
       "category": "内部C接口",
       "summary": "在scheduler/指令安全点非阻塞处理在线请求。",
       "description": [
-        "单client状态机，处理请求、采集前/中资源guard、deadline和结果发送。客户端断开结束会话。不得从任意其他线程触碰Lua。"
+        "兼容入口：使用最多 8 个有界客户端状态机处理性能请求、采集前/中资源 guard、deadline 和结果发送；同时最多一个 collector，第二个采集拒绝 ADMIN_BUSY。短控制请求因无 control 回调而拒绝。客户端断开结束自身采集；仅 owner 线程调用。"
       ],
       "params": [
         {
@@ -1740,7 +1744,7 @@
       ],
       "examples": [
         {
-          "title": "内部解析",
+          "title": "Lua兼容片段：内部解析",
           "language": "lua",
           "code": "local value = tools.decode([[{\"schema_version\":1,\"results\":[]} ]])"
         }
@@ -1784,7 +1788,7 @@
       ],
       "examples": [
         {
-          "title": "内部验证",
+          "title": "Lua兼容片段：内部验证",
           "language": "lua",
           "code": "local failed = tools.validate(summary)"
         }
@@ -1849,7 +1853,7 @@
       ],
       "examples": [
         {
-          "title": "内部对比",
+          "title": "Lua兼容片段：内部对比",
           "language": "lua",
           "code": "local result=tools.compare(now,old,{variable=\"code\",gate=false})"
         }

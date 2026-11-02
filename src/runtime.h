@@ -1,6 +1,27 @@
 #ifndef WS_RUNTIME_H
 #define WS_RUNTIME_H
 
+#include <stddef.h>
+
+/* The callback follows Lua's allocator contract. NULL uses Lua's default
+ * allocator. Its context must outlive every VM created by the run call. */
+typedef void *(*WsRuntimeAllocator)(void *context, void *pointer,
+                                   size_t old_size, size_t new_size);
+
+typedef struct WsRuntimeOptions {
+    const char *admin_socket;
+    const char *debug_connect;
+    int debug_wait;
+    const char *log_config;
+    unsigned log_watch_ms;
+    WsRuntimeAllocator allocator;
+    void *allocator_context;
+} WsRuntimeOptions;
+
+int ws_runtime_run_options(const char *configuration_path,
+                           unsigned long long max_steps,
+                           const WsRuntimeOptions *options);
+
 int ws_runtime_run(const char *configuration_path, unsigned long long max_steps);
 /* Optional local diagnostic control; NULL is the ordinary production path. */
 int ws_runtime_run_monitored(const char *configuration_path,

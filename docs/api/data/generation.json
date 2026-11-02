@@ -1,0 +1,268 @@
+{
+  "system": "WS 生成工具系统",
+  "module": "显式生成命令",
+  "description": "独立严格WS工具环境、自动发现及进程监管，不由普通构建隐式执行。",
+  "entries": [
+    {
+      "id": "generation-cli",
+      "name": "ws gen",
+      "signature": "ws gen [--project DIR] [--module NAME ...] [--path PATH ...] [--list | --check] [--json] [--timeout-ms N] [--memory-mb N] [-- ARGS...]",
+      "category": "命令行",
+      "summary": "显式发现--ws:gen注释命令和*.gen.ws工具，按计划逐项执行。",
+      "description": [
+        "扫描项目内.ws，发现真实代码行首的--ws:gen COMMAND ARGS（可space/tab缩进，前缀后需空白/行尾）。字符串、长字符串、既有注释内的相同文本不执行；不支持旧//ws:gen别名。普通check/build/run/test和保存不会触发生成。",
+        "任务按module、相对文件路径、行号排序。directive命令cwd为源文件所在目录；无目录声明也可运行命令，此时module为空、public=false。已有package.wd继续提供真实owner与包目录。",
+        "命令采用空白分词或双引号字符串，支持标准Go式双引号转义；分词后做一次$NAME/${NAME}环境展开，未设置为空，不二次分词、不展开glob、管道或重定向。单引号无shell意义；需要shell时明确使用sh -c \"...\"。首命令ws使用当前ws二进制，不依赖用户PATH安装。",
+        "WSFILE为源文件名，WSLINE为1起始行号，WSMODULE为私有owner或空，WSPACKAGE为最近声明目录的绝对路径（无声明时源文件目录），WSROOT为project绝对路径，DOLLAR为$；同时保留WS_GEN_PROJECT/MODULE/ENTRY上下文。",
+        "无指令*.gen.ws保留自动严格gen profile编译/执行；有指令的.gen.ws只执行其中命令。能明确解析的ws run目标若同时是已选旧自动脚本，会抑制其自动任务；用户明确写的多条directive不会合并。",
+        "全部指令先完成语法/参数校验，旧自动工具先严格编译；业务源码不要求预先通过。任一任务失败停止后续；已有输出不承诺回滚。外部指令能运行任意用户工具，不是OS沙箱。"
+      ],
+      "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "description": "存在的WS源码目录，规范化后用于发现及隔离工具编译。",
+          "required": false,
+          "default": "."
+        },
+        {
+          "name": "--module NAME",
+          "type": "string[]",
+          "description": "可重复；按package.wd中的定义名匹配，多个名称取并集。 公共包使用@public。 若私有module也叫@public，两者都会选中；用--path细分，JSON public布尔区分真实scope。",
+          "required": false,
+          "default": "全部"
+        },
+        {
+          "name": "--path PATH",
+          "type": "path[]",
+          "description": "可重复，项目内.ws文件或目录；目录递归选择所有指令和旧自动工具。多个path取并集，与module条件取交集。",
+          "required": false,
+          "default": "全部"
+        },
+        {
+          "name": "--list",
+          "type": "flag",
+          "description": "只列同一选择计划，不运行或编译工具；指令参数仍会解析与展开，语法错误会失败。",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "name": "--check",
+          "type": "flag",
+          "description": "不执行：验证所有指令参数，并编译旧自动工具；不检查外部命令的运行结果或其生成的业务源码。可能写.ws-gen内部缓存。",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "name": "--json",
+          "type": "flag",
+          "description": "stdout为结构化报告；工具输出捕获为数据，避免污染JSON。",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "description": "每工具父进程墙钟预算，100..3600000毫秒；超时终止进程组并回收。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "--memory-mb N",
+          "type": "integer",
+          "description": "仅内置自动脚本工具的Lua分配器配额，16..1024，每单位1048576字节；不限制任意外部命令RSS。命令ws run可显式传其自身--memory-mb。",
+          "required": false,
+          "default": "128"
+        },
+        {
+          "name": "-- ARGS...",
+          "type": "string[]",
+          "description": "原样传内置自动脚本arg[1...]，以及作为附加参数传外部指令；参数不经shell解释。",
+          "required": false,
+          "default": "空"
+        },
+        {
+          "name": "--help / -h",
+          "type": "flag",
+          "description": "显示文本帮助并退出。",
+          "required": false,
+          "default": "false"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：全部成功、list/check成功或无生成器；1：源码或工具Lua失败；2：参数、系统、配额、超时；中断130，SIGTERM143。"
+        },
+        {
+          "name": "JSON报告",
+          "type": "object",
+          "description": "JSON含schema_version、column_encoding、success、project、mode、diagnostics、compile、entries。compile为旧自动工具的编译报告或null。entries含kind(script/directive)、line、argv、entry/module/public/package_directory/status/exit_code/signal/elapsed_ms、stdout/stderr及各流bytes/truncated。无声明directive为module=\"\"且public=false；不能只看module显示名判断scope。每工具每流64KiB、总512KiB；截断后继续排空。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "编译诊断",
+          "description": "任一选中工具检查失败，所有工具均不执行。"
+        },
+        {
+          "code": "工具错误 / TIMEOUT / MEMORY",
+          "description": "当前工具失败，停止后续执行；不会撤销先前已经写入的输出。"
+        },
+        {
+          "code": "GEN_SELECTION_EMPTY",
+          "description": "显式module或path选择未匹配生成器时返回2；无筛选的空项目成功。"
+        },
+        {
+          "code": "GEN_PLAN_CHANGED",
+          "description": "发现时的包owner/声明目录与固定构建代不一致，拒绝执行；需要重新发现/构建。"
+        }
+      ],
+      "notes": [
+        "最多128个选中任务；外部命令墙钟/输出/取消监管，内置脚本另有Luaheap限额；不是文件系统沙箱，不保证回滚写入。",
+        "--list与--check互斥；不是完整Go generate兼容层，不提供-command别名和-run/-skip正则参数。",
+        "普通服务build/run不会自动生成，独立ws run会忽略指令并执行指定WS文件本体。",
+        "发现最多1024个候选WS文件、合计32MiB，单文件4MiB，目录深度64、目录项总65536；原命令64KiB，每任务argv最多128项/64KiB，全部argv512KiB。非regular或变化的源输入拒绝。"
+      ],
+      "examples": [
+        {
+          "title": "列出、检查、执行",
+          "language": "sh",
+          "code": "build/bin/ws gen --project examples/generation/modules --list --json\nbuild/bin/ws gen --project examples/generation/modules --check\nbuild/bin/ws gen --project examples/generation/modules --module catalog\nbuild/bin/ws gen --project examples/generation/modules --path catalog/schema.gen.ws -- arg1"
+        },
+        {
+          "title": "普通WS源码内声明生成命令",
+          "language": "text",
+          "code": "--ws:gen ws run tools/schema.gen.ws\n--ws:gen sh -c \"printf generated > generated.txt\""
+        }
+      ],
+      "source": "src/generation/generation.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "c-generation-main",
+      "name": "ws_generation_main",
+      "signature": "int ws_generation_main(int argc, char **argv);",
+      "category": "内部 C 接口",
+      "summary": "同步执行生成命令的发现、检查和监管流程。",
+      "description": [
+        "参数不含程序名和gen子命令；创建并关闭本次编译、工具VM和进程资源。同步控制面调用，不yield，不是稳定HostABI。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "description": "非负有效参数数量。",
+          "required": true
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "description": "借用至少argc个有效NUL结尾参数，调用期间存活；argc=0可为NULL。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "沿用ws gen退出码；返回前回收工具进程，磁盘输出保留。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "调用前提",
+          "description": "调用者保证参数/指针有效并独占stdout/stderr；生成失败可能已写部分输出。"
+        }
+      ],
+      "notes": [
+        "不从业务任务或并发线程调用。"
+      ],
+      "examples": [
+        {
+          "title": "命令分发",
+          "language": "c",
+          "code": "return ws_generation_main(argc - 2, argv + 2);"
+        }
+      ],
+      "source": "src/generation/generation.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "vscode-generation",
+      "name": "VSCode WS生成命令",
+      "aliases": [
+        "wsLanguage.runCurrentGenerator",
+        "wsLanguage.runGenerator",
+        "wsLanguage.stopGenerator"
+      ],
+      "signature": "WS: Run Current Generator / WS: Select and Run Generator / WS: Stop Generation",
+      "category": "编辑器",
+      "summary": "显式选择并监管生成工具，不在保存或构建时自动运行。",
+      "description": [
+        "统一WS Language扩展提供当前生成器、选择生成器运行和停止命令。只在受信任工作区显式触发，用配置的ws二进制，不经shell拼接。",
+        "当前生成任务可来自本地.ws内的--ws:gen或旧*.gen.ws自动工具；运行前保存。选择命令通过ws gen --list --json读取真实计划，停止仅取消扩展持有的生成任务。普通build和debug启动不触发生成。",
+        "保存*.gen.ws只调用ws check --gen --json检查，不执行文件。产物和工具输出规则与ws gen一致，执行结束可查看输出及失败原因。"
+      ],
+      "params": [
+        {
+          "name": "wsLanguage.compilerPath",
+          "type": "string",
+          "required": false,
+          "default": "ws",
+          "description": "用于发现和执行的ws路径，沿用语言插件路径规则。"
+        },
+        {
+          "name": "wsLanguage.projectRoot",
+          "type": "string",
+          "required": false,
+          "default": "当前文件的workspace根",
+          "description": "生成器项目根，--path必须位于此根。"
+        },
+        {
+          "name": "wsLanguage.generatorTimeoutMs",
+          "type": "integer",
+          "required": false,
+          "default": "30000",
+          "description": "每工具执行墙钟预算，100..3600000毫秒。"
+        },
+        {
+          "name": "wsLanguage.generatorMemoryMb",
+          "type": "integer",
+          "required": false,
+          "default": "128",
+          "description": "工具Lua堆配额，16..1024，每单位1048576字节，不是进程RSS。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "编辑器输出",
+          "type": "output channel / diagnostics",
+          "description": "显示发现/执行结果；生成成功不自动启动业务或发布。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "工作区/路径/编译/工具失败",
+          "description": "显示错误并停止；用户取消不继续后续工具。"
+        }
+      ],
+      "notes": [
+        "命令的进程所有权独立于调试launch/attach会话。"
+      ],
+      "examples": [
+        {
+          "title": "通过命令面板显式运行",
+          "language": "text",
+          "code": "打开 examples/generation/modules/catalog/schema.gen.ws\n配置 wsLanguage.projectRoot 为 examples/generation/modules\n命令面板：WS: Run Current Generator\n需要取消时：WS: Stop Generation"
+        }
+      ],
+      "status": "implemented",
+      "language": "VSCode",
+      "source": "extensions/ws-language/package.json"
+    }
+  ]
+}

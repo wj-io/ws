@@ -1,30 +1,30 @@
-# 生产与测试代码加载隔离样例
+# 生产与测试代码加载隔离
 
-在仓库根目录构建并运行全部检查：
+在仓库根目录执行：
 
 ```sh
 make
 python3 examples/test_loading/run.py
 ```
 
-检查器运行下面七个场景，并核对退出码、错误码和测试文件体未执行；全部符合预期时输出 `7/7 examples passed`。它不会生成测试报告。可通过 `--binary build/sanitize/bin/ws` 验证其他构建。
+检查器先构建本组 `.ws`，再运行九个场景并核对退出码、诊断与禁止执行标记。可加 `--binary build/sanitize/bin/ws` 验证其他构建，不生成测试报告。
 
-| 场景 | 手动运行命令（仓库根目录） | 预期 |
+| 场景 | 入口或命令 | 预期 |
 | --- | --- | --- |
-| 生产加载普通入口 | `build/bin/ws examples/test_loading/runtime.lua` | 退出 0；程序捕获并核对 `policy_test`、`helper_test` 和 `ws.test` 被拒绝，输出 `PRODUCTION_GUARDS_OK` |
-| 生产入口误设为测试文件 | `build/bin/ws examples/test_loading/bad_entry.lua` | 退出 1，`TEST_SOURCE_FORBIDDEN` |
-| 测试文件误作启动配置 | `build/bin/ws examples/test_loading/support/startup_test.lua` | 退出 1，`TEST_SOURCE_FORBIDDEN` |
-| 配置引用测试模块 | `build/bin/ws examples/test_loading/bad_config_import.lua` | 退出 1，`TEST_MODE_REQUIRED` |
-| 配置标准加载器及缓存 | `build/bin/ws examples/test_loading/config_helpers.lua` | 退出 0；验证 `loadfile`、`dofile`、标准 `require` 不能加载测试文件，`ws.test` 的 `package.loaded/preload` 也不能绕过限制，输出 `CONFIG_GUARDS_OK` |
-| 正常运行单元测试 | `build/bin/ws test --config examples/test_loading/ws.test.lua` | 退出 0，2 条用例通过 |
-| 正常运行基准测试 | `build/bin/ws bench --config examples/test_loading/ws.test.lua` | 退出 0，1 轮测量通过 |
+| 生产编译引用测试API | `ws check --project examples/test_loading/bad_sources/test_api` | 退出1，`TEST_MODE_REQUIRED` |
+| 生产编译引用测试助手 | `ws check --project examples/test_loading/bad_sources/test_helper` | 退出1，`TEST_SOURCE_FORBIDDEN` |
+| 生产普通入口 | `ws examples/test_loading/runtime.ws` | 退出0，`PRODUCTION_GUARDS_OK` |
+| 生产入口误设为测试文件 | `ws examples/test_loading/bad_entry.ws` | 退出1，`TEST_SOURCE_FORBIDDEN` |
+| 测试文件误作配置 | `ws examples/test_loading/support/startup.test.ws` | 退出1，文件体未执行 |
+| 配置引用测试API | `ws examples/test_loading/bad_config_import.ws` | 退出1，`TEST_MODE_REQUIRED` |
+| 配置标准加载器与缓存 | `ws examples/test_loading/config_helpers.ws` | 退出0，`CONFIG_GUARDS_OK` |
+| 单元测试 | `ws test --project examples/test_loading/modules --config examples/test_loading/ws.tests.ws` | 2条用例通过 |
+| 基准测试 | `ws bench --project examples/test_loading/modules --config examples/test_loading/ws.tests.ws` | 1轮测量通过 |
 
-`modules/app/policy_test.lua` 是生产模式尝试导入、测试执行器实际运行的同一份文件。它引用 `helper_test.lua` 并使用 `ws.test`，说明限制由生产/测试加载器区分。单元测试不会运行生产 `app/main.lua`。
+生产与测试分别使用 `build/examples/test_loading/current` 和 `build/examples/test_loading-test/current`，生成物都来自当前严格WS编译器。`bad_entry.ws` 故意让普通生产运行器指向测试代中的原 `.ws` 入口，验证即使文件已编译也不放宽生产加载规则。
 
-`ws.test.lua` 是交给 `ws test --config` 的测试清单，其文件名本身不匹配 `_test.lua` 后缀规则；它不应作为普通生产启动配置运行。
+严格WS会在编译期拒绝禁用的测试依赖，因此不再把故意违规导入放进正常生产模块的 `pcall`。这些负例放在独立 `bad_sources` 工程，仍验证拒绝发生在代码执行前。`modules/app/policy.test.ws` 与 `helper.test.ws` 在显式测试构建中编译，并由 `ws test/bench` 执行；测试局部状态使用明确的类型，没有把动态字段塞进测试上下文声明。
 
-`modules/app/ws/test.lua` 是故意放置的同名业务文件：生产模式在文件回退前拒绝 `ws.test`，测试模式得到框架内置库，两者都不执行这个伪装文件。`support/startup_test.lua` 内含故意抛错的标记，用于验证加载策略在文件体执行前阻止它。
+`modules/app/ws/test.ws` 是故意放置的同名业务文件：生产模式拒绝测试API，测试模式使用框架内置库，两者都不执行该伪装文件。`support/startup.test.ws` 包含禁止执行标记。可信配置仍能使用标准 `debug/package/loadfile/dofile`，但加载器在读取测试配置或访问 `ws.test` 时先执行生产禁令，缓存与preload不能绕过。
 
-生产模式的 `main.lua`、`config_helpers.lua` 会捕获预期错误，所以这两个命令成功退出。其他三个生产负例让错误直接传播，因此退出 1 是正确结果。配置中的 `loadfile` 保持 `nil,error` 返回；`dofile` 和 `require` 抛错。
-
-后缀规则精确匹配 `_test.lua`，区分大小写。软链接和缓存别名的自动回归见 [loader 测试](../../tests/test_loader.c) 与 [runtime 测试](../../tests/test_runtime.py)。受信配置仍保留 `io`、`load` 等能力，本样例不把文件命名规则当作任意代码沙箱。
+后缀规则区分大小写，覆盖源码 `.test.ws` 和生成 `.test.lua`。`ws.tests.ws` 是测试清单，其名称不匹配 `.test.ws`，应通过 `ws test/bench --config` 使用。文件名规则不构成任意宿主代码沙箱。

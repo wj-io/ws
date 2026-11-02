@@ -1,0 +1,160 @@
+{
+  "system": "WS 脚本执行系统",
+  "module": "独立脚本命令",
+  "description": "显式运行指定WS源码，自动严格检查、隔离编译与进程监管；不按服务配置启动。",
+  "entries": [
+    {
+      "id": "script-cli-run",
+      "name": "ws run",
+      "signature": "ws run [--project DIR] [--timeout-ms N] [--memory-mb N] FILE.ws [-- ARGS...]",
+      "category": "命令行",
+      "summary": "自动严格检查并执行一个独立WS脚本，提供文件读写和命令行参数。",
+      "description": [
+        "这是独立脚本执行，不将返回table解释为runtime配置，也不自动创建module。要启动服务仍使用ws runtime.ws。允许普通.ws与显式指定的.gen.ws；测试、声明和package.wd不能作为脚本运行。",
+        "先在严格run profile检查指定入口和可达依赖，构建至PROJECT/.ws-run，再固定成功build_id的物理generation执行；不把current后续切换混入本次运行。源码出错时不执行脚本。",
+        "无--project时，相对FILE基启动cwd，默认源码根为脚本真实所在目录；有--project时，相对FILE基该源码根。缺根package.wd时只在run产物合成public声明，不改磁盘源码；已有目录归属和module私有边界继续有效。",
+        "执行cwd保留命令启动cwd；arg[0]为脚本canonical原WS绝对路径，arg[1...]为文件后的参数。stdin/stdout/stderr实时继承，不缓存为64KiB日志。返回值忽略，顶层正常结束即成功。",
+        "提供有类型的io及os文件操作/getenv/时间；不提供os.execute、io.popen、动态加载或ws.module/shared/test等服务原生API。运行可信脚本可以读写用户文件，不是文件系统沙箱。普通run不会执行--ws:gen指令。"
+      ],
+      "params": [
+        {
+          "name": "--project DIR",
+          "type": "path",
+          "description": "显式源码根；相对FILE基此根，绝对FILE也必须位于根内。",
+          "required": false,
+          "default": "脚本所在目录"
+        },
+        {
+          "name": "--timeout-ms N",
+          "type": "integer",
+          "description": "100..3600000毫秒，父进程覆盖编译及执行的整个任务；终止时最多另给1秒回收宽限。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "--memory-mb N",
+          "type": "integer",
+          "description": "执行VM的Lua分配器配额，16..1024，每单位1048576字节。编译器另有独立配额，不等于进程RSS限制。",
+          "required": false,
+          "default": "128"
+        },
+        {
+          "name": "FILE.ws",
+          "type": "path",
+          "description": "唯一脚本入口，普通.ws或.gen.ws；有--project时相对其根，否则相对启动cwd。",
+          "required": true
+        },
+        {
+          "name": "-- ARGS...",
+          "type": "string[]",
+          "description": "FILE后参数直接进入arg；可用一个--分隔并去掉该分隔符，参数不经shell解释。",
+          "required": false,
+          "default": "空数组"
+        },
+        {
+          "name": "--help / -h",
+          "type": "flag",
+          "description": "文件名前显示帮助并退出；文件名之后视为脚本参数。",
+          "required": false,
+          "default": "false"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0脚本正常结束（返回值忽略）；1编译诊断或Lua执行错误；2调用、路径、I/O、资源或超时；被信号取消返回128+signal。"
+        },
+        {
+          "name": "标准输出/错误",
+          "type": "stream",
+          "description": "实时转发脚本输出；编译和执行错误写stderr。没有JSON报告选项，不自动生成测试或服务报告。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "编译诊断",
+          "description": "严格类型、静态依赖、宏或权限不满足；错误保留WS原始来源，脚本不运行。"
+        },
+        {
+          "code": "脚本执行/内存/超时",
+          "description": "Lua错误非零退出；超时/取消终止任务进程组并回收，不撤销此前文件写入。"
+        },
+        {
+          "code": "禁止的入口",
+          "description": "*.test.ws、旧*_test.ws、.wd、旧.d.ws及package.wd均拒绝。"
+        }
+      ],
+      "notes": [
+        "同步独立进程，每次新VM；不把函数或状态带入生产module。",
+        "参数选项放在文件名前，文件后的--help等属于脚本；生成出的业务代码仍要正常check/build。"
+      ],
+      "examples": [
+        {
+          "title": "运行无包声明的独立脚本",
+          "language": "sh",
+          "code": "build/bin/ws run examples/scripts/hello.ws -- Alice"
+        },
+        {
+          "title": "显式选择项目与执行配额",
+          "language": "sh",
+          "code": "build/bin/ws run --project examples/generation/modules --timeout-ms 10000 --memory-mb 64 catalog/schema.gen.ws"
+        }
+      ],
+      "status": "implemented",
+      "language": "Shell",
+      "source": "src/execution/script.c"
+    },
+    {
+      "id": "c-script-main",
+      "name": "ws_script_main",
+      "signature": "int ws_script_main(int argc, char **argv);",
+      "category": "内部 C 接口",
+      "summary": "同步执行独立脚本命令的编译、子进程运行和回收。",
+      "description": [
+        "参数不含ws程序名与run子命令；按ws run同一参数规则创建独立任务进程，返回前关闭其编译/执行资源并回收。",
+        "控制面函数，不yield，不是稳定HostABI；保留stdin/stdout/stderr及调用cwd，脚本返回table不会启动服务。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "description": "非负有效参数数量。",
+          "required": true
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "description": "至少argc个有效NUL结尾参数；调用期间借用，不取得字符串所有权。argc=0可NULL。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "沿用ws run的0/1/2或128+signal；已发布内部generation与脚本文件写入不回滚。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "调用前提/进程失败",
+          "description": "调用者保证指针有效、控制线程独占运行；编译、fork、资源或脚本错误转换为非零。"
+        }
+      ],
+      "notes": [
+        "不要在业务任务或并发线程中调用；函数会管理任务信号和进程组。"
+      ],
+      "examples": [
+        {
+          "title": "命令分发",
+          "language": "c",
+          "code": "return ws_script_main(argc - 2, argv + 2);"
+        }
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/execution/script.h"
+    }
+  ]
+}

@@ -1,8 +1,12 @@
 #include "runtime.h"
+#include "compiler/compiler.h"
 #include "loader/loader.h"
 #include "message/codec.h"
 #include "shared/shared.h"
 #include "log/log.h"
+#include "log/file_config.h"
+#include "debugger/debugger.h"
+#include "diagnostics/fault.h"
 #include "conf/conf.h"
 #include "diagnostics/profiler.h"
 #include "diagnostics/monitor.h"
@@ -79,13 +83,16 @@ struct Module {
     uint64_t number, incarnation, serial;
     enum ModuleState state;
     bool loading, closing, desired, fatal, restart_pending, paused, has_startup, prefer_group;
-    char failure[256];
+    char failure[2048];
     uint64_t restart_at;
     unsigned restart_attempts;
     lua_State *L;
     WsLoader *loader;
     int exports_ref, consumer_ref;
     size_t active, sessions, credit, consumer_active;
+    char warning[1024];
+    size_t warning_length;
+    unsigned warning_stage;
     double traffic;
     uint64_t traffic_at;
     Queue mq;
@@ -94,9 +101,6 @@ struct Module {
 #ifdef WS_RUNTIME_TESTING
     bool test_host;
     int test_api_ref;
-    char warning[1024];
-    size_t warning_length;
-    unsigned warning_stage;
 #endif
 };
 
@@ -134,6 +138,7 @@ struct Task {
 
 struct Runtime {
     char source_root[PATH_MAX];
+    WsLoader *debug_sources;
     char config_directory[PATH_MAX];
     Definition *definitions;
     Module *modules, *modules_tail;
@@ -141,6 +146,11 @@ struct Runtime {
     Call *calls;
     WsSharedRegistry *shared;
     WsLogger *logger;
+    WsLogFile *log_file;
+    WsRuntimeOptions options;
+    const char *configuration_path;
+    WsDebugger *debugger;
+    uint64_t paused_ms, log_error_at;
     uint64_t next_incarnation, next_serial, next_task, next_call;
     uint64_t now, default_timeout, accepted, rpc_started;
     size_t instance_count, max_instances;
@@ -175,17 +185,41 @@ static uint64_t clock_ms(void) {
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+static uint64_t runtime_clock_ms(Runtime *rt) {
+    uint64_t now = clock_ms();
+    return now > rt->paused_ms ? now - rt->paused_ms : 0;
+}
+
+static void runtime_debug_paused(Runtime *rt, uint64_t duration) {
+    rt->paused_ms = duration > UINT64_MAX - rt->paused_ms ? UINT64_MAX : rt->paused_ms + duration;
+}
+
+static lua_State *runtime_new_state(Runtime *rt) {
+    lua_State *L = rt->options.allocator
+        ? lua_newstate(rt->options.allocator, rt->options.allocator_context, 0) : luaL_newstate();
+    if (L) lua_atpanic(L, ws_fault_lua_panic);
+    return L;
+}
+
 static uint64_t deadline_after(uint64_t now, uint64_t delay) {
     return delay > UINT64_MAX - now ? UINT64_MAX : now + delay;
 }
 
-static void runtime_observe_coroutine(Module *m, lua_State *co, uint64_t task_id);
+static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id);
 static void runtime_observe_vm_close(Module *m);
 static void runtime_monitor_poll(Runtime *rt);
+static void runtime_debug_poll(Runtime *rt);
+static void runtime_debug_hook(Runtime *rt, lua_State *co, lua_Debug *event);
+static void runtime_debug_observe_coroutine(Module *m, lua_State *co, uint64_t task_id);
+static void runtime_debug_vm_close(Module *m);
+static void runtime_debug_task_failed(Task *task, int status);
+static void runtime_debug_wait(Runtime *rt);
 
 static void report(Runtime *rt, const char *where, const char *error) {
-    fprintf(stderr, "[%s] %s\n", where, error);
-    ++rt->errors;
+    char diagnostic[4096];
+    int length = snprintf(diagnostic, sizeof diagnostic, "[ws.error phase=%s] %s\n", where, error);
+    ws_fault_write(diagnostic, length < 0 ? 0 : (size_t)length < sizeof diagnostic ? (size_t)length : sizeof diagnostic - 1);
+    if (rt->errors != UINT_MAX) ++rt->errors;
     test_error(rt, where, error);
 }
 
@@ -196,6 +230,29 @@ static void copy_error(char *out, size_t cap, const char *text) {
 static const char *lua_error_text(lua_State *L) {
     return lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "non-string Lua error";
 }
+
+#ifndef WS_RUNTIME_TESTING
+static void runtime_warning(void *context, const char *message, int continued) {
+    Module *m = context;
+    if (!m->warning_length) m->warning_stage = continued && !strcmp(message, "error in ") ? 1 : 0;
+    else if (m->warning_stage == 1) m->warning_stage = continued && !strcmp(message, "__gc") ? 2 : 0;
+    else if (m->warning_stage == 2) m->warning_stage = continued && !strcmp(message, " (") ? 3 : 0;
+    else if (m->warning_stage == 3) m->warning_stage = continued ? 4 : 0;
+    else if (m->warning_stage == 4) m->warning_stage = !continued && !strcmp(message, ")") ? 5 : 0;
+    size_t size = strlen(message), room = sizeof m->warning - m->warning_length - 1;
+    if (size > room) size = room;
+    memcpy(m->warning + m->warning_length, message, size);
+    m->warning_length += size; m->warning[m->warning_length] = 0;
+    if (!continued) {
+        if (m->warning_stage == 5) {
+            char context[256];
+            snprintf(context, sizeof context, "finalizer module=%s incarnation=%" PRIu64, m->name, m->incarnation);
+            report(m->rt, context, m->warning);
+        }
+        m->warning_length = 0; m->warning_stage = 0;
+    }
+}
+#endif
 
 static int payload_copy(WsPayload *out, const WsPayload *input) {
     memset(out, 0, sizeof *out);
@@ -375,10 +432,11 @@ static int log_context(lua_State *L, void *context, WsLogContext *out) {
         if (!lua_getinfo(L, "Sl", &frame)) break;
         if (!strcmp(frame.what, "C")) continue;
         const char *path = ws_loader_source_path(m->loader, frame.source);
-        if (path) out->file = path;
+        int mapped = path ? ws_loader_display_line(m->loader, path, frame.currentline) : 0;
+        if (path) out->file = mapped > 0 ? ws_loader_display_relative(m->loader, path) : path;
         else if (!strcmp(frame.source, "@builtin/ws/conf.lua"))
             out->file = "builtin/ws/conf.lua";
-        out->line = frame.currentline > 0 ? frame.currentline : 0;
+        out->line = mapped > 0 ? mapped : frame.currentline > 0 ? frame.currentline : 0;
         break;
     }
     return 1;
@@ -510,7 +568,7 @@ static int initialize_thread(lua_State *L) {
     task->co = lua_newthread(L);
     *(Task **)lua_getextraspace(task->co) = task;
     task->co_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    runtime_observe_coroutine(task->module, task->co, task->id);
+    runtime_observe_coroutine(task->module, L, task->co, task->id);
     lua_pushcfunction(task->co, task_entry);
     return 0;
 }
@@ -564,19 +622,40 @@ static Task *new_task(Module *m, enum TaskKind kind, WsPayload *args, Call *repl
 }
 
 static void close_task_thread(Task *task) {
-#ifdef WS_RUNTIME_TESTING
     int previous = lua_status(task->co);
-    char original[1024];
-    snprintf(original, sizeof original, "%s", previous > LUA_YIELD ? lua_error_text(task->co) : "");
-#endif
+    int original_type = previous > LUA_YIELD && lua_gettop(task->co) ? lua_type(task->co, -1) : LUA_TNONE;
+    size_t original_length = 0;
+    const char *original = previous > LUA_YIELD && original_type == LUA_TSTRING
+        ? lua_tolstring(task->co, -1, &original_length) : NULL;
+    const void *identity = original_type != LUA_TNONE ? lua_topointer(task->co, -1) : NULL;
+    lua_Number number = original_type == LUA_TNUMBER ? lua_tonumber(task->co, -1) : 0;
+    int integer = original_type == LUA_TNUMBER && lua_isinteger(task->co, -1);
+    lua_Integer integer_value = integer ? lua_tointeger(task->co, -1) : 0;
+    int boolean = original_type == LUA_TBOOLEAN ? lua_toboolean(task->co, -1) : 0;
     int status = lua_closethread(task->co, task->module->L);
-#ifdef WS_RUNTIME_TESTING
-    if (status != LUA_OK && !(previous > LUA_YIELD && status == previous &&
-                             !strcmp(original, lua_error_text(task->co))))
-        test_error(task->rt, "coroutine.close", lua_error_text(task->co));
-#else
-    (void)status;
-#endif
+    size_t new_length = 0;
+    int new_type = status != LUA_OK && lua_gettop(task->co) ? lua_type(task->co, -1) : LUA_TNONE;
+    const char *current = original && new_type == LUA_TSTRING
+        ? lua_tolstring(task->co, -1, &new_length) : NULL;
+    bool same_error = previous > LUA_YIELD && status == previous && original_type == new_type;
+    if (same_error) {
+        if (original_type == LUA_TSTRING) same_error = original == current && original_length == new_length;
+        else if (original_type == LUA_TNUMBER) {
+            lua_Number current_number = lua_tonumber(task->co, -1);
+            same_error = integer == lua_isinteger(task->co, -1) &&
+                (integer ? integer_value == lua_tointeger(task->co, -1) : !memcmp(&number, &current_number, sizeof number));
+        }
+        else if (original_type == LUA_TBOOLEAN) same_error = boolean == lua_toboolean(task->co, -1);
+        else same_error = identity == lua_topointer(task->co, -1);
+    }
+    if (status != LUA_OK && !same_error) {
+        char error[2048];
+        ws_fault_lua_error(task->co, error, sizeof error);
+        char context[256];
+        snprintf(context, sizeof context, "coroutine.close module=%s incarnation=%" PRIu64 " task=%" PRIu64,
+                 task->module->name, task->module->incarnation, task->id);
+        report(task->rt, context, error);
+    }
 }
 
 static void task_free(Task *task, bool close_thread) {
@@ -688,7 +767,7 @@ static int call_impl(lua_State *L, bool explicit_timeout) {
     ++m->rt->rpc_started;
     if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "rpc.begin", m->name, task->id, call->id);
     task->waiting = call;
-    task->deadline = deadline_after(clock_ms(), timeout);
+    task->deadline = deadline_after(runtime_clock_ms(task->rt), timeout);
     task->state = T_RPC;
     lua_settop(L, 0);
     return lua_yieldk(L, 0, 0, api_call_continue);
@@ -739,7 +818,7 @@ static int api_sleep(lua_State *L) {
     luaL_argcheck(L, n >= 0, 1, "sleep must be nonnegative milliseconds");
     task->state = T_SLEEP;
     if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "task.sleep", m->name, task->id, 0);
-    task->deadline = deadline_after(clock_ms(), (uint64_t)n);
+    task->deadline = deadline_after(runtime_clock_ms(task->rt), (uint64_t)n);
     lua_settop(L, 0);
     return lua_yieldk(L, 0, 0, api_sleep_continue);
 }
@@ -975,11 +1054,12 @@ static int native_require(lua_State *L, const char *name, void *context) {
 }
 
 #include "diagnostics/runtime_adapter.inc"
+#include "debugger/runtime_adapter.inc"
 
 static int coroutine_control_continue(lua_State *L, int status, lua_KContext context) {
     Module *m = lua_touserdata(L, lua_upvalueindex(3));
     lua_State *target = (lua_State *)(uintptr_t)context;
-    if (target && (m->rt->monitor || m->rt->profiler)) {
+    if (target && (m->rt->monitor || m->rt->profiler || m->rt->debugger)) {
         int state = lua_status(target);
         runtime_diagnostic_leave(m->rt, target, state);
         if (state != LUA_YIELD && m->rt->profiler) ws_profiler_unregister_coroutine(m->rt->profiler, target);
@@ -995,7 +1075,7 @@ static int coroutine_control(lua_State *L) {
         return luaL_error(L, "MANAGED_COROUTINE: framework tasks are owned by the scheduler");
     Module *m = lua_touserdata(L, lua_upvalueindex(3));
     lua_State *observed = NULL;
-    if (target && (m->rt->monitor || m->rt->profiler)) {
+    if (target && (m->rt->monitor || m->rt->profiler || m->rt->debugger)) {
         bool running = target == L;
         for (unsigned i = 0; i < m->rt->diagnostic_depth; ++i)
             running |= m->rt->diagnostic_stack[i] == target;
@@ -1015,7 +1095,7 @@ static int coroutine_control(lua_State *L) {
 
 static int bootstrap(lua_State *L) {
     Module *m = lua_touserdata(L, 1);
-    runtime_observe_coroutine(m, L, 0);
+    runtime_observe_coroutine(m, L, L, 0);
     runtime_diagnostic_enter(m->rt, L);
     luaL_openlibs(L);
 #ifdef WS_RUNTIME_TESTING
@@ -1041,7 +1121,7 @@ static int bootstrap(lua_State *L) {
     lua_pushlightuserdata(L, m);
     lua_pushcclosure(L, coroutine_control, 3);
     lua_setfield(L, -2, "close");
-    if (m->rt->monitor || m->rt->profiler) {
+    if (m->rt->monitor || m->rt->profiler || m->rt->debugger) {
         lua_getfield(L, -1, "create");
         lua_pushlightuserdata(L, m);
         lua_pushcclosure(L, coroutine_observed_create, 2);
@@ -1102,12 +1182,14 @@ static int module_boot(Module *m) {
     }
     m->incarnation = ++rt->next_incarnation;
     ws_shared_attach(rt->shared, m->name, m->incarnation);
-    m->L = luaL_newstate();
+    m->L = runtime_new_state(rt);
     if (!m->L) { copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY"); goto failed; }
     *(Task **)lua_getextraspace(m->L) = NULL;
 #ifdef WS_RUNTIME_TESTING
     m->test_api_ref = LUA_NOREF;
     lua_setwarnf(m->L, test_warning, m);
+#else
+    lua_setwarnf(m->L, runtime_warning, m);
 #endif
     lua_pushcfunction(m->L, bootstrap);
     lua_pushlightuserdata(m->L, m);
@@ -1202,7 +1284,15 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
 static void finish_task(Task *task, int status, int nresults) {
     Module *m = task->module;
     if (m->rt->profiler) ws_profiler_event(m->rt->profiler, "task.finish", m->name, task->id, task->reply ? task->reply->id : 0);
-    const char *failure = status == LUA_OK ? NULL : lua_error_text(task->co);
+    runtime_debug_task_failed(task, status);
+    char diagnostic[3072];
+    if (status != LUA_OK) {
+        int prefix = snprintf(diagnostic, sizeof diagnostic, "module=%s incarnation=%" PRIu64 " task=%" PRIu64 ": ",
+                              m->name, m->incarnation, task->id);
+        size_t offset = prefix > 0 && prefix < (int)sizeof diagnostic ? (size_t)prefix : 0;
+        ws_fault_lua_error(task->co, diagnostic + offset, sizeof diagnostic - offset);
+    }
+    const char *failure = status == LUA_OK ? NULL : diagnostic;
 #ifdef WS_RUNTIME_TESTING
     if (task->kind == K_TEST) {
         TestContext *test = m->rt->test;
@@ -1331,14 +1421,15 @@ static void schedule_restart(Module *m) {
     for (unsigned i = 0; i < m->restart_attempts && delay < m->def->restart_max_delay; ++i)
         delay = delay > m->def->restart_max_delay / 2 ? m->def->restart_max_delay : delay * 2;
     ++m->restart_attempts;
-    m->restart_at = deadline_after(clock_ms(), delay);
+    m->restart_at = deadline_after(runtime_clock_ms(m->rt), delay);
     m->restart_pending = true;
 }
 
 static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
     runtime_monitor_poll(rt);
+    runtime_debug_poll(rt);
     bool progressed = false;
-    rt->now = clock_ms();
+    rt->now = runtime_clock_ms(rt);
     *next_deadline = UINT64_MAX;
     for (Task *t = rt->tasks; t; t = t->next) {
         if ((t->state == T_SLEEP || t->state == T_RPC) && t->deadline <= rt->now) {
@@ -1463,6 +1554,43 @@ static bool field_boolean(lua_State *L, int table, const char *field, bool fallb
 
 #ifndef WS_RUNTIME_TESTING
 #include "loader/config_policy.inc"
+
+static void configure_logging(lua_State *L, Runtime *rt, int config) {
+    lua_getfield(L, config, "logging");
+    int logging = lua_gettop(L);
+    if (!lua_isnil(L, logging)) luaL_checktype(L, logging, LUA_TTABLE);
+    const char *path = rt->options.log_config;
+    unsigned interval = rt->options.log_watch_ms;
+    if (!path && lua_istable(L, logging)) {
+        lua_getfield(L, logging, "config_file");
+        if (!lua_isnil(L, -1)) {
+            size_t length;
+            luaL_checktype(L, -1, LUA_TSTRING);
+            path = luaL_checklstring(L, -1, &length);
+            if (memchr(path, 0, length)) luaL_error(L, "INVALID_LOG_CONFIG: config_file contains NUL");
+        }
+        interval = 1000;
+        lua_getfield(L, logging, "watch_ms");
+        if (!lua_isnil(L, -1)) {
+            lua_Integer value = luaL_checkinteger(L, -1);
+            if (value != 0 && (value < 50 || value > 60000)) luaL_error(L, "INVALID_LOG_CONFIG: watch_ms must be 0 or 50..60000");
+            interval = (unsigned)value;
+        }
+    }
+    if (path) {
+        if (!*path || strlen(path) >= PATH_MAX)
+            luaL_error(L, "INVALID_LOG_CONFIG: invalid config_file");
+        char absolute[PATH_MAX], resolved[PATH_MAX];
+        int length = snprintf(absolute, sizeof absolute, "%s%s%s", path[0] == '/' ? "" : rt->config_directory,
+                              path[0] == '/' ? "" : "/", path);
+        if (length < 0 || length >= (int)sizeof absolute || !realpath(absolute, resolved))
+            luaL_error(L, "INVALID_LOG_CONFIG: %s", strerror(errno));
+        char error[1024];
+        rt->log_file = ws_log_file_create(rt->logger, resolved, interval, error, sizeof error);
+        if (!rt->log_file) luaL_error(L, "%s", error);
+    }
+    lua_settop(L, logging - 1);
+}
 #endif
 
 static int configure(lua_State *L) {
@@ -1473,7 +1601,7 @@ static int configure(lua_State *L) {
 #else
     configuration_check_source_path(L, path);
     configuration_policy_install(L);
-    if (luaL_loadfilex(L, path, "t") != LUA_OK) return lua_error(L);
+    if (ws_compiler_loadfile(L, path) != LUA_OK) return lua_error(L);
     lua_call(L, 0, 1);
 #endif
     luaL_checktype(L, -1, LUA_TTABLE);
@@ -1494,6 +1622,14 @@ static int configure(lua_State *L) {
     }
     free(root_spec);
     if (!realpath(root_path, rt->source_root)) return luaL_error(L, "INVALID_CONFIG: source_root: %s", strerror(errno));
+    if (rt->debugger) {
+        char source_error[1024];
+        rt->debug_sources = ws_loader_create(rt->source_root, "__ws_debug_sources", source_error, sizeof source_error);
+        if (!rt->debug_sources) return luaL_error(L, "%s", source_error);
+    }
+#ifndef WS_RUNTIME_TESTING
+    configure_logging(L, rt, config);
+#endif
     rt->default_timeout = field_positive(L, config, "call_timeout_ms", 5000);
     rt->max_instances = (size_t)field_positive(L, config, "max_instances", 256);
     lua_getfield(L, config, "modules");
@@ -1599,6 +1735,7 @@ static int configure(lua_State *L) {
 #ifdef WS_RUNTIME_TESTING
     return 0; /* The executor installs fixtures before creating any VM. */
 #endif
+    runtime_debug_wait(rt);
     lua_getfield(L, config, "start");
     luaL_checktype(L, -1, LUA_TTABLE);
     int starts = lua_gettop(L);
@@ -1656,46 +1793,61 @@ static void runtime_destroy(Runtime *rt) {
         ws_payload_clear(&d->startup_args);
         free(d);
     }
+    /* Control states can retain logger guards until Lua finalization. Close
+     * them while the shared logger is still alive, just like business VMs. */
+    if (rt->monitor) { ws_monitor_destroy(rt->monitor); rt->monitor = NULL; }
     ws_shared_destroy(rt->shared);
+    ws_log_file_destroy(rt->log_file);
+    ws_log_tick(rt->logger, 0, 1);
     ws_log_destroy(rt->logger);
 }
 
 #ifndef WS_RUNTIME_TESTING
-int ws_runtime_run_monitored(const char *configuration_path, unsigned long long max_steps,
-                             const char *socket_path) {
+static int configure_protected(lua_State *L) {
+    Runtime *rt = lua_touserdata(L, 1);
+    luaL_openlibs(L);
+    lua_pushcfunction(L, configure);
+    lua_pushlightuserdata(L, rt);
+    lua_pushstring(L, rt->configuration_path);
+    lua_call(L, 2, 0);
+    return 0;
+}
+
+int ws_runtime_run_options(const char *configuration_path, unsigned long long max_steps,
+                           const WsRuntimeOptions *options) {
     Runtime rt = {0};
+    if (options) rt.options = *options;
+    rt.configuration_path = configuration_path;
     rt.now = clock_ms();
     rt.shared = ws_shared_create();
     rt.logger = ws_log_create();
-    if (socket_path) {
-        char error[256];
-        rt.monitor = ws_monitor_create(socket_path, error, sizeof error);
-        if (!rt.monitor) {
-            fprintf(stderr, "%s\n", error);
-            if (rt.shared) ws_shared_destroy(rt.shared);
-            if (rt.logger) ws_log_destroy(rt.logger);
-            return 2;
-        }
-    }
+    lua_State *control = runtime_new_state(&rt);
+    int outcome = 0;
     observed_runtime = &rt;
-    lua_State *control = luaL_newstate();
     if (!rt.shared || !rt.logger || !control) {
-        if (control) lua_close(control);
-        if (rt.shared) ws_shared_destroy(rt.shared);
-        if (rt.logger) ws_log_destroy(rt.logger);
-        if (rt.monitor) ws_monitor_destroy(rt.monitor);
-        observed_runtime = NULL;
-        fputs("OUT_OF_MEMORY\n", stderr);
-        return 1;
+        ws_fault_write("OUT_OF_MEMORY\n", sizeof "OUT_OF_MEMORY\n" - 1);
+        outcome = 1; goto cleanup;
     }
-    /* Configuration is trusted startup code, separate from business VM globals. */
-    luaL_openlibs(control);
-    lua_pushcfunction(control, configure);
+    if (rt.options.admin_socket) {
+        char error[256];
+        rt.monitor = ws_monitor_create(rt.options.admin_socket, error, sizeof error);
+        if (!rt.monitor) { report(&rt, "admin", error); outcome = 2; goto cleanup; }
+    }
+    if (rt.options.debug_connect) {
+        char error[256];
+        rt.debugger = ws_debugger_connect(rt.options.debug_connect, configuration_path,
+                                          rt.options.debug_wait != 0, error, sizeof error);
+        if (!rt.debugger) { report(&rt, "debugger", error); outcome = 2; goto cleanup; }
+    }
+    /* No allocating Lua operation precedes this first protected frame. */
+    lua_pushcfunction(control, configure_protected);
     lua_pushlightuserdata(control, &rt);
-    lua_pushstring(control, configuration_path);
-    int status = lua_pcall(control, 2, 0, 0);
-    if (status != LUA_OK) report(&rt, "configuration", lua_error_text(control));
-    lua_close(control);
+    int status = lua_pcall(control, 1, 0, 0);
+    if (status != LUA_OK) {
+        char error[3072]; ws_fault_lua_error(control, error, sizeof error);
+        report(&rt, "configuration", error);
+    }
+    lua_close(control); control = NULL;
     if (status == LUA_OK) {
         unsigned long long steps = 0;
         for (; steps < max_steps; ++steps) {
@@ -1709,24 +1861,34 @@ int ws_runtime_run_monitored(const char *configuration_path, unsigned long long 
                     if (pending) report(&rt, "scheduler", "NO_PROGRESS: pending work has no runnable consumer");
                     break;
                 }
-                uint64_t now = clock_ms();
+                uint64_t now = runtime_clock_ms(&rt);
                 uint64_t wait = next_deadline > now ? next_deadline - now : 0;
                 if (wait > 10) wait = 10;
-                struct timespec ts = {.tv_sec = 0, .tv_nsec = (long)(wait * 1000000)};
+                struct timespec ts = {.tv_sec=0, .tv_nsec=(long)(wait * 1000000)};
                 (void)nanosleep(&ts, NULL);
             }
         }
         if (steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");
     }
+cleanup:
+    if (control) lua_close(control);
     runtime_destroy(&rt);
+    ws_loader_destroy(rt.debug_sources);
+    if (rt.debugger) { ws_debugger_exited(rt.debugger, outcome ? outcome : rt.errors ? 1 : 0); ws_debugger_destroy(rt.debugger); }
     if (rt.profiler) ws_profiler_destroy(rt.profiler);
     if (rt.monitor) ws_monitor_destroy(rt.monitor);
     observed_runtime = NULL;
-    return rt.errors ? 1 : 0;
+    return outcome ? outcome : rt.errors ? 1 : 0;
+}
+
+int ws_runtime_run_monitored(const char *configuration_path, unsigned long long max_steps,
+                             const char *socket_path) {
+    WsRuntimeOptions options = {.admin_socket=socket_path};
+    return ws_runtime_run_options(configuration_path, max_steps, &options);
 }
 
 int ws_runtime_run(const char *configuration_path, unsigned long long max_steps) {
-    return ws_runtime_run_monitored(configuration_path, max_steps, NULL);
+    return ws_runtime_run_options(configuration_path, max_steps, NULL);
 }
 
 void ws_runtime_print_version(void) {

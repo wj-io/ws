@@ -36,7 +36,7 @@ class OnlineMonitorScenarios(unittest.TestCase):
             directory = Path(temporary)
             sources = directory / "modules" / "worker"
             sources.mkdir(parents=True)
-            (sources / "package.lua").write_text('return {module="worker"}\n')
+            (sources / "package.wd").write_text('return {module="worker"}\n')
             (sources / "main.lua").write_text(BUSY + body)
             config = directory / "runtime.lua"
             config.write_text('return {source_root="modules",modules={worker={entry_script="worker/main.lua"}},start={{name="worker"}}}\n')

@@ -57,33 +57,84 @@ typedef struct RenderLimits {
 
 static const RenderLimits default_limits = {3, 64, 1024, 256, 16384};
 
+typedef struct OutputFile {
+    FILE *file;
+    size_t bytes;
+    int64_t bucket;
+    unsigned refs;
+} OutputFile;
+
 typedef struct Output {
     OutputKind kind;
-    FILE *file;
     bool stdout_stream;
     char filename[PATH_MAX];
-    size_t bytes, max_bytes;
+    size_t max_bytes;
     Period period;
-    int64_t bucket;
     unsigned max_files;
+    OutputFile *stream;
 } Output;
+
+enum { C_ENABLED=1, C_LEVEL=2, C_FORMAT=4, C_OUTPUT=8 };
+enum { N_ENABLED=1, N_LEVEL=2, N_OUTPUT=4, N_RATE=8 };
+
+typedef struct RateConfig {
+    bool enabled;
+    unsigned rate, burst, summary_interval_ms, max_sites;
+} RateConfig;
 
 typedef struct NameConfig {
     char name[LOG_NAME_MAX + 1];
+    unsigned mask, clear;
+    bool enabled, rate_limit;
     int level;
     bool has_output;
     Output output;
     struct NameConfig *next;
 } NameConfig;
 
-struct WsLogger {
-    pthread_mutex_t mutex;
+typedef struct LogConfig {
+    unsigned refs, mask, clear, limit_mask, limit_clear, rate_mask;
+    bool enabled;
     int level;
     char format[LOG_FORMAT_MAX + 1];
     RenderLimits limits;
+    RateConfig rate;
     Output output;
     NameConfig *names;
     size_t name_count;
+} LogConfig;
+
+#define LOG_SITE_SLOTS 8192
+#define LOG_MUTE_MAX 256
+#define LOG_MUTE_MODULE_MAX 511
+
+typedef struct RateSite {
+    struct RateSite *next, *all_next;
+    char name[LOG_NAME_MAX + 1];
+    char *file;
+    int line, level;
+    double tokens;
+    uint64_t updated, pending, first, deadline;
+    bool overflow, retired;
+} RateSite;
+
+typedef struct MuteRule {
+    struct MuteRule *next;
+    uint64_t id, deadline;
+    unsigned mask;
+    char name[LOG_NAME_MAX + 1], module[LOG_MUTE_MODULE_MAX + 1], file[PATH_MAX];
+    int line, level;
+} MuteRule;
+
+struct WsLogger {
+    pthread_mutex_t mutex;
+    LogConfig *active, *baseline, *overrides;
+    uint64_t version, next_mute;
+    RateSite *sites[LOG_SITE_SLOTS], *all_sites;
+    RateSite overflow[4];
+    size_t site_count, mute_count;
+    MuteRule *mutes;
+    uint64_t emitted, filtered, suppressed, summaries, io_errors, overflow_count;
 };
 
 typedef struct Binding {
@@ -373,51 +424,42 @@ static int check_level(lua_State *L, int index) {
     return luaL_error(L, "LOG_ARGUMENT: level must be debug, info, warn, or error");
 }
 
-static NameConfig *find_name(WsLogger *logger, const char *name) {
-    for (NameConfig *entry = logger->names; entry; entry = entry->next)
+static NameConfig *find_name(LogConfig *config, const char *name) {
+    for (NameConfig *entry = config->names; entry; entry = entry->next)
         if (!strcmp(entry->name, name)) return entry;
     return NULL;
 }
 
-/* Caller holds mutex; failure reports after unlocking, never longjmp in lock. */
-static NameConfig *ensure_name(WsLogger *logger, const char *name) {
-    NameConfig *entry = find_name(logger, name);
+static NameConfig *ensure_name(LogConfig *config, const char *name) {
+    NameConfig *entry = find_name(config, name);
     if (entry) return entry;
-    if (logger->name_count == LOG_CONFIG_MAX) return NULL;
+    if (config->name_count == LOG_CONFIG_MAX) return NULL;
     entry = calloc(1, sizeof *entry);
     if (!entry) return NULL;
     memcpy(entry->name, name, strlen(name) + 1);
     entry->level = -1;
-    entry->next = logger->names;
-    logger->names = entry;
-    ++logger->name_count;
+    entry->enabled = true;
+    entry->rate_limit = true;
+    entry->next = config->names;
+    config->names = entry;
+    ++config->name_count;
     return entry;
 }
 
-static void forget_empty_name(WsLogger *logger, const char *name) {
-    NameConfig **link = &logger->names;
-    while (*link) {
-        NameConfig *entry = *link;
-        if (!strcmp(entry->name, name)) {
-            if (entry->level < 0 && !entry->has_output) {
-                *link = entry->next;
-                free(entry);
-                --logger->name_count;
-            }
-            return;
-        }
-        link = &entry->next;
-    }
+static bool switched_on(LogConfig *config, const char *name) {
+    NameConfig *entry = find_name(config, name);
+    return config->enabled && (!entry || !(entry->mask & N_ENABLED) || entry->enabled);
 }
 
-static bool enabled(WsLogger *logger, const char *name, int level) {
-    NameConfig *entry = find_name(logger, name);
-    return level >= logger->level && (!entry || entry->level < 0 || level >= entry->level);
+static bool enabled(LogConfig *config, const char *name, int level) {
+    NameConfig *entry = find_name(config, name);
+    return switched_on(config, name) && level >= config->level &&
+           (!entry || !(entry->mask & N_LEVEL) || entry->level < 0 || level >= entry->level);
 }
 
-static Output *selected_output(WsLogger *logger, const char *name) {
-    NameConfig *entry = find_name(logger, name);
-    return entry && entry->has_output ? &entry->output : &logger->output;
+static Output *selected_output(LogConfig *config, const char *name) {
+    NameConfig *entry = find_name(config, name);
+    return entry && entry->has_output ? &entry->output : &config->output;
 }
 
 static int64_t period_bucket(time_t timestamp, Period period) {
@@ -445,23 +487,31 @@ static bool open_file(Output *output, char *error, size_t capacity) {
         close(fd);
         return false;
     }
-    output->file = fdopen(fd, "ab");
-    if (!output->file) { io_error(error, capacity, "create log stream"); close(fd); return false; }
+    if (!output->stream) {
+        output->stream = calloc(1, sizeof *output->stream);
+        if (!output->stream) { close(fd); snprintf(error, capacity, "OUT_OF_MEMORY: log stream"); return false; }
+        output->stream->refs = 1;
+    }
+    output->stream->file = fdopen(fd, "ab");
+    if (!output->stream->file) { io_error(error, capacity, "create log stream"); close(fd); return false; }
     /* Each record is flushed synchronously. An unbuffered owned stream also
      * prevents a partial write from being silently replayed by a later flush. */
-    if (setvbuf(output->file, NULL, _IONBF, 0)) {
+    if (setvbuf(output->stream->file, NULL, _IONBF, 0)) {
         snprintf(error, capacity, "LOG_IO: cannot configure log stream buffering");
-        fclose(output->file); output->file = NULL;
+        fclose(output->stream->file); output->stream->file = NULL;
         return false;
     }
-    output->bytes = (size_t)st.st_size;
-    output->bucket = period_bucket(output->bytes ? st.st_mtime : time(NULL), output->period);
+    output->stream->bytes = (size_t)st.st_size;
+    output->stream->bucket = period_bucket(output->stream->bytes ? st.st_mtime : time(NULL), output->period);
     return true;
 }
 
 static void close_output(Output *output) {
-    if (output->kind == OUT_FILE && output->file) fclose(output->file);
-    output->file = NULL;
+    if (output->stream && !--output->stream->refs) {
+        if (output->stream->file) fclose(output->stream->file);
+        free(output->stream);
+    }
+    output->stream = NULL;
 }
 
 static bool archive_path(const Output *output, unsigned index, char *path, size_t capacity) {
@@ -510,7 +560,7 @@ static bool prune_archives(const Output *output, char *error, size_t capacity) {
 }
 
 static bool rotate_file(Output *output, time_t now, char *error, size_t capacity) {
-    if (fflush(output->file)) { io_error(error, capacity, "flush before rotation"); return false; }
+    if (fflush(output->stream->file)) { io_error(error, capacity, "flush before rotation"); return false; }
     if (!prune_archives(output, error, capacity)) return false;
     char from[PATH_MAX], to[PATH_MAX];
     for (unsigned i = output->max_files; i > 1; --i) {
@@ -529,11 +579,11 @@ static bool rotate_file(Output *output, time_t now, char *error, size_t capacity
         changed = rename(output->filename, to) == 0;
     } else changed = unlink(output->filename) == 0;
     if (!changed) { io_error(error, capacity, "rotate active log file"); return false; }
-    FILE *old = output->file;
-    output->file = NULL;
+    FILE *old = output->stream->file;
+    output->stream->file = NULL;
     if (fclose(old) != 0) { io_error(error, capacity, "close rotated log file"); return false; }
     if (!open_file(output, error, capacity)) return false;
-    output->bucket = period_bucket(now, output->period);
+    output->stream->bucket = period_bucket(now, output->period);
     return true;
 }
 
@@ -567,19 +617,19 @@ static bool write_output(Output *output, const char *record, size_t length,
         return true;
     }
     if (output->kind == OUT_FILE) {
-        if (!output->file && !open_file(output, error, capacity)) return false;
+        if ((!output->stream || !output->stream->file) && !open_file(output, error, capacity)) return false;
         time_t now = time(NULL);
-        bool time_roll = output->period != PERIOD_NONE && output->bytes &&
-                         output->bucket != period_bucket(now, output->period);
-        bool size_roll = output->max_bytes && output->bytes &&
-                         (output->bytes >= output->max_bytes || length > output->max_bytes - output->bytes);
+        bool time_roll = output->period != PERIOD_NONE && output->stream->bytes &&
+                         output->stream->bucket != period_bucket(now, output->period);
+        bool size_roll = output->max_bytes && output->stream->bytes &&
+                         (output->stream->bytes >= output->max_bytes || length > output->max_bytes - output->stream->bytes);
         if ((time_roll || size_roll) && !rotate_file(output, now, error, capacity)) return false;
     }
-    FILE *file = output->file;
+    FILE *file = output->stream->file;
     errno = 0;
     size_t written = fwrite(record, 1, length, file);
     int write_errno = errno;
-    output->bytes += written;
+    output->stream->bytes += written;
     int flushed = fflush(file);
     int flush_errno = errno;
     if (written != length || flushed) {
@@ -760,114 +810,6 @@ static void render_format(Renderer *renderer, Buffer *buffer, const char *format
     }
 }
 
-static int log_write(lua_State *L) {
-    Binding *api = binding(L);
-    int level = (int)lua_tointeger(L, lua_upvalueindex(2));
-    const char *name = check_name(L, 1);
-    char format[LOG_FORMAT_MAX + 1];
-    RenderLimits limits;
-    pthread_mutex_lock(&api->logger->mutex);
-    bool emit = enabled(api->logger, name, level);
-    if (emit) {
-        memcpy(format, api->logger->format, sizeof format);
-        limits = api->logger->limits;
-    }
-    pthread_mutex_unlock(&api->logger->mutex);
-    if (!emit) { lua_pushboolean(L, 0); return 1; }
-    int count = lua_gettop(L);
-    if (count > 0 && (count - 1) % 2) return luaL_error(L, "LOG_ARGUMENT: expected field name/value pairs");
-    for (int i = 2; i <= count; i += 2) {
-        size_t length = 0;
-        const char *key = lua_type(L, i) == LUA_TSTRING ? lua_tolstring(L, i, &length) : NULL;
-        if (!key || !length) return luaL_error(L, "LOG_ARGUMENT: field names must be nonempty strings");
-    }
-    WsLogContext context = {.moduleid = "<unknown>", .file = "<unknown>"};
-    if (api->context_fn && !api->context_fn(L, api->context, &context))
-        return luaL_error(L, "LOG_ARGUMENT: caller context unavailable");
-    if (!context.moduleid) context.moduleid = "<unknown>";
-    if (!context.file) context.file = "<unknown>";
-    char coroutine[64];
-    coroutine_identity(L, &context, coroutine, sizeof coroutine);
-    Buffer fields = {.limit = limits.max_record_bytes - 1};
-    Renderer renderer = {.L = L, .buffer = &fields, .limits = &limits};
-    bool render_fields = format_has_fields(format);
-    for (int i = 2; render_fields && i <= count && !fields.truncated; i += 2) {
-        if (renderer.nodes >= limits.max_nodes) {
-            if (i != 2 && !renderer.exhausted) append_text(&fields, " ");
-            node_limit(&renderer);
-            break;
-        }
-        if (i != 2) append_text(&fields, " ");
-        size_t length;
-        const char *key = lua_tolstring(L, i, &length);
-        append_limited_string(&fields, key, length, false, limits.max_string_bytes);
-        append_text(&fields, "=");
-        render_value(&renderer, i + 1, 0);
-        if (renderer.exhausted) break;
-    }
-    Buffer record = {.limit = limits.max_record_bytes - 1};
-    render_format(&renderer, &record, format, name, level, &context, coroutine, &fields);
-    record.data[record.length++] = '\n';
-    char error[512];
-    pthread_mutex_lock(&api->logger->mutex);
-    bool ok = write_output(selected_output(api->logger, name), record.data, record.length, error, sizeof error);
-    pthread_mutex_unlock(&api->logger->mutex);
-    if (!ok) { lua_pushnil(L); lua_pushstring(L, error); return 2; }
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-static int api_set_format(lua_State *L) {
-    Binding *api = binding(L);
-    if (lua_type(L, 1) != LUA_TSTRING) return luaL_error(L, "LOG_FORMAT: format must be a string");
-    size_t length;
-    const char *format = lua_tolstring(L, 1, &length);
-    if (length > LOG_FORMAT_MAX || memchr(format, 0, length) || !valid_format(format, length))
-        return luaL_error(L, "LOG_FORMAT: invalid format/token or format exceeds 8192 bytes");
-    pthread_mutex_lock(&api->logger->mutex);
-    memcpy(api->logger->format, format, length);
-    api->logger->format[length] = 0;
-    pthread_mutex_unlock(&api->logger->mutex);
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-static int api_set_level(lua_State *L) {
-    Binding *api = binding(L);
-    int level = check_level(L, 1);
-    pthread_mutex_lock(&api->logger->mutex);
-    api->logger->level = level;
-    pthread_mutex_unlock(&api->logger->mutex);
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-static int api_set_name_level(lua_State *L) {
-    Binding *api = binding(L);
-    const char *name = check_name(L, 1);
-    int level = lua_isnoneornil(L, 2) ? -1 : check_level(L, 2);
-    pthread_mutex_lock(&api->logger->mutex);
-    NameConfig *entry = level < 0 ? find_name(api->logger, name) : ensure_name(api->logger, name);
-    if (entry) entry->level = level;
-    bool ok = level < 0 || entry;
-    if (level < 0) forget_empty_name(api->logger, name);
-    pthread_mutex_unlock(&api->logger->mutex);
-    if (!ok) return luaL_error(L, "OUT_OF_MEMORY: logger name configuration limit/allocation");
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-static int api_is_enabled(lua_State *L) {
-    Binding *api = binding(L);
-    const char *name = check_name(L, 1);
-    int level = check_level(L, 2);
-    pthread_mutex_lock(&api->logger->mutex);
-    bool result = enabled(api->logger, name, level);
-    pthread_mutex_unlock(&api->logger->mutex);
-    lua_pushboolean(L, result);
-    return 1;
-}
-
 static void raw_field(lua_State *L, int table, const char *name) {
     lua_pushstring(L, name);
     lua_rawget(L, table);
@@ -885,99 +827,6 @@ static const LimitSpec limit_specs[] = {
     {"max_nodes", 1, 4096, offsetof(RenderLimits, max_nodes)},
     {"max_record_bytes", 128, LOG_RECORD_MAX + 1, offsetof(RenderLimits, max_record_bytes)}
 };
-
-static int api_set_limits(lua_State *L) {
-    Binding *api = binding(L);
-    bool reset = lua_isnoneornil(L, 1);
-    bool supplied[sizeof limit_specs / sizeof limit_specs[0]] = {false};
-    size_t values[sizeof limit_specs / sizeof limit_specs[0]] = {0};
-    if (!reset) {
-        if (lua_type(L, 1) != LUA_TTABLE) return luaL_error(L, "LOG_ARGUMENT: limits must be a table or nil");
-        lua_pushnil(L);
-        while (lua_next(L, 1)) {
-            size_t length = 0;
-            const char *key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : NULL;
-            size_t index = 0;
-            for (; index < sizeof limit_specs / sizeof limit_specs[0]; ++index)
-                if (key && strlen(limit_specs[index].name) == length &&
-                    !memcmp(key, limit_specs[index].name, length)) break;
-            if (index == sizeof limit_specs / sizeof limit_specs[0])
-                return luaL_error(L, "LOG_ARGUMENT: unknown rendering limit");
-            const LimitSpec *spec = &limit_specs[index];
-            if (!lua_isinteger(L, -1) || lua_tointeger(L, -1) < 0 ||
-                (uintmax_t)lua_tointeger(L, -1) < spec->minimum ||
-                (uintmax_t)lua_tointeger(L, -1) > spec->maximum)
-                return luaL_error(L, "LOG_ARGUMENT: rendering limit %s is outside its integer range", spec->name);
-            supplied[index] = true;
-            values[index] = (size_t)lua_tointeger(L, -1);
-            lua_pop(L, 1);
-        }
-    }
-    /* Validate all options before touching the process configuration. Apply
-     * only supplied fields under the mutex, preserving concurrent updates to
-     * unrelated limits rather than committing a stale whole-struct snapshot. */
-    pthread_mutex_lock(&api->logger->mutex);
-    if (reset) api->logger->limits = default_limits;
-    else for (size_t i = 0; i < sizeof limit_specs / sizeof limit_specs[0]; ++i)
-        if (supplied[i]) {
-            size_t *field = (size_t *)((unsigned char *)&api->logger->limits + limit_specs[i].offset);
-            *field = values[i];
-        }
-    pthread_mutex_unlock(&api->logger->mutex);
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-static int api_get_limits(lua_State *L) {
-    Binding *api = binding(L);
-    pthread_mutex_lock(&api->logger->mutex);
-    RenderLimits limits = api->logger->limits;
-    pthread_mutex_unlock(&api->logger->mutex);
-    lua_createtable(L, 0, (int)(sizeof limit_specs / sizeof limit_specs[0]));
-    for (size_t i = 0; i < sizeof limit_specs / sizeof limit_specs[0]; ++i) {
-        const size_t *field = (const size_t *)((const unsigned char *)&limits + limit_specs[i].offset);
-        lua_pushinteger(L, (lua_Integer)*field);
-        lua_setfield(L, -2, limit_specs[i].name);
-    }
-    return 1;
-}
-
-static const char *option_string(lua_State *L, const char *key, const char *fallback) {
-    raw_field(L, 2, key);
-    if (lua_isnil(L, -1)) { lua_pop(L, 1); return fallback; }
-    if (lua_type(L, -1) != LUA_TSTRING) luaL_error(L, "LOG_ARGUMENT: %s must be a string", key);
-    size_t length;
-    const char *value = lua_tolstring(L, -1, &length);
-    if (!length || memchr(value, 0, length)) luaL_error(L, "LOG_ARGUMENT: invalid %s", key);
-    lua_pop(L, 1);
-    return value;
-}
-
-static size_t option_size(lua_State *L, const char *key, size_t fallback, size_t maximum) {
-    raw_field(L, 2, key);
-    if (lua_isnil(L, -1)) { lua_pop(L, 1); return fallback; }
-    if (!lua_isinteger(L, -1) || lua_tointeger(L, -1) < 0 ||
-        (uintmax_t)lua_tointeger(L, -1) > maximum)
-        luaL_error(L, "LOG_ARGUMENT: invalid nonnegative integer %s", key);
-    size_t value = (size_t)lua_tointeger(L, -1);
-    lua_pop(L, 1);
-    return value;
-}
-
-static void check_options(lua_State *L, OutputKind kind) {
-    lua_pushnil(L);
-    while (lua_next(L, 2)) {
-        size_t length = 0;
-        const char *key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &length) : NULL;
-        if (key && memchr(key, 0, length)) key = NULL;
-        bool valid = key && (!strcmp(key, "type") ||
-                     (kind == OUT_CONSOLE && !strcmp(key, "stream")) ||
-                     (kind == OUT_FILE && (!strcmp(key, "filename") || !strcmp(key, "max_bytes") ||
-                      !strcmp(key, "interval") || !strcmp(key, "max_files"))));
-        if (!valid) luaL_error(L, "LOG_ARGUMENT: unknown output option");
-        lua_pop(L, 1);
-    }
-}
 
 static bool canonical_filename(const char *filename, char *result, size_t capacity,
                                 char *error, size_t error_capacity) {
@@ -1033,19 +882,14 @@ static bool archive_overlap(const char *first, const char *second) {
     return true;
 }
 
-static bool conflicts(WsLogger *logger, const char *name, const Output *candidate) {
+static bool conflicts(LogConfig *config, const char *name, const Output *candidate) {
+    (void)name;
     if (candidate->kind != OUT_FILE) return false;
-    Output *own = selected_output(logger, name);
-    if (own != &logger->output && logger->output.kind == OUT_FILE &&
-        (archive_overlap(logger->output.filename, candidate->filename) ||
-         archive_overlap(candidate->filename, logger->output.filename))) return true;
-    /* Updating a fallback must still check all explicit routes. An ordinary
-     * new name does not own the fallback and cannot open its active path. */
-    if (strcmp(name, "default") && logger->output.kind == OUT_FILE &&
-        (archive_overlap(logger->output.filename, candidate->filename) ||
-         archive_overlap(candidate->filename, logger->output.filename))) return true;
-    for (NameConfig *entry = logger->names; entry; entry = entry->next) {
-        if (!entry->has_output || !strcmp(entry->name, name) || entry->output.kind != OUT_FILE) continue;
+    if (candidate != &config->output && config->output.kind == OUT_FILE &&
+        (archive_overlap(config->output.filename, candidate->filename) ||
+         archive_overlap(candidate->filename, config->output.filename))) return true;
+    for (NameConfig *entry = config->names; entry; entry = entry->next) {
+        if (!entry->has_output || &entry->output == candidate || entry->output.kind != OUT_FILE) continue;
         if (archive_overlap(entry->output.filename, candidate->filename) ||
             archive_overlap(candidate->filename, entry->output.filename)) return true;
     }
@@ -1053,105 +897,25 @@ static bool conflicts(WsLogger *logger, const char *name, const Output *candidat
 }
 
 static bool same_file(const Output *first, const Output *second) {
-    if (first->kind != OUT_FILE || second->kind != OUT_FILE || !first->file || !second->file) return false;
+    if (first->kind != OUT_FILE || second->kind != OUT_FILE || !first->stream || !second->stream || !first->stream->file || !second->stream->file) return false;
     struct stat a, b;
-    return !fstat(fileno(first->file), &a) && !fstat(fileno(second->file), &b) &&
+    return !fstat(fileno(first->stream->file), &a) && !fstat(fileno(second->stream->file), &b) &&
            a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-static bool inode_conflicts(WsLogger *logger, const char *name, const Output *candidate) {
-    if (strcmp(name, "default") && same_file(&logger->output, candidate)) return true;
-    for (NameConfig *entry = logger->names; entry; entry = entry->next)
-        if (entry->has_output && strcmp(entry->name, name) && same_file(&entry->output, candidate)) return true;
+static bool inode_conflicts(LogConfig *config, const char *name, const Output *candidate) {
+    (void)name;
+    if (candidate != &config->output && same_file(&config->output, candidate)) return true;
+    for (NameConfig *entry = config->names; entry; entry = entry->next)
+        if (entry->has_output && &entry->output != candidate && same_file(&entry->output, candidate)) return true;
     return false;
-}
-
-static int api_set_output(lua_State *L) {
-    Binding *api = binding(L);
-    const char *name = check_name(L, 1);
-    if (lua_isnoneornil(L, 2)) {
-        pthread_mutex_lock(&api->logger->mutex);
-        if (!strcmp(name, "default")) {
-            close_output(&api->logger->output);
-            api->logger->output = (Output){.kind = OUT_CONSOLE};
-        } else {
-            NameConfig *entry = find_name(api->logger, name);
-            if (entry && entry->has_output) {
-                close_output(&entry->output);
-                entry->has_output = false;
-                forget_empty_name(api->logger, name);
-            }
-        }
-        pthread_mutex_unlock(&api->logger->mutex);
-        lua_pushboolean(L, 1);
-        return 1;
-    }
-    if (lua_type(L, 2) != LUA_TTABLE) return luaL_error(L, "LOG_ARGUMENT: output options must be a table");
-    Output candidate = {0};
-    const char *type = option_string(L, "type", NULL);
-    if (!type || (strcmp(type, "console") && strcmp(type, "file")))
-        return luaL_error(L, "LOG_ARGUMENT: output type must be console or file");
-    candidate.kind = !strcmp(type, "file") ? OUT_FILE : OUT_CONSOLE;
-    check_options(L, candidate.kind);
-    char error[512] = {0};
-    if (candidate.kind == OUT_CONSOLE) {
-        const char *stream = option_string(L, "stream", "stderr");
-        if (strcmp(stream, "stderr") && strcmp(stream, "stdout"))
-            return luaL_error(L, "LOG_ARGUMENT: console stream must be stderr or stdout");
-        candidate.stdout_stream = !strcmp(stream, "stdout");
-    } else {
-        const char *filename = option_string(L, "filename", NULL);
-        if (!filename) return luaL_error(L, "LOG_ARGUMENT: file output needs filename");
-        /* Copy/resolve before any further allocating Lua operation: a GC
-         * finalizer may mutate the options table that currently roots it. */
-        if (!canonical_filename(filename, candidate.filename, sizeof candidate.filename, error, sizeof error))
-            return luaL_error(L, "%s", error);
-        candidate.max_bytes = option_size(L, "max_bytes", 10 * 1024 * 1024, SIZE_MAX);
-        candidate.max_files = (unsigned)option_size(L, "max_files", 7, 1000);
-        const char *interval = option_string(L, "interval", "day");
-        if (!strcmp(interval, "none")) candidate.period = PERIOD_NONE;
-        else if (!strcmp(interval, "hour")) candidate.period = PERIOD_HOUR;
-        else if (!strcmp(interval, "day")) candidate.period = PERIOD_DAY;
-        else return luaL_error(L, "LOG_ARGUMENT: interval must be none, hour, or day");
-    }
-    pthread_mutex_lock(&api->logger->mutex);
-    bool ok = !conflicts(api->logger, name, &candidate);
-    if (!ok) snprintf(error, sizeof error, "LOG_ARGUMENT: output filename/archive family overlaps another log route");
-    if (ok && candidate.kind == OUT_FILE) ok = open_file(&candidate, error, sizeof error);
-    if (ok && inode_conflicts(api->logger, name, &candidate)) {
-        ok = false;
-        snprintf(error, sizeof error, "LOG_ARGUMENT: output file aliases another log route");
-    }
-    NameConfig *entry = NULL;
-    if (ok && strcmp(name, "default")) {
-        entry = ensure_name(api->logger, name);
-        if (!entry) { ok = false; snprintf(error, sizeof error, "OUT_OF_MEMORY: logger name configuration limit/allocation"); }
-    }
-    if (ok && candidate.kind == OUT_FILE) ok = prune_archives(&candidate, error, sizeof error);
-    if (ok) {
-        if (entry) {
-            if (entry->has_output) close_output(&entry->output);
-            entry->output = candidate;
-            entry->has_output = true;
-        } else {
-            close_output(&api->logger->output);
-            api->logger->output = candidate;
-        }
-    } else {
-        close_output(&candidate);
-        forget_empty_name(api->logger, name);
-    }
-    pthread_mutex_unlock(&api->logger->mutex);
-    if (!ok) return luaL_error(L, "%s", error);
-    lua_pushboolean(L, 1);
-    return 1;
 }
 
 static bool flush_output(Output *output, char *error, size_t capacity) {
     /* Console log records use direct writes and have no pending logger
      * buffer. In particular do not flush unrelated host printf/Lua print. */
     if (output->kind == OUT_CONSOLE) return true;
-    FILE *file = output->file;
+    FILE *file = output->stream ? output->stream->file : NULL;
     if (!file) return true;
     errno = 0;
     int flushed = fflush(file);
@@ -1163,74 +927,4 @@ static bool flush_output(Output *output, char *error, size_t capacity) {
     return true;
 }
 
-static int api_flush(lua_State *L) {
-    Binding *api = binding(L);
-    bool all = lua_gettop(L) == 0;
-    const char *name = all ? "default" : check_name(L, 1);
-    char error[512];
-    pthread_mutex_lock(&api->logger->mutex);
-    bool ok;
-    if (all) {
-        ok = flush_output(&api->logger->output, error, sizeof error);
-        for (NameConfig *entry = api->logger->names; entry; entry = entry->next)
-            if (entry->has_output && !flush_output(&entry->output, error, sizeof error)) ok = false;
-    } else ok = flush_output(selected_output(api->logger, name), error, sizeof error);
-    pthread_mutex_unlock(&api->logger->mutex);
-    if (!ok) { lua_pushnil(L); lua_pushstring(L, error); return 2; }
-    lua_pushboolean(L, 1);
-    return 1;
-}
-
-WsLogger *ws_log_create(void) {
-    WsLogger *logger = calloc(1, sizeof *logger);
-    if (!logger) return NULL;
-    if (pthread_mutex_init(&logger->mutex, NULL)) { free(logger); return NULL; }
-    logger->level = 1;
-    logger->limits = default_limits;
-    memcpy(logger->format, default_format, sizeof default_format);
-    logger->output.kind = OUT_CONSOLE;
-    return logger;
-}
-
-void ws_log_destroy(WsLogger *logger) {
-    if (!logger) return;
-    close_output(&logger->output);
-    while (logger->names) {
-        NameConfig *entry = logger->names;
-        logger->names = entry->next;
-        if (entry->has_output) close_output(&entry->output);
-        free(entry);
-    }
-    pthread_mutex_destroy(&logger->mutex);
-    free(logger);
-}
-
-int ws_log_push_api(lua_State *L, WsLogger *logger, WsLogGuard guard,
-                    WsLogContextFn context_fn, void *context) {
-    static const luaL_Reg methods[] = {
-        {"set_format", api_set_format}, {"set_level", api_set_level},
-        {"set_name_level", api_set_name_level}, {"is_enabled", api_is_enabled},
-        {"set_output", api_set_output}, {"flush", api_flush},
-        {"set_limits", api_set_limits}, {"get_limits", api_get_limits},
-        {"debug", log_write}, {"info", log_write}, {"warn", log_write}, {"error", log_write},
-        {NULL, NULL}
-    };
-    lua_newtable(L);
-    int table_index = lua_gettop(L);
-    Binding *api = lua_newuserdatauv(L, sizeof *api, 0);
-    *api = (Binding){logger, guard, context_fn, context};
-    int api_index = lua_gettop(L);
-    for (const luaL_Reg *method = methods; method->name; ++method) {
-        lua_pushvalue(L, api_index);
-        lua_pushcclosure(L, method->func, 1);
-        lua_setfield(L, table_index, method->name);
-    }
-    for (int level = 0; level < 4; ++level) {
-        lua_pushvalue(L, api_index);
-        lua_pushinteger(L, level);
-        lua_pushcclosure(L, log_write, 2);
-        lua_setfield(L, table_index, levels[level]);
-    }
-    lua_pop(L, 1);
-    return 1;
-}
+#include "log_controls.inc"

@@ -1,7 +1,7 @@
 {
   "system": "Module 运行系统",
   "module": "ws.module",
-  "description": "当前 C 运行框架实际注册的 17 个 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。",
+  "description": "当前 C 运行框架实际注册的 17 个 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "module-self",
@@ -40,7 +40,7 @@
       ],
       "examples": [
         {
-          "title": "在启动任务中打印当前身份",
+          "title": "Lua兼容片段：在启动任务中打印当前身份",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        print(\"current instance:\", module.self())\n    end,\n}"
         }
@@ -159,12 +159,12 @@
       ],
       "examples": [
         {
-          "title": "客户端在启动任务中查询已就绪的 room#17",
+          "title": "Lua兼容片段：客户端在启动任务中查询已就绪的 room#17",
           "language": "lua",
           "code": "local module = require \"ws.module\"\n-- 前提：room#17 已启动并进入 READY。\nreturn {\n    init = function()\n        local ok, result = pcall(module.call, \"room#17\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"query failed:\", result)\n            return\n        end\n        print(\"query result:\", result)\n    end,\n}"
         },
         {
-          "title": "对应目标的处理器",
+          "title": "Lua兼容片段：对应目标的处理器",
           "language": "lua",
           "code": "return {\n    dispatch = function(command, id)\n        assert(command == \"query\", \"unknown command\")\n        return { id = id, online = true }\n    end,\n}"
         }
@@ -289,7 +289,7 @@
       ],
       "examples": [
         {
-          "title": "为一次组查询设置 100 ms 上限",
+          "title": "Lua兼容片段：为一次组查询设置 100 ms 上限",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local ok, value = pcall(module.call_timeout, 100, \"room\", \"lua\", \"query\", 42)\n        if not ok then\n            print(\"request failed or timed out:\", value)\n            return\n        end\n        print(value)\n    end,\n}"
         }
@@ -376,7 +376,7 @@
       ],
       "examples": [
         {
-          "title": "检查接纳结果",
+          "title": "Lua兼容片段：检查接纳结果",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local accepted, err = module.send(\"room#17\", \"lua\", \"notify\", {text = \"hello\"})\n        if not accepted then\n            print(\"not accepted:\", err)\n        end\n    end,\n}"
         }
@@ -433,7 +433,7 @@
       ],
       "examples": [
         {
-          "title": "等待 10 ms 后继续同一任务",
+          "title": "Lua兼容片段：等待 10 ms 后继续同一任务",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        print(\"before\")\n        module.sleep(10)\n        print(\"after\")\n    end,\n}"
         }
@@ -508,7 +508,7 @@
       ],
       "examples": [
         {
-          "title": "子任务保留本地 table 身份",
+          "title": "Lua兼容片段：子任务保留本地 table 身份",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local state = {done = false}\n        local id = module.spawn_child(function(s)\n            s.answer = 42\n            s.done = true\n        end, state)\n        while not state.done do module.sleep(0) end\n        print(id, state.answer)\n    end,\n}"
         }
@@ -585,7 +585,7 @@
       ],
       "examples": [
         {
-          "title": "启动并等待单例就绪",
+          "title": "Lua兼容片段：启动并等待单例就绪",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local name = module.start(\"config\")\n        while true do\n            local info = module.status(name)\n            if info.state == \"READY\" then break end\n            assert(info.state ~= \"FAILED\" and info.state ~= \"CLOSED\", info.state)\n            module.sleep(1)\n        end\n        print(\"ready:\", name)\n    end,\n}"
         }
@@ -695,7 +695,7 @@
       ],
       "examples": [
         {
-          "title": "创建指定编号及自动编号的 room",
+          "title": "Lua兼容片段：创建指定编号及自动编号的 room",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local exact = module.spawn(\"room\", {id = 17, args = {region = \"east\"}})\n        local automatic = module.spawn(\"room\", {args = {region = \"west\"}})\n        print(exact, automatic)\n    end,\n}"
         }
@@ -782,7 +782,7 @@
       ],
       "examples": [
         {
-          "title": "查看当前实例与精确 room 状态",
+          "title": "Lua兼容片段：查看当前实例与精确 room 状态",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local own = module.status()\n        print(own.name, own.state, own.incarnation)\n        local room = module.status(\"room#17\")\n        if room then print(room.state, room.active, room.queued) end\n    end,\n}"
         }
@@ -838,7 +838,7 @@
       ],
       "examples": [
         {
-          "title": "逐个查询 room 实例",
+          "title": "Lua兼容片段：逐个查询 room 实例",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        for _, name in ipairs(module.list(\"room\")) do\n            local info = module.status(name)\n            print(name, info.state)\n        end\n    end,\n}"
         }
@@ -900,7 +900,7 @@
       ],
       "examples": [
         {
-          "title": "停止 room#17 并等待排空",
+          "title": "Lua兼容片段：停止 room#17 并等待排空",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        assert(module.stop(\"room#17\"))\n        while module.status(\"room#17\").state ~= \"CLOSED\" do\n            module.sleep(1)\n        end\n        print(\"stopped\")\n    end,\n}"
         }
@@ -969,7 +969,7 @@
       ],
       "examples": [
         {
-          "title": "从管理 module 重建已停止的实例",
+          "title": "Lua兼容片段：从管理 module 重建已停止的实例",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.stop(\"room#17\")\n        while module.status(\"room#17\").state ~= \"CLOSED\" do module.sleep(1) end\n        local old = module.status(\"room#17\").incarnation\n        local name = module.restart(\"room#17\")\n        assert(module.status(name).incarnation ~= old)\n    end,\n}"
         }
@@ -1025,7 +1025,7 @@
       ],
       "examples": [
         {
-          "title": "由命令显式触发监督重建",
+          "title": "Lua兼容片段：由命令显式触发监督重建",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    dispatch = function(command)\n        if command == \"fatal\" then\n            module.fail(\"configuration loader cannot continue\")\n        end\n        return \"ok\"\n    end,\n}"
         }
@@ -1106,7 +1106,7 @@
       ],
       "examples": [
         {
-          "title": "登记一个最多4个在途任务的消费者",
+          "title": "Lua兼容片段：登记一个最多4个在途任务的消费者",
           "language": "lua",
           "code": "local module = require \"ws.module\"\n-- 启动配置中，该定义需设置 routing = {mode = \"pull\"}。\nlocal function handle(command, value)\n    assert(command == \"double\")\n    return value * 2\nend\nreturn {\n    init = function()\n        module.consume {protocol = \"lua\", handler = handle, max_inflight = 4}\n    end,\n}"
         }
@@ -1146,7 +1146,7 @@
       ],
       "examples": [
         {
-          "title": "暂停领取，并用本 VM 子任务恢复",
+          "title": "Lua兼容片段：暂停领取，并用本 VM 子任务恢复",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.spawn_child(function()\n            module.sleep(10)\n            module.resume_consumer()\n        end)\n    end,\n}"
         }
@@ -1185,7 +1185,7 @@
       ],
       "examples": [
         {
-          "title": "在当前实例任务中结束维护暂停",
+          "title": "Lua兼容片段：在当前实例任务中结束维护暂停",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.consume {handler = function(command) return command end}\n        module.pause_consumer()\n        module.sleep(10)\n        module.resume_consumer()\n    end,\n}"
         }
@@ -1249,7 +1249,7 @@
       ],
       "examples": [
         {
-          "title": "查看进程级计数",
+          "title": "Lua兼容片段：查看进程级计数",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local s = module.stats()\n        print(\"accepted\", s.messages_accepted, \"RPCs\", s.rpcs_started)\n        print(\"instances\", s.instances, \"live calls\", s.live_calls)\n    end,\n}"
         }

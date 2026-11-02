@@ -1,0 +1,38 @@
+# WS 示例
+
+所有业务源码与运行/测试配置使用 `.ws`；`package.wd` 继续保留框架规定的受限目录元数据格式，YAML、INI 与 Python 检查器使用各自格式。
+
+在仓库根目录先构建运行时和示例，再运行：
+
+```sh
+make
+python3 tools/build_examples.py
+build/bin/ws examples/demo/runtime.ws
+build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws
+python3 tests/test_examples.py
+```
+
+`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`，生产代在 `build/examples/<name>/current`。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
+
+`ws test --project examples/testing/modules --module app` 自动发现 `*.test.ws` 并构建到源码根的 `.ws-test/current`，不要求配置和手写文件清单。测试助手同样用 `.test.ws`，可以 `require "helper.test"` 互引；普通代码不能引用它们。`--config` 只在需要 runtime、fixture 或预算配置时提供，配置名使用 `ws.tests.ws`。默认只输出终端汇总，`--report-dir` 才生成 HTML/JSON。
+
+兼容手动构建流程时，`testing` 和 `test_loading` 还生成独立的 `build/examples/<name>-test/current`，使用 `ws build --test` 编译测试源码；`ws.tests.ws` 通过 `source_root` 选择该测试代，普通 `runtime.ws` 始终选择生产代。生产构建排除 `.test.ws` 和 `.gen.ws` 入口，静态依赖仍完整检查；生产运行时继续拒绝测试文件及 `ws.test`。
+
+| 示例 | 内容 | 运行入口 |
+| --- | --- | --- |
+| `demo` | 多实例路由、RPC、共享快照和协程等待 | `examples/demo/runtime.ws` |
+| `ws_language` | 泛型、WS类型、RPC与定向实例 | `examples/ws_language/runtime.ws` |
+| `logging` | 日志格式、名称、终端/文件输出 | `examples/logging/runtime.ws` |
+| `log_controls` | 限流、临时屏蔽及配置重载 | `examples/log_controls/runtime.ws` |
+| `config` | YAML/INI默认值覆盖、shared发布和watch | `examples/config/runtime.ws` |
+| `debugging` | 多进程调试与对象观察 | `examples/debugging/runtime.ws` |
+| `monitoring` | 持续工作负载供在线采集 | `examples/monitoring/runtime.ws` |
+| `testing` | 单元测试、mock、真实RPC和benchmark | `ws test/bench --project examples/testing/modules --config examples/testing/ws.tests.ws` |
+| `generation` | 显式发现生成脚本与文件输出 | `ws gen --project examples/generation/modules` |
+| `test_loading` | 编译、生产和测试环境的加载隔离 | `python3 examples/test_loading/run.py` |
+
+`config`、`debugging`、`monitoring` 是持续运行或观察类示例，可用 Ctrl+C 结束。调试支持原 `.ws` 的已映射行断点、栈和只读变量查看。可信 `.ws` 配置由控制面编译后执行，业务模块仍须先经过显式构建。`bad_sources` 和 `bad_*.ws` 是预期失败样例，不加入成功业务构建。
+
+`ws gen` 只在显式调用时运行 `*.gen.ws`。普通 build、test、run 和调试启动不自动执行生成工具；完整样例见 [generation](generation/README.md)。
+
+独立脚本示例见 [scripts](scripts/README.md)：`ws run examples/scripts/hello.ws -- Alice`。支持源码内 `--ws:gen` 命令，只有显式 `ws gen` 会执行；同目录可运行 `ws gen --project examples/scripts`。

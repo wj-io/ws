@@ -14,6 +14,19 @@ typedef int (*WsNativeRequire)(lua_State *L, const char *name, void *context);
 
 WsLoader *ws_loader_create(const char *root, const char *definition,
                            char *error, size_t error_capacity);
+/* Explicit generator environment: one .gen entry, ordinary same-owner/public
+ * helpers, no test sources, generator imports or ws native modules. */
+WsLoader *ws_loader_create_tool(const char *root,char *error,size_t error_capacity);
+/* Standalone script environment: one ordinary/gen entry, the same restricted
+ * imports and native API policy as the generator loader. Capture must already
+ * contain package.wd metadata (the run compiler can synthesize a root public). */
+WsLoader *ws_loader_create_script(const char *root,char *error,size_t error_capacity);
+/* Read-only source-project metadata query. Returns 0 on success, 1 on failure.
+ * Outputs are caller-owned buffers; public owner and root directory are "". */
+int ws_loader_project_package(const char *project,const char *relative_ws,
+                             char *owner,size_t owner_capacity,
+                             char *package_directory,size_t directory_capacity,
+                             char *error,size_t error_capacity);
 void ws_loader_destroy(WsLoader *loader);
 void ws_loader_set_native(WsLoader *loader, WsNativeRequire resolver,
                           void *context);
@@ -36,8 +49,27 @@ const char *ws_loader_root(const WsLoader *loader);
  * The borrowed string lives until loader destruction; NULL means unknown.
  * Read-only, does not allocate or call Lua. */
 const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag);
+/* Immutable captured Lua source, by exact chunk tag or root-relative path.
+ * Borrowed bytes (not necessarily UTF-8), with explicit length; NULL and zero
+ * length for unknown/declaration sources. No filesystem reads or Lua calls.
+ * Valid until loader destruction. Never changes a source's import permission. */
+const char *ws_loader_source_content(const WsLoader *loader, const char *path_or_tag,
+                                      size_t *length);
 size_t ws_loader_source_count(const WsLoader *loader);
 size_t ws_loader_source_bytes(const WsLoader *loader);
+
+/* Read-only WS provenance. All returned storage belongs to this loader's
+ * immutable capture. These display identities never grant import permission.
+ * Unknown lines map to zero. Legacy Lua sources retain their original path,
+ * content and line numbers. No filesystem reads, allocation or Lua callbacks. */
+const char *ws_loader_executable_path(const WsLoader *loader, const char *path_or_tag);
+const char *ws_loader_display_path(const WsLoader *loader, const char *path_or_tag);
+const char *ws_loader_display_relative(const WsLoader *loader, const char *path_or_tag);
+const char *ws_loader_display_content(const WsLoader *loader, const char *path_or_tag, size_t *length);
+int ws_loader_display_line(const WsLoader *loader, const char *path_or_tag, int generated_line);
+int ws_loader_has_source_map(const WsLoader *loader, const char *path_or_tag);
+int ws_loader_source_line_exists(const WsLoader *loader, const char *path_or_tag, int source_line);
+int ws_loader_compiler_binding(const WsLoader *loader, const char *path_or_tag, int generated_line, const char *name);
 
 /* Test planning metadata. Owner is borrowed until loader destruction; public,
  * declaration, missing and invalid paths have no private owner. Fingerprint is

@@ -4,4 +4,12 @@
 *.a
 .DS_Store
 __pycache__/
+.ws-test/
+.ws-gen/
+.ws-run/
 /patches/
+!.luarc.json
+!.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json

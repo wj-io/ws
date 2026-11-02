@@ -21,7 +21,7 @@ class TestingEdges(unittest.TestCase):
         self.directory = Path(self.temporary.name)
         self.addCleanup(self.temporary.cleanup)
         for name in ("app", "config", "__ws_test_driver"):
-            self.write(f"modules/{name}/package.lua", f'return {{module="{name}"}}\n')
+            self.write(f"modules/{name}/package.wd", f'return {{module="{name}"}}\n')
             self.write(f"modules/{name}/main.lua", "return {}\n")
         self.runtime()
         self.manifest()
@@ -37,7 +37,7 @@ class TestingEdges(unittest.TestCase):
                    'app={entry_script="app/main.lua"},config={entry_script="config/main.lua"'
                    + config_options + '}},shared=' + shared + ',start={}}\n')
 
-    def manifest(self, entry: str = '{file="app/tests.lua",mode="unit"}') -> None:
+    def manifest(self, entry: str = '{file="app/suite.test.lua",mode="unit"}') -> None:
         self.write("ws.test.lua", 'return {runtime="runtime.lua",defaults={'
                    'collect_timeout_ms=5000,boot_timeout_ms=1000,timeout_ms=1000,'
                    'cleanup_timeout_ms=600},files={' + entry + '}}\n')
@@ -57,11 +57,11 @@ class TestingEdges(unittest.TestCase):
         self.write("modules/config/main.lua", '''local shared=require "ws.shared"
 return {init=function() shared.writer("values"):publish({nested={answer=42}},0) end}
 ''')
-        self.manifest('{file="app/tests.lua",mode="unit",start={{name="config"}}}')
+        self.manifest('{file="app/suite.test.lua",mode="unit",start={{name="config"}}}')
 
     def test_snapshot_and_view_retention_are_detected(self) -> None:
         self.shared_fixture()
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 local shared=require "ws.shared"
 local keep={}
 return test.suite{name="leases",cases={
@@ -87,16 +87,16 @@ return {init=function()
  print("RESTART_BECAME_READY")
 end}
 ''')
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="boot",cases={test.case("must not run",function() print("BODY_AFTER_BOOT_ERROR") end)}}
 ''')
-        self.manifest('{file="app/tests.lua",mode="unit",start={{name="config"}}}')
+        self.manifest('{file="app/suite.test.lua",mode="unit",start={{name="config"}}}')
         output = self.assert_exit(self.run_ws(), 1)
         self.assertIn("ERROR", output)
         self.assertNotIn("BODY_AFTER_BOOT_ERROR", output)
 
     def test_close_and_finalizer_failures_are_reported(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 local module=require "ws.module"
 local keep={}
 return test.suite{name="close",cases={
@@ -120,7 +120,7 @@ return test.suite{name="close",cases={
         self.assertIn("CLOSE_EDGE", full)
 
     def test_handled_business_warning_is_not_a_finalizer_failure(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="warnings",cases={test.case("handled",function()
  warn("error in handled request; business recovered")
 end)}}
@@ -128,7 +128,7 @@ end)}}
         self.assert_exit(self.run_ws(), 0)
 
     def test_cleanup_cpu_loop_is_bounded_and_next_case_runs(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="cleanup",after_each=function(t)
  if t.hang then while true do end end
 end,cases={test.case("hang",function(t) t.hang=true end),
@@ -139,7 +139,7 @@ test.case("next",function() print("NEXT_AFTER_CLEANUP_TIMEOUT") end)}}
         self.assertIn("NEXT_AFTER_CLEANUP_TIMEOUT", output)
 
     def test_ordinary_coroutine_profile_exports_valid_structure(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 local function work(n) local total=0;for i=1,n do total=total+i end;return total end
 return test.suite{name="coroutines",cases={test.case("nested",function(t)
  local child=coroutine.create(function() coroutine.yield(work(10000));return work(10000) end)
@@ -162,7 +162,7 @@ end)}}
             self.assertLess(item["frame"], len(profile["frames"]))
 
     def test_source_change_after_plan_is_not_silently_accepted(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 local sum=0;for i=1,100000000 do sum=sum+i end
 return test.suite{name="source",cases={test.case("one",function(t) t:truthy(sum>0) end)}}
 ''')
@@ -180,7 +180,7 @@ return test.suite{name="source",cases={test.case("one",function(t) t:truthy(sum>
         self.assertIn("SOURCE_CHANGED", output)
 
     def test_report_write_failure_returns_infrastructure_error(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="report",cases={test.case("one",function() end)}}
 ''')
         self.write("not-a-directory", "occupied\n")
@@ -188,7 +188,7 @@ return test.suite{name="report",cases={test.case("one",function() end)}}
         self.assertIn("REPORT", output)
 
     def test_profile_without_report_does_not_write_files(self) -> None:
-        self.write("modules/app/tests.lua", '''local test=require "ws.test"
+        self.write("modules/app/suite.test.lua", '''local test=require "ws.test"
 return test.suite{name="no report",cases={test.case("one",function(t)
  local sum=0;for i=1,20000 do sum=sum+i end;t:truthy(sum>0)
 end)}}
@@ -204,10 +204,10 @@ end)}}
             "ws_version", "lua_base", "vm_build_id", "vm_abi", "host_abi", "compiler_abi")}
         environment.update(schema_version=1, cpu_model=cpu, worker_count=1, profile="off", random_seed=1,
                            ws_binary_fingerprint=version)
-        scenario = dict(file="app/tests.lua", mode="unit", config_fingerprint="configuration", dataset_fingerprint="data",
+        scenario = dict(file="app/suite.test.lua", mode="unit", config_fingerprint="configuration", dataset_fingerprint="data",
                         random_seed=1, kind="micro", warmup_ms=0, measure_ms=10, concurrency=1)
         report = dict(schema_version=1, environment=environment, results=[
-            dict(id=f"app/tests.lua::bench::one [repeat={index}]", status="PASS", scenario=scenario,
+            dict(id=f"app/suite.test.lua::bench::one [repeat={index}]", status="PASS", scenario=scenario,
                  benchmark=dict(kind="micro", ns_per_op=value, operations=1000, ops_per_second=1e9/value))
             for index, value in enumerate(values, 1)])
         self.write(f"{name}/summary.json", json.dumps(report, ensure_ascii=False))

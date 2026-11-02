@@ -1,0 +1,604 @@
+{
+  "system": "日志管理系统",
+  "module": "ws log 与 admin control",
+  "description": "本机日志管理命令与内部短控制接口；与业务 ws.log 使用同一校验和进程级配置，支持采集中并行管理。",
+  "entries": [
+    {
+      "id": "admin-log-query",
+      "name": "ws log status / config / file-status",
+      "signature": "ws log --socket PATH status|config|file-status",
+      "category": "命令行",
+      "summary": "查询日志统计、有效配置或文件重载状态。",
+      "description": [
+        "前提：ws 已使用 --admin-socket PATH 启动。status 返回 ws.log.status 统计；config 返回 ws.log.get_config 的合并配置和 runtime_overrides。",
+        "file-status 返回 configured；配置过日志文件时还包含 path、watch_ms、reloads、failures、last_error（存在错误才有）。查询不修改文件、规则或日志等级。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "description": "目标进程启动时 --admin-socket 指定的本机 socket；必须可写、未超过 sockaddr_un.sun_path 容量。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout",
+          "type": "JSON object",
+          "description": "成功 {\"ok\":true,\"result\":...}；服务拒绝为 {\"ok\":false,\"error\":\"...\"}。CLI 本地参数/文件/传输失败可能只有 stderr。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：操作完成；2：参数、配置读取、传输、服务拒绝或输出失败。响应完成表示该次日志配置/规则操作已经执行，不仅是 MQ 接纳。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。",
+        "JSON保留有效UTF-8；非法UTF-8字节按\\u00XX形式显示。此查询用于观察配置，不承诺任意二进制字符串经JSON文本回灌后字节不变。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "build/bin/ws log --socket /tmp/ws-app.sock status\nbuild/bin/ws log --socket /tmp/ws-app.sock config\nbuild/bin/ws log --socket /tmp/ws-app.sock file-status"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log-switch",
+      "name": "ws log enable / disable / level",
+      "signature": "ws log --socket PATH enable|disable [--name NAME]\nws log --socket PATH level debug|info|warn|error|inherit [--name NAME]",
+      "category": "命令行",
+      "summary": "在进程运行期间切换日志开关和等级。",
+      "description": [
+        "不带 --name 修改总开关或总等级；带 --name 修改指定日志名覆盖，包括空字符串表示默认日志名。总开关/等级与名称级配置同时参与过滤。",
+        "level inherit 只允许与 --name 一起使用，用来清除指定名称等级覆盖。enable/disable 设置运行时覆盖；改动影响本进程全部 module VM。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "description": "目标进程启动时 --admin-socket 指定的本机 socket；必须可写、未超过 sockaddr_un.sun_path 容量。",
+          "required": true
+        },
+        {
+          "name": "--name NAME",
+          "type": "string",
+          "description": "精确日志名；空字符串选择默认日志名。",
+          "required": false,
+          "default": "不指定，操作全局"
+        },
+        {
+          "name": "level",
+          "type": "debug | info | warn | error | inherit",
+          "description": "level 命令的必填位置参数；inherit 仅用于名称等级。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout",
+          "type": "JSON object",
+          "description": "成功 {\"ok\":true,\"result\":...}；服务拒绝为 {\"ok\":false,\"error\":\"...\"}。CLI 本地参数/文件/传输失败可能只有 stderr。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：操作完成；2：参数、配置读取、传输、服务拒绝或输出失败。响应完成表示该次日志配置/规则操作已经执行，不仅是 MQ 接纳。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。",
+        "设置产生进程内 runtime overlay，不改配置文件；文件重载后覆盖继续生效，使用 ws log reset 清除。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "build/bin/ws log --socket /tmp/ws-app.sock disable --name noisy\nbuild/bin/ws log --socket /tmp/ws-app.sock level warn\nbuild/bin/ws log --socket /tmp/ws-app.sock level inherit --name noisy"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log-mute",
+      "name": "ws log mute / unmute / mutes",
+      "signature": "ws log --socket PATH mute --duration-ms N [--name NAME] [--module INSTANCE] [--file RELATIVE_PATH] [--line N] [--level LEVEL]\nws log --socket PATH unmute --id N\nws log --socket PATH mutes",
+      "category": "命令行",
+      "summary": "立即屏蔽匹配位置的日志，持续指定时长后自动恢复。",
+      "description": [
+        "mute 对已给定的规则条件进行精确 AND 匹配；全部条件省略时在本次时长内屏蔽所有普通业务日志。level 精确匹配单个等级，不表示以上等级。module 使用实际实例全名，例如 room#17；file 使用日志上下文中的受控源文件名。",
+        "mute 的 result 为正整数规则 id；unmute 的 result 为布尔值（已经到期/移除则 false）；mutes 的 result 为当前规则集合，每项 id、remaining_ms、rule。规则随进程退出消失，不会持久化。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "description": "目标进程启动时 --admin-socket 指定的本机 socket；必须可写、未超过 sockaddr_un.sun_path 容量。",
+          "required": true
+        },
+        {
+          "name": "--duration-ms N",
+          "type": "integer ms",
+          "description": "mute 必填；1..86400000 毫秒，使用单调时间。",
+          "required": true
+        },
+        {
+          "name": "--name NAME",
+          "type": "string",
+          "description": "精确日志名；空字符串是默认日志名。",
+          "required": false,
+          "default": "不限日志名"
+        },
+        {
+          "name": "--module INSTANCE",
+          "type": "string",
+          "description": "实际 module 实例全名。",
+          "required": false,
+          "default": "不限实例"
+        },
+        {
+          "name": "--file RELATIVE_PATH",
+          "type": "string",
+          "description": "与日志上下文 file 完全一致。",
+          "required": false,
+          "default": "不限文件"
+        },
+        {
+          "name": "--line N",
+          "type": "integer",
+          "description": "1..INT_MAX 的代码行号，独立参与匹配。",
+          "required": false,
+          "default": "不限行号"
+        },
+        {
+          "name": "--level LEVEL",
+          "type": "debug | info | warn | error",
+          "description": "精确等级。",
+          "required": false,
+          "default": "不限等级"
+        },
+        {
+          "name": "--id N",
+          "type": "integer",
+          "description": "unmute 必填；1..2^63-1 的规则 id。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout",
+          "type": "JSON object",
+          "description": "成功 {\"ok\":true,\"result\":...}；服务拒绝为 {\"ok\":false,\"error\":\"...\"}。CLI 本地参数/文件/传输失败可能只有 stderr。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：操作完成；2：参数、配置读取、传输、服务拒绝或输出失败。响应完成表示该次日志配置/规则操作已经执行，不仅是 MQ 接纳。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。",
+        "最多 256 个未到期规则；过期规则自动清除。该功能没有预约时间和周期任务。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "build/bin/ws log --socket /tmp/ws-app.sock mute --duration-ms 60000 --name noisy --module room#17\n# 从返回的 result 取得 ID\nbuild/bin/ws log --socket /tmp/ws-app.sock mutes\nbuild/bin/ws log --socket /tmp/ws-app.sock unmute --id 1"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log-configure",
+      "name": "ws log configure",
+      "signature": "ws log --socket PATH configure --file CONFIG.yaml|CONFIG.yml|CONFIG.ini",
+      "category": "命令行",
+      "summary": "读取数据配置文件并提交日志运行时配置补丁。",
+      "description": [
+        "文件在执行 CLI 的机器上安全读取，按扩展名选择 YAML/INI，通过 ws.conf 数据解析器解析；不执行 Lua 配置脚本。配置结构与 ws.log.configure 相同。",
+        "CLI 将普通配置表复制进 8 KiB 请求并发送。服务端验证并预打开输出资源后一次提交；错误保留原配置。此命令写入 runtime overlay，不替换服务启动时的日志文件 baseline，也不会把 CLI 文件注册为 watcher。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "description": "目标进程启动时 --admin-socket 指定的本机 socket；必须可写、未超过 sockaddr_un.sun_path 容量。",
+          "required": true
+        },
+        {
+          "name": "--file CONFIG",
+          "type": "path",
+          "description": "CLI 工作目录相对或绝对路径，realpath 后读取；必填，支持 .yaml/.yml/.ini。配置参数与 ws.log.configure 一致。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout",
+          "type": "JSON object",
+          "description": "成功 {\"ok\":true,\"result\":...}；服务拒绝为 {\"ok\":false,\"error\":\"...\"}。CLI 本地参数/文件/传输失败可能只有 stderr。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：操作完成；2：参数、配置读取、传输、服务拒绝或输出失败。响应完成表示该次日志配置/规则操作已经执行，不仅是 MQ 接纳。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        },
+        {
+          "code": "LOG_CONFIG_FILE / configuration parse failure",
+          "description": "文件不存在、扩展名/数据无效或控制内存上限耗尽；发送前退出 2。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "# patch.yaml:\n# level: warn\n# names:\n#   noisy:\n#     enabled: false\nbuild/bin/ws log --socket /tmp/ws-app.sock configure --file patch.yaml"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log-reload-reset",
+      "name": "ws log reload / reset / flush",
+      "signature": "ws log --socket PATH reload|reset|flush",
+      "category": "命令行",
+      "summary": "重新读取启动日志文件、清除运行时覆盖或刷新输出。",
+      "description": [
+        "reload 同步重新读取 --log-config 的文件并更新 baseline；保留 runtime overlay。未配置文件则返回错误。result 为文件控制器状态。",
+        "reset 清除运行时配置覆盖，恢复最近有效 baseline 和框架默认值；不移除独立的临时 mute 规则。flush 刷新输出；result 为 true，输出 I/O 失败返回 ok=false。"
+      ],
+      "params": [
+        {
+          "name": "--socket PATH",
+          "type": "Unix socket path",
+          "description": "目标进程启动时 --admin-socket 指定的本机 socket；必须可写、未超过 sockaddr_un.sun_path 容量。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout",
+          "type": "JSON object",
+          "description": "成功 {\"ok\":true,\"result\":...}；服务拒绝为 {\"ok\":false,\"error\":\"...\"}。CLI 本地参数/文件/传输失败可能只有 stderr。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0：操作完成；2：参数、配置读取、传输、服务拒绝或输出失败。响应完成表示该次日志配置/规则操作已经执行，不仅是 MQ 接纳。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        },
+        {
+          "code": "LOG_CONFIG_NOT_CONFIGURED / parse or validation error",
+          "description": "reload 没有关联文件，或候选文件读取/校验失败；上一个有效 baseline 保留。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "build/bin/ws log --socket /tmp/ws-app.sock reload\nbuild/bin/ws log --socket /tmp/ws-app.sock reset\nbuild/bin/ws log --socket /tmp/ws-app.sock flush"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log-help",
+      "name": "ws log --help",
+      "signature": "ws log --help | ws log -h",
+      "category": "命令行",
+      "summary": "显示日志管理子命令和参数。",
+      "description": [
+        "不需要连接运行中的 ws。帮助输出到 stdout，不生成报告或修改配置。"
+      ],
+      "params": [
+        {
+          "name": "--help / -h",
+          "type": "flag",
+          "description": "显示帮助。",
+          "required": false,
+          "default": "不显示"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "业务 API 为 ws.log；ws log 是独立客户端命令，不在业务 VM 运行。"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "build/bin/ws log --help"
+        }
+      ],
+      "source": "src/diagnostics/monitor.c",
+      "language": "Shell",
+      "status": "implemented"
+    },
+    {
+      "id": "c-monitor-control",
+      "name": "WsMonitorControl",
+      "signature": "int (*WsMonitorControl)(void *context, lua_State *output, int request_index)",
+      "category": "内部C接口",
+      "summary": "内部短命令处理回调。",
+      "description": [
+        "调用发生在保护的 Lua C 边界内；成功推入一个独立普通响应表并返回 1，约定 {ok=true,result=...}。抛错由 monitor 捕获后转换为 {ok=false,error=...}。"
+      ],
+      "params": [
+        {
+          "name": "context",
+          "type": "void *",
+          "description": "调用方借用的上下文；不由 monitor 释放。",
+          "required": true
+        },
+        {
+          "name": "output",
+          "type": "lua_State *",
+          "description": "monitor 拥有的有界控制 Lua state，仅 owner 线程。",
+          "required": true
+        },
+        {
+          "name": "request_index",
+          "type": "int",
+          "description": "输入普通请求表的绝对索引，含 action=\"log\" 和 op/具体参数。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result_count",
+          "type": "int",
+          "description": "必须为 1，栈顶是普通响应 table。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua error / OOM / invalid result",
+          "description": "单独拒绝该控制请求；不终止业务或正在进行的性能采集。"
+        }
+      ],
+      "notes": [
+        "不得 yield、跨线程调用或保留请求/响应中的 Lua 值。该内部 ABI 不承诺稳定。"
+      ],
+      "examples": [
+        {
+          "title": "内部集成",
+          "language": "c",
+          "code": "static int control(void *ctx,lua_State *L,int request) {\n    return ws_log_control(L,ctx,request);\n}"
+        }
+      ],
+      "source": "src/diagnostics/monitor.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-monitor-poll-control",
+      "name": "ws_monitor_poll_control",
+      "signature": "void ws_monitor_poll_control(WsMonitor *monitor, void *context, WsMonitorStart start, WsMonitorFinish finish, WsMonitorControl control)",
+      "category": "内部C接口",
+      "summary": "在安全点同时处理短命令和单个性能采集。",
+      "description": [
+        "非阻塞接受/轮询最多 8 个 bounded clients，每个独立解析/输出状态；最多一个 collector，第二个性能请求明确拒绝 ADMIN_BUSY。短命令不会排在整个采集时长之后。",
+        "兼容旧 profile 协议；短命令 action=\"log\" 转交 control。每条连接只完成一个请求；客户端断开时释放本连接；采集客户端断开会先结束它的 collector。"
+      ],
+      "params": [
+        {
+          "name": "monitor",
+          "type": "WsMonitor * | NULL",
+          "description": "owner 线程持有的控制器，NULL 是无操作。",
+          "required": true
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "description": "借用回调上下文。",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "WsMonitorStart",
+          "description": "采集启动回调。",
+          "required": true
+        },
+        {
+          "name": "finish",
+          "type": "WsMonitorFinish",
+          "description": "采集结束并输出回调。",
+          "required": true
+        },
+        {
+          "name": "control",
+          "type": "WsMonitorControl | NULL",
+          "description": "短命令回调；NULL 时短命令返回 ADMIN_CONTROL_UNAVAILABLE。",
+          "required": true
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "ADMIN_BUSY / invalid request / callback error",
+          "description": "单独回复拒绝或关闭失败连接；其余客户端继续轮询。"
+        }
+      ],
+      "notes": [
+        "本机 owner 线程在 scheduler/COUNT 安全点执行，不跨线程读取 Lua；不会给业务发送 MQ，也不会创建业务 VM。所有值均为复制后的普通数据。",
+        "同一 admin socket 最多处理 8 个有界客户端、同时只允许一个性能采集；短日志命令可以在性能采集中执行。请求 8 KiB，每个客户端控制 Lua state 和响应各上限 4 MiB；读取请求超时 5 秒、输出超时 10 秒。",
+        "原生阻塞调用无法返回安全点时，命令等待至超时。管理入口与连接不会延长已完成应用的生命周期。0600 权限面向本机相同用户，不提供 TCP 远程管理。",
+        "控制器和所有 Lua state 的生命周期由 ws_monitor_create/destroy 管理；必须与业务运行 owner 线程一致。不得重入。"
+      ],
+      "examples": [
+        {
+          "title": "内部集成",
+          "language": "c",
+          "code": "ws_monitor_poll_control(m,rt,start_profile,finish_profile,handle_control);"
+        }
+      ],
+      "source": "src/diagnostics/monitor.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-log-main",
+      "name": "ws_log_main",
+      "signature": "int ws_log_main(int argc, char **argv)",
+      "category": "内部C接口",
+      "summary": "执行独立日志管理 CLI。",
+      "description": [
+        "参数中不包含前面的 ws log；通过普通数据协议连接 admin socket，不执行用户 Lua 脚本。函数拥有临时控制 state、请求和连接，返回前全部释放。"
+      ],
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "description": "参数数量。",
+          "required": true
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "description": "借用参数数组，格式同 ws log 帮助。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "int",
+          "description": "0 成功；2 参数/解析/传输/服务拒绝/输出失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid ws log command/options",
+          "description": "命令缺参数、选项不属于此命令或整数不在规定范围，连接前退出 2。"
+        },
+        {
+          "code": "LOG_CONNECT / LOG_PROTOCOL",
+          "description": "连接或有界请求/响应失败；客户端整体传输 deadline 为 10 秒；超时无法证明该次修改未执行，先查询状态再决定后续操作。"
+        },
+        {
+          "code": "LOG_ARGUMENT / LOG_LIMIT / OUT_OF_MEMORY",
+          "description": "服务端校验/资源失败，返回 ok=false；非法配置不会替换此前有效配置。"
+        }
+      ],
+      "notes": [
+        "内部函数，不应从业务 VM 调用；输出 JSON 到 stdout，客户端本地诊断到 stderr。"
+      ],
+      "examples": [
+        {
+          "title": "内部集成",
+          "language": "c",
+          "code": "return ws_log_main(argc - 2, argv + 2);"
+        }
+      ],
+      "source": "src/diagnostics/monitor.h",
+      "language": "C",
+      "status": "internal"
+    }
+  ]
+}

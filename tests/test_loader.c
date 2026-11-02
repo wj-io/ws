@@ -118,11 +118,11 @@ static void make_fixture(const char *root) {
     directory(root, "common");
     directory(root, "common/owned");
     directory(root, "unknown");
-    write_file(root, "a/package.lua", "-- directory owner\nreturn { module = 'a', }\n");
-    write_file(root, "b/package.lua", "return {module=\"b\"}\n");
-    write_file(root, "common/package.lua", "return { public = true }\n");
-    write_file(root, "a/public/package.lua", "return {public=true}\n");
-    write_file(root, "common/owned/package.lua", "return {module='b'}\n");
+    write_file(root, "a/package.wd", "-- directory owner\nreturn { module = 'a', }\n");
+    write_file(root, "b/package.wd", "return {module=\"b\"}\n");
+    write_file(root, "common/package.wd", "return { public = true }\n");
+    write_file(root, "a/public/package.wd", "return {public=true}\n");
+    write_file(root, "common/owned/package.wd", "return {module='b'}\n");
     write_file(root, "a/logic/calculate.lua", "return { value = 17 }\n");
     write_file(root, "a/secret.lua", "return { value = 'private-a' }\n");
     write_file(root, "a/later.lua", "return { value = 'captured-v1' }\n");
@@ -225,7 +225,7 @@ static void test_runtime_capture(void) {
 
     write_file(root, "a/later.lua", "return {value='disk-v2'}\n");
     write_file(root, "a/added.lua", "return {value='new-disk-file'}\n");
-    write_file(root, "a/package.lua", "return {public=true}\n");
+    write_file(root, "a/package.wd", "return {public=true}\n");
     function(L, "later");
     CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
     CHECK(strcmp(lua_tostring(L, -1), "captured-v1") == 0);
@@ -278,7 +278,7 @@ static void test_invalid_declarations(void) {
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         char root[] = "/tmp/ws-loader-invalid-XXXXXX";
         CHECK(mkdtemp(root) != NULL);
-        write_file(root, "package.lua", invalid[i]);
+        write_file(root, "package.wd", invalid[i]);
         write_file(root, "main.lua", "return {}\n");
         char error[1024];
         WsLoader *loader = ws_loader_create(root, "a", error, sizeof(error));
@@ -321,24 +321,24 @@ static void test_production_test_sources_forbidden(void) {
     CHECK(mkdtemp(root) != NULL);
     directory(root, "a");
     directory(root, "ws");
-    write_file(root, "a/package.lua", "return {module='a'}\n");
-    write_file(root, "ws/package.lua", "return {public=true}\n");
-    write_file(root, "a/unsafe_test.lua", "_G.forbidden_test_executed=true; error('TEST_FILE_EXECUTED')\n");
+    write_file(root, "a/package.wd", "return {module='a'}\n");
+    write_file(root, "ws/package.wd", "return {public=true}\n");
+    write_file(root, "a/unsafe.test.lua", "_G.forbidden_test_executed=true; error('TEST_FILE_EXECUTED')\n");
     write_file(root, "a/plain.lua", "_G.plain_runs=(_G.plain_runs or 0)+1; return {safe=true}\n");
-    write_file(root, "a/indirect.lua", "return require 'unsafe_test'\n");
+    write_file(root, "a/indirect.lua", "return require 'unsafe.test'\n");
     write_file(root, "ws/test.lua", "_G.forbidden_test_executed=true; return {}\n");
     write_file(root, "a/main.lua",
         "local plain=require 'plain'\n"
-        "return {direct=function() return require 'unsafe_test' end,\n"
+        "return {direct=function() return require 'unsafe.test' end,\n"
         " indirect=function() return require 'indirect' end,\n"
         " target_alias=function() return require 'safe_alias' end,\n"
-        " cached_alias=function() return require 'plain_test' end,\n"
+        " cached_alias=function() return require 'plain.test' end,\n"
         " test_library=function() return require 'ws.test' end,\n"
         " normal=function() return plain.safe end}\n");
     char alias[4096];
     path_for(alias, root, "a/safe_alias.lua");
-    CHECK(symlink("unsafe_test.lua", alias) == 0);
-    path_for(alias, root, "a/plain_test.lua");
+    CHECK(symlink("unsafe.test.lua", alias) == 0);
+    path_for(alias, root, "a/plain.test.lua");
     CHECK(symlink("plain.lua", alias) == 0);
     char error[1024];
     WsLoader *loader = ws_loader_create(root, "a", error, sizeof(error));
@@ -350,7 +350,7 @@ static void test_production_test_sources_forbidden(void) {
     CHECK(lua_pcall(L, 0, 1, 0) == LUA_OK);
     CHECK(lua_toboolean(L, -1));
     lua_pop(L, 1);
-    const char *blocked_entries[] = {"a/unsafe_test.lua", "a/safe_alias.lua", "a/plain_test.lua"};
+    const char *blocked_entries[] = {"a/unsafe.test.lua", "a/safe_alias.lua", "a/plain.test.lua"};
     for (size_t i = 0; i < sizeof(blocked_entries) / sizeof(blocked_entries[0]); ++i) {
         CHECK(ws_loader_load_entry(L, loader, blocked_entries[i]) != LUA_OK);
         CHECK(strstr(lua_tostring(L, -1), "TEST_SOURCE_FORBIDDEN") != NULL);

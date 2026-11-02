@@ -1,7 +1,7 @@
 {
   "system": "配置系统",
   "module": "ws.conf",
-  "description": "YAML/INI 配置文件、默认对象绑定与 shared 发布。conf.load 直接更新传入对象，支持原子重载和轮询更新；按扩展名选择格式，失败保留最后成功配置。",
+  "description": "YAML/INI 配置文件、默认对象绑定与 shared 发布。conf.load 直接更新传入对象，支持原子重载和轮询更新；按扩展名选择格式，失败保留最后成功配置。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "conf-format",
@@ -65,7 +65,7 @@
       ],
       "examples": [
         {
-          "title": "分段、变量、嵌套字段和显式类型",
+          "title": "Lua兼容片段：分段、变量、嵌套字段和显式类型",
           "language": "lua",
           "code": "-- app.conf 内容\n-- [ENV]\n-- REGION=local\n-- [CONF]\n-- server.port=8080\n-- server.region=${REGION}\n-- names=alpha,beta\n-- timeout=1m30s\n-- [DATABASE]\n-- host=127.0.0.1\n-- [SETTING]\n-- feature.enabled=yes\nlocal conf = require \"ws.conf\"\nreturn {init=function()\n    local file, err = conf.open(\"app.conf\", {\n        sections = {DATABASE=\"database\"},\n        types = {[\"server.port\"]=\"integer\", names=\"string[]\",\n            timeout=\"duration_ms\", [\"settings.feature.enabled\"]=\"boolean\"},\n    })\n    assert(file, err)\n    assert(file:get(\"server\", \"port\") == 8080)\n    assert(file:get(\"timeout\") == 90000)\nend}"
         }
@@ -112,7 +112,7 @@
       ],
       "examples": [
         {
-          "title": "同一对象使用 YAML 或 INI 覆盖",
+          "title": "Lua兼容片段：同一对象使用 YAML 或 INI 覆盖",
           "language": "lua",
           "code": "-- app.yaml:\n-- a:\n--   b:\n--     c: 13\n-- peers: [alpha, beta]\n-- 对应 app.ini:\n-- a.b.c=13\n-- peers=alpha,beta\nlocal conf = require \"ws.conf\"\nlocal obj = {a={b={c=12}}, peers={\"fallback\"}, enabled=true}\nreturn {init=function()\n    local ok, err = conf.load(\"app.yaml\", obj)\n    assert(ok, err)\n    assert(obj.a.b.c == 13)\n    assert(obj.enabled == true) -- 文件未配置，保留默认值。\nend}"
         }
@@ -273,12 +273,12 @@
       ],
       "examples": [
         {
-          "title": "解析文本并校验",
+          "title": "Lua兼容片段：解析文本并校验",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local data, err = conf.parse(\"[CONF]\\nport=8080\\nenabled=yes\\n\", {\n        types={port=\"integer\",enabled=\"boolean\"}, required={\"port\"},\n        validate=function(candidate)\n            return candidate.port > 0 and candidate.port < 65536, \"port out of range\"\n        end,\n    })\n    assert(data, err)\n    assert(data.port == 8080 and data.enabled)\nend}"
         },
         {
-          "title": "直接解析 YAML 文本",
+          "title": "Lua兼容片段：直接解析 YAML 文本",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local data, err = conf.parse(\"server:\\n  port: 8080\\n\", {format=\"yaml\"})\n    assert(data, err)\n    assert(data.server.port == 8080)\nend}"
         }
@@ -379,12 +379,12 @@
       ],
       "examples": [
         {
-          "title": "INI 点路径覆盖默认值，直接读取对象",
+          "title": "Lua兼容片段：INI 点路径覆盖默认值，直接读取对象",
           "language": "lua",
           "code": "-- app.ini:\n-- a.b.c=13\n-- enabled=false\n-- [DATABASE]\n-- port=5433\nlocal conf = require \"ws.conf\"\nlocal obj = {a={b={c=12}}, enabled=true, timeout=30}\nlocal database = {host=\"127.0.0.1\", port=5432}\nreturn {init=function()\n    local ok, err = conf.load(\"app.ini\", obj, \"DATABASE\", database)\n    assert(ok, err)\n    assert(obj.a.b.c == 13 and obj.timeout == 30)\n    assert(obj.enabled == false)\n    assert(database.port == 5433 and database.host == \"127.0.0.1\")\nend}"
         },
         {
-          "title": "可选句柄负责 shared 发布与自动重载",
+          "title": "Lua兼容片段：可选句柄负责 shared 发布与自动重载",
           "language": "lua",
           "code": "-- runtime.lua 需声明当前实例 config 为发布者：\n-- shared={app_config={publisher=\"config\",max_bytes=16777216}}\nlocal conf = require \"ws.conf\"\nlocal obj = {server={port=8080}, enabled=true}\nlocal cfg -- 保留句柄以执行后续手动管理。\nreturn {init=function()\n    local ok, err\n    ok, err, cfg = conf.load(\"app.yaml\", obj)\n    assert(ok, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\n    local task, watch_err = cfg:watch({interval_ms=1000})\n    assert(task, watch_err)\n    print(obj.server.port)\nend}\n-- 其他 VM 在任务中使用 shared.open(\"app_config\"):get(\"server\",\"port\")。"
         }
@@ -556,7 +556,7 @@
       ],
       "examples": [
         {
-          "title": "打开并读取配置",
+          "title": "Lua兼容片段：打开并读取配置",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    print(cfg:get(\"server\", \"port\"))\n    cfg:close()\nend}"
         }
@@ -616,7 +616,7 @@
       ],
       "examples": [
         {
-          "title": "安全读取数组与子树",
+          "title": "Lua兼容片段：安全读取数组与子树",
           "language": "lua",
           "code": "-- cfg 是在 init 中成功打开的 ConfigFile\nlocal port = cfg:get(\"server\", \"port\")\nlocal database = cfg:get(\"database\")\nif database then database.host = \"local-only\" end\n-- 不会修改 cfg 内部配置或 shared 已发布版本。"
         }
@@ -667,7 +667,7 @@
       ],
       "examples": [
         {
-          "title": "检查本地快照",
+          "title": "Lua兼容片段：检查本地快照",
           "language": "lua",
           "code": "-- cfg 已打开\nlocal copy = cfg:values()\ncopy.debug = \"only this copy\"\nassert(cfg:get(\"debug\") ~= \"only this copy\")"
         }
@@ -741,7 +741,7 @@
       ],
       "examples": [
         {
-          "title": "具名发布者和其他 VM 直接读取",
+          "title": "Lua兼容片段：具名发布者和其他 VM 直接读取",
           "language": "lua",
           "code": "-- runtime.lua:\n-- shared={app_config={publisher=\"config\",max_bytes=16777216}}\nlocal conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\nend}\n-- 另一个 module 的任务中：\n-- local shared=require \"ws.shared\"\n-- local live=shared.open(\"app_config\")\n-- local port, version=live:get(\"server\",\"port\")"
         }
@@ -851,7 +851,7 @@
       ],
       "examples": [
         {
-          "title": "手动重新加载并处理失败",
+          "title": "Lua兼容片段：手动重新加载并处理失败",
           "language": "lua",
           "code": "-- cfg 已打开并 publish 到 app_config\nlocal changed, version_or_error = cfg:reload()\nif changed == nil then\n    -- 旧配置仍然有效，记录错误后可稍后重试。\n    print(\"reload failed\", version_or_error)\nelseif changed then\n    print(\"new shared version\", version_or_error)\nend"
         }
@@ -942,7 +942,7 @@
       ],
       "examples": [
         {
-          "title": "发布后持续监控",
+          "title": "Lua兼容片段：发布后持续监控",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\n    local task_id, watch_err = cfg:watch({interval_ms=500})\n    assert(task_id, watch_err)\n    -- 保留 cfg 供管理 dispatch 调用 cfg:reload()/cfg:unwatch()/cfg:status()。\nend}"
         }
@@ -993,7 +993,7 @@
       ],
       "examples": [
         {
-          "title": "暂停自动更新",
+          "title": "Lua兼容片段：暂停自动更新",
           "language": "lua",
           "code": "-- 管理 dispatch 中，cfg 已保存\nlocal was_watching = cfg:unwatch()\nlocal changed, version_or_error = cfg:reload() -- 仍可手动操作"
         }
@@ -1069,7 +1069,7 @@
       ],
       "examples": [
         {
-          "title": "读取监控状态",
+          "title": "Lua兼容片段：读取监控状态",
           "language": "lua",
           "code": "-- cfg 是当前 VM 保存的 ConfigFile\nlocal status = cfg:status()\nprint(status.path, status.version, status.watching, status.last_error)"
         }
@@ -1118,7 +1118,7 @@
       ],
       "examples": [
         {
-          "title": "作用域关闭本地配置",
+          "title": "Lua兼容片段：作用域关闭本地配置",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg <close> = assert(conf.open(\"app.conf\"))\n    assert(cfg:publish(\"app_config\"))\nend} -- cfg 关闭，shared 的最后版本继续可读。"
         }
