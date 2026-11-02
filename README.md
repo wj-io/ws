@@ -4,7 +4,7 @@
 
 已确认的架构方向是：业务语言、工具和发布契约统一使用 WS，Lua 作为内部执行后端；运行时由我们维护和持续优化。当前编译器仍显式生成 Lua，WS行与绑定来源映射已贯通调试；稳定身份、受管理热更新及直接代码生成后端按阶段推进，见 [WS 语言与自有运行时决策](docs/design/ws_language_design.md)。
 
-当前是 **M0 语义模型与 M1 首轮可运行实现**。已有原生执行器、加载器、通信、共享数据及验收场景；完整受管理 VM 热更新、NIO 和多 worker 尚待后续阶段。可执行程序的 `--version` 明确输出 `ManagedVM=false`，没有把模型注册成业务 `hot` API。
+当前是 **M0 语义模型与 M1 首轮可运行实现**。已有原生执行器、加载器、通信、共享数据及验收场景；已提供 TCP/UDP NIO 与跨 module ByteBuf；完整受管理 VM 热更新和多 worker 尚待后续阶段。可执行程序的 `--version` 明确输出 `ManagedVM=false`，没有把模型注册成业务 `hot` API。
 
 完整接口查询见 [HTML API 参考手册](docs/api/index.html)：按系统、模块和功能组织，支持离线搜索、状态筛选和样例复制。接口维护要求见 [AGENTS.md](AGENTS.md)。
 
@@ -82,13 +82,14 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | 部分 | 已落地行为 |
 | --- | --- |
 | Lua 基线 | 官方 5.5.1 干净源码、归档/文件哈希锁、四项上游修复、有序补丁、生成构建指纹 |
-| WS 语言 | WS 自维护核心的 `.ws` → Lua 5.5；类型/导入/环境检查、75 项 SDK API、原子构建、VSCode 语言扩展与离线 HTML 手册 |
+| WS 语言 | WS 自维护核心的 `.ws` → Lua 5.5；类型/导入/环境检查、117 项 SDK API、原子构建、VSCode 语言扩展与离线 HTML 手册 |
 | module | 每实例独立 Lua state；单例、多例、自动/指定正整数编号；精确名称与组名分开 |
 | 加载 | 最近 `package.wd` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；生产禁止`*.test.ws`/`*.test.lua`、旧`*_test.ws`/`*_test.lua`、生成工具与`ws.test`；隐藏原版装载入口 |
 | 源码捕获 | 启动时两次扫描整个源码根并比较；运行期间从捕获内容加载；同实例重启复用原捕获字节 |
 | 调度与通信 | 单 worker、协作 coroutine、实例 MQ、异步 call/自动 reply、send、sleep、超时、同实例 self-call |
 | 组路由 | round_robin、least_traffic、least_load；精确目标不可用时不转投其他实例 |
 | 主动消费 | 定义级组 MQ、消费者 credits、暂停/恢复；精确实例 MQ 单独归属，使用本实例 consumer 处理 |
+| 网络与缓冲 | macOS kqueue / Linux epoll、TCP/UDP server/client、协程等待；池化 ByteBuf、切片/拼接/MQ 零拷贝、COW 与内存/发送预算 |
 | 共享数据 | 单发布者、原生不可变树、最新读取/固定快照、嵌套只读、版本 CAS、容量与租约回收 |
 | 配置文件 | YAML/INI、默认对象绑定、点路径和分段；原子更新对象与 shared、手动重载和定时监控，失败保留旧数据 |
 | 日志 | 具名四级、上下文、有界对象渲染、终端/滚动文件；按位置限流及摘要、临时屏蔽、运行开关、分层配置与文件重载 |
@@ -101,6 +102,19 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
 
 原生共享树只保存普通数据，不含任何 VM 的 table、字符串对象、闭包或指针。各 VM 的句柄不会全量复制数据；字符串转成普通 Lua string 时仍有本地存储成本。树按发布整份构建，字段索引采用排序键二分查找。被快照持有的旧版本继续计入预算，最后引用实际释放后才返还容量。
+
+## 网络与 ByteBuf
+
+网络 API 为 `ws.net`，缓冲 API 为 `ws.bytebuf`。`accept/connect/read/write/recvfrom/sendto` 等操作等待时挂起当前框架任务；同一 worker 继续处理其他任务。socket 只属于创建它的 module，ByteBuf 可以通过 `module.call/send` 在同进程的 VM 间共享不可变快照。
+
+切片、拼接、MQ 传递和网络发送共享底层存储；字符串转换、内核 I/O 和共享源后续修改的 COW 仍可能复制。原生池、VM 保留内存、视图/pin、socket 与待发送字节均有硬上限。接收、切片、拼接和 MQ 导入缓冲只读，需要修改时先 `copy()`。
+
+```sh
+python3 tools/build_examples.py --only network
+build/bin/ws examples/network/runtime.ws
+```
+
+完整例子见 [examples/network](examples/network/README.md)，资源与生命周期方案见 [NIO 设计](docs/design/ws_nio_design.md)，参数和默认值见 [API 手册](docs/api/index.html)。本地已验证 macOS kqueue；Linux epoll 由新增的双平台 CI 覆盖，当前工作环境尚未执行 Linux 测试。
 
 ## 应用目录与配置
 
@@ -450,7 +464,7 @@ admin socket 为 0600，拒绝覆盖已有路径。启用后增加 COUNT 安全�
 
 M1 的源码捕获是每实例整根两次扫描，限制 64 MiB 总源码、4 MiB 单文件、16384 项和 64 层；尚无跨实例内容缓存。运行期 require 可选择封存集合中的源码；自动静态依赖分析、运行时身份 sidecar 和细粒度多版本绑定待 M2/M3。原生共享配置仍是一份当前数据，不受源码捕获策略影响。
 
-当前单 worker、内存 MQ、lua 一种协议，尚无 socket/NIO、跨进程路由、持久队列、显式取消/ReplyToken、周期 timer 和完整维护 CLI。路由采用等权重、固定流量衰减窗口及可计量队列/任务压力，未实现业务权重和所有可调指标。停止是排空；实例名保留，尚无 remove/编号回收入口。重启预算目前按实例累计次数，滑动时间窗口和监督拓扑仍待实现。
+当前单 worker、内存 MQ、lua 一种协议，已提供同进程 TCP/UDP NIO，尚无 DNS/TLS、跨进程路由、持久队列、显式取消/ReplyToken、周期 timer 和完整维护 CLI。路由采用等权重、固定流量衰减窗口及可计量队列/任务压力，未实现业务权重和所有可调指标。停止是排空；实例名保留，尚无 remove/编号回收入口。重启预算目前按实例累计次数，滑动时间窗口和监督拓扑仍待实现。
 
 共享统计已有版本、原生字节和 lease 数量；逐 Task/对象的完整持有链诊断、跨进程共享、多发布者和增量结构共享待扩展。当前测试覆盖共享/配置/日志接口和生产运行时 Lua 初始化与任务边界的 OOM 清理；宿主原生 malloc 的全部失败位置仍未穷举。
 

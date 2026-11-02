@@ -37,6 +37,7 @@ ENUMS = {
     "WsInstanceMode": ["singleton", "multiple"],
     "WsRoutingMode": ["push", "pull"],
     "WsRoutingStrategy": ["round_robin", "least_traffic", "least_load"],
+    "WsByteOrder": ["be", "le"],
 }
 FIELD_OVERRIDES = {
     ("WsConsumeOptions", "protocol"): "WsProtocol|nil",
@@ -50,7 +51,8 @@ FIELD_OVERRIDES = {
     ("WsRoutingPolicy", "mode"): "WsRoutingMode|nil",
     ("WsRoutingPolicy", "strategy"): "WsRoutingStrategy|nil",
 }
-USERDATA = {"WsSharedHandle", "WsSharedWriter", "WsSharedSnapshot", "WsSharedView"}
+USERDATA = {"WsSharedHandle", "WsSharedWriter", "WsSharedSnapshot", "WsSharedView",
+            "WsByteBuf", "WsTcpListener", "WsTcpStream", "WsUdpSocket"}
 
 
 def require(condition, message):
@@ -205,7 +207,7 @@ def render():
             signature = function_type(api, spec, entry, manifest, known)
             types_lines.append(f"      {member}: {signature}")
             api_index.append(index_entry(api, spec, entry, "ws/types.wd", line, signature))
-        if name in {"WsSharedSnapshot", "WsConfigFile"}:
+        if name in {"WsSharedSnapshot", "WsConfigFile", "WsByteBuf", "WsTcpListener", "WsTcpStream", "WsUdpSocket"}:
             types_lines.append(f"      metamethod __close: function({name})")
         types_lines += ["   end", ""]
     types_lines += ["end", "", "return Types", ""]
@@ -282,7 +284,8 @@ def main():
                 require(path.is_file() and path.read_text() == content, f"{path.relative_to(ROOT)} is stale; run make language-sdk")
             else:
                 write_if_changed(path, content)
-        print(f"WS language SDK {'checked' if args.check else 'generated'}: 6 declarations, {json.loads(output['index.json'])['api_count']} APIs")
+        declarations = sum(name.endswith(".wd") for name in output)
+        print(f"WS language SDK {'checked' if args.check else 'generated'}: {declarations} declarations, {json.loads(output['index.json'])['api_count']} APIs")
     except (ValueError, KeyError, OSError, json.JSONDecodeError) as error:
         print(f"WS language SDK error: {error}", file=sys.stderr)
         return 1

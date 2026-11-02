@@ -155,7 +155,8 @@ def main():
         if args.check:
             if not path.is_file() or path.read_text()!=text:raise ValueError(f'{path} is stale; run make language-docs')
         else:path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
-    print(f'WS language docs {"checked" if args.check else "generated"}: {count} entries; 75 SDK APIs covered')
+    api_count=json.loads((ROOT/'language/sdk/index.json').read_text())['api_count']
+    print(f'WS language docs {"checked" if args.check else "generated"}: {count} entries; {api_count} SDK APIs covered')
 
 if __name__=='__main__':
     try:main()

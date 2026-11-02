@@ -84,6 +84,29 @@ end}
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('allocation failures', result.stdout)
 
+    def test_network_result_adoption_and_buffer_growth_allocation_boundaries(self):
+        root = self.fixture('''local m=require "ws.module"
+local n=require "ws.net";local b=require "ws.bytebuf"
+return {init=function()
+ local listener=assert(n.tcp_listen("127.0.0.1",0))
+ local port=listener:local_address().port
+ m.spawn_child(function()
+  local server=assert(listener:accept(10));listener:close()
+  local data=assert(server:read(64,10));assert(server:write(data,10)==4)
+  data:close();server:close()
+ end)
+ local client=assert(n.tcp_connect("127.0.0.1",port,10))
+ local data=b.from("ping");local snapshot=data:slice()
+ data:set_int(0,65,1,"be",false);assert(snapshot:to_string()=="ping")
+ assert(client:write(snapshot,10)==4);snapshot:close();data:close()
+ local response=assert(client:read(64,10));response:close();client:close()
+end}
+''')
+        result = subprocess.run([str(DRIVER), str(root/'runtime.lua')], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('allocation failures', result.stdout)
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', type=Path, default=BINARY)

@@ -1,0 +1,4229 @@
+{
+  "system": "网络系统",
+  "module": "ws.net",
+  "description": "协程等待式TCP/UDP NIO；socket单module VM所有，数字IP，不提供DNS/TLS。",
+  "entries": [
+    {
+      "id": "net-tcp-listen",
+      "name": "net.tcp_listen",
+      "signature": "net.tcp_listen(host, port[, backlog]) -> listener|nil, error",
+      "category": "TCP监听",
+      "summary": "创建非阻塞TCP监听器。",
+      "description": [
+        "监听器只属于当前VM，不能经MQ传递；不会后台accept或预读。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 scope_id通过地址文本的数字zone表达。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "端口，0..65535；0由操作系统分配，使用local_address查询。"
+        },
+        {
+          "name": "backlog",
+          "type": "integer|nil",
+          "required": false,
+          "description": "待接受连接队列上限，1..65535，传递给操作系统。",
+          "default": "128"
+        }
+      ],
+      "returns": [
+        {
+          "name": "listener",
+          "type": "TcpListener|nil",
+          "description": "成功为本VM对象，失败为nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "创建时不yield；加载/关闭期间拒绝。",
+        "虽不yield，仍要求managed Task与测试wait guard；prepare、QUIESCING和非任务调用禁止。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：创建非阻塞TCP监听器。",
+          "language": "lua",
+          "code": "local net=require \"ws.net\"\nreturn {init=function()\n local listener,e=net.tcp_listen(\"127.0.0.1\",0)\n assert(listener,e);print(listener:local_address().port);listener:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "net-tcp-connect",
+      "name": "net.tcp_connect",
+      "signature": "net.tcp_connect(host, port[, timeout_ms]) -> stream|nil, error",
+      "category": "TCP连接",
+      "summary": "连接数字IP的TCP端点。",
+      "description": [
+        "连接通过reactor完成，成功返回所属VM的stream；失败不返回半初始化对象。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 scope_id通过地址文本的数字zone表达。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "目标端口，1..65535。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stream",
+          "type": "TcpStream|nil",
+          "description": "成功连接；由调用者close。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：连接数字IP的TCP端点。",
+          "language": "lua",
+          "code": "local net=require \"ws.net\"\nreturn {init=function()\n local stream,e=net.tcp_connect(\"127.0.0.1\",8080,1000)\n if stream then stream:close() else print(e) end\nend}"
+        }
+      ]
+    },
+    {
+      "id": "net-udp-bind",
+      "name": "net.udp_bind",
+      "signature": "net.udp_bind(host, port) -> socket|nil, error",
+      "category": "UDP",
+      "summary": "创建绑定本地地址的UDP对象。",
+      "description": [
+        "UDP保持报文边界；使用sendto发送到指定peer。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 scope_id通过地址文本的数字zone表达。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "端口，0..65535；0由操作系统分配，使用local_address查询。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "socket",
+          "type": "UdpSocket|nil",
+          "description": "本VM对象；调用者close。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "不yield；不后台接收。只能由创建它的module使用。",
+        "虽不yield，仍要求managed Task与测试wait guard；prepare、QUIESCING和非任务调用禁止。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：创建绑定本地地址的UDP对象。",
+          "language": "lua",
+          "code": "local net=require \"ws.net\"\nreturn {init=function()\n local socket,e=net.udp_bind(\"127.0.0.1\",0)\n assert(socket,e);socket:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "net-udp-connect",
+      "name": "net.udp_connect",
+      "signature": "net.udp_connect(host, port) -> socket|nil, error",
+      "category": "UDP",
+      "summary": "创建已连接UDP对象。",
+      "description": [
+        "UDP保持报文边界；send使用固定peer，连接不执行TCP握手。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 scope_id通过地址文本的数字zone表达。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "目标端口，1..65535。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "socket",
+          "type": "UdpSocket|nil",
+          "description": "本VM对象；调用者close。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "不yield；不后台接收。只能由创建它的module使用。",
+        "虽不yield，仍要求managed Task与测试wait guard；prepare、QUIESCING和非任务调用禁止。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：创建已连接UDP对象。",
+          "language": "lua",
+          "code": "local net=require \"ws.net\"\nreturn {init=function()\n local socket,e=net.udp_connect(\"127.0.0.1\",9000)\n assert(socket,e);socket:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "net-accept",
+      "name": "TcpListener:accept",
+      "signature": "TcpListener:accept([timeout_ms]) -> stream|nil, error, peer|nil",
+      "category": "TCP监听",
+      "summary": "等待并接受一个TCP连接。",
+      "description": [
+        "返回的stream属于监听器所属VM，不跨线程/VM转移fd；listener close会唤醒等待。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stream",
+          "type": "TcpStream|nil",
+          "description": "成功为新连接；调用者close。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        },
+        {
+          "name": "peer",
+          "type": "NetAddress|nil",
+          "description": "对端数字地址，失败为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：等待并接受一个TCP连接。",
+          "language": "lua",
+          "code": "-- 在init/框架任务中，listener由net.tcp_listen创建\nlocal stream,e,peer=listener:accept(1000)\nif stream then print(peer.host,peer.port);stream:close() else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:accept"
+      ]
+    },
+    {
+      "id": "net-read",
+      "name": "TcpStream:read",
+      "signature": "TcpStream:read([max_bytes[, timeout_ms]]) -> buffer|nil, error",
+      "category": "TCP读写",
+      "summary": "读取当前可用的一段TCP字节。",
+      "description": [
+        "返回ByteBuf，不承诺填满max_bytes，不保留应用消息边界；无后台预读。",
+        "EOF明确返回nil,\"EOF\"；成功不返回空ByteBuf。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "max_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "单次最大读取字节，1..1048576。",
+          "default": "65536"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf|nil",
+          "description": "成功为可读ByteBuf，调用者close。 返回只读快照；可推进自身reader_index，不能write/set/clear。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        },
+        {
+          "code": "EOF",
+          "description": "对端有序关闭写方向，已读取的数据已交付。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：读取当前可用的一段TCP字节。",
+          "language": "lua",
+          "code": "-- stream已连接；当前为框架任务\nlocal data,e=stream:read(65536,1000)\nif data then print(data:to_string());data:close() else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:read"
+      ]
+    },
+    {
+      "id": "net-write",
+      "name": "TcpStream:write",
+      "signature": "TcpStream:write(buffer[, timeout_ms]) -> count|nil, error, partial",
+      "category": "TCP读写",
+      "summary": "完整写出ByteBuf可读区。",
+      "description": [
+        "成功表示这次字节已交给本地socket，不保证对端业务处理完成；reader_index不前移。",
+        "提交时保留只读快照，source修改走COW；等待期间占用写背压预算，完成/失败/关闭释放pin。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "required": true,
+          "description": "要写出的可读区；首版不接受普通string，先bytebuf.from。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer|nil",
+          "description": "成功为全部可读字节数。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        },
+        {
+          "name": "partial",
+          "type": "integer",
+          "description": "失败时已经写入socket的字节数；成功与count一致。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。",
+        "失败后不能盲目重试全部数据；partial TCP写取消会关闭连接，避免后续写穿插。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：完整写出ByteBuf可读区。",
+          "language": "lua",
+          "code": "local bytebuf=require \"ws.bytebuf\"\n-- 在框架任务中，stream已连接\nlocal data=bytebuf.from(\"hello\")\nlocal count,e,partial=stream:write(data,1000)\ndata:close()\nif not count then print(e,partial) end"
+        }
+      ],
+      "aliases": [
+        "Socket:write"
+      ]
+    },
+    {
+      "id": "net-shutdown-write",
+      "name": "TcpStream:shutdown_write",
+      "signature": "TcpStream:shutdown_write() -> true|nil, error",
+      "category": "TCP连接",
+      "summary": "关闭TCP写方向，保留读方向。",
+      "description": [
+        "发送FIN，不丢弃已经可读的数据；后续read仍可等待响应或EOF。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean|nil",
+          "description": "成功true，失败nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "不yield；不等同完整close。",
+        "虽不yield，仍要求managed Task与测试wait guard；prepare、QUIESCING和非任务调用禁止。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：关闭TCP写方向，保留读方向。",
+          "language": "lua",
+          "code": "-- 在框架任务中，stream已连接\nassert(stream:shutdown_write())\nlocal response,e=stream:read(1024,1000)\nif response then response:close() else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:shutdown_write"
+      ]
+    },
+    {
+      "id": "net-recvfrom",
+      "name": "UdpSocket:recvfrom",
+      "signature": "UdpSocket:recvfrom([max_bytes[, timeout_ms]]) -> buffer|nil, error, peer|nil, truncated",
+      "category": "UDP",
+      "summary": "等待一条UDP报文。",
+      "description": [
+        "每次成功消费一条报文，包括零长度报文；不拼接多条报文。",
+        "超过max_bytes的报文返回前缀及truncated=true，余下字节丢弃；不会报告未知的完整原长度。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "max_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "接收上限字节，1..65507。",
+          "default": "65507"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf|nil",
+          "description": "成功为ByteBuf；0字节报文仍返回对象。 返回只读快照；可推进自身reader_index，不能write/set/clear。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        },
+        {
+          "name": "peer",
+          "type": "NetAddress|nil",
+          "description": "来源地址；失败nil。"
+        },
+        {
+          "name": "truncated",
+          "type": "boolean",
+          "description": "成功报文被截断时true；失败false。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：等待一条UDP报文。",
+          "language": "lua",
+          "code": "-- socket由net.udp_bind/udp_connect创建；框架任务内\nlocal data,e,peer,truncated=socket:recvfrom(1024,1000)\nif data then print(data:readable_bytes(),peer.host,truncated);data:close() else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:recvfrom"
+      ]
+    },
+    {
+      "id": "net-send",
+      "name": "UdpSocket:send",
+      "signature": "UdpSocket:send(buffer[, timeout_ms]) -> count|nil, error",
+      "category": "UDP",
+      "summary": "发送一条UDP报文。",
+      "description": [
+        "使用udp_connect固定的peer，未连接返回NET_NOT_CONNECTED。",
+        "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "required": true,
+          "description": "一条报文的可读字节，0..65507；不消耗reader_index。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer|nil",
+          "description": "成功为整条报文字节数，空报文为0。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：发送一条UDP报文。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\n-- socket已创建，在框架任务内\nlocal data=b.from(\"ping\")\nlocal count,e=socket:send(data,1000)\ndata:close();assert(count,e)"
+        }
+      ],
+      "aliases": [
+        "Socket:send"
+      ]
+    },
+    {
+      "id": "net-sendto",
+      "name": "UdpSocket:sendto",
+      "signature": "UdpSocket:sendto(buffer, host, port[, timeout_ms]) -> count|nil, error",
+      "category": "UDP",
+      "summary": "发送一条UDP报文。",
+      "description": [
+        "使用显式目标地址。",
+        "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "required": true,
+          "description": "一条报文的可读字节，0..65507；不消耗reader_index。"
+        },
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 scope_id通过地址文本的数字zone表达。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "目标端口，1..65535。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "毫秒，0..2147483647；省略或0使用network.default_timeout_ms，正数指定本次逻辑时钟期限。",
+          "default": "30000（可由启动配置覆盖）"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer|nil",
+          "description": "成功为整条报文字节数，空报文为0。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "必须在本module的框架managed Task中调用，即使操作立即完成也一样；可yield，禁止普通coroutine、prepare和不可yield的C回调。",
+        "同方向只允许一个挂起操作；NET_BUSY表示未接纳。运行错误为nil,code；close/超时/停止竞争只完成一次。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：发送一条UDP报文。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\n-- socket已创建，在框架任务内\nlocal data=b.from(\"ping\")\nlocal count,e=socket:sendto(data,\"127.0.0.1\",9000,1000)\ndata:close();assert(count,e)"
+        }
+      ],
+      "aliases": [
+        "Socket:sendto"
+      ]
+    },
+    {
+      "id": "net-local-address",
+      "name": "TcpListener:local_address",
+      "signature": "TcpListener:local_address() -> address|nil, error",
+      "category": "地址与释放",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "成功为独立地址table，不共享原生socket对象。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        },
+        {
+          "name": "address.host",
+          "type": "string",
+          "description": "纯数字IPv4/IPv6文本。"
+        },
+        {
+          "name": "address.port",
+          "type": "integer",
+          "description": "实际端口，0..65535。"
+        },
+        {
+          "name": "address.family",
+          "type": "string",
+          "description": "地址族，ipv4或ipv6。"
+        },
+        {
+          "name": "address.scope_id",
+          "type": "integer|nil",
+          "description": "IPv6非零scope id；无scope时省略。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "bind/listen端口0后以这里返回的实际port对外连接。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询本地数字地址。",
+          "language": "lua",
+          "code": "-- TcpListener对象已创建\nlocal address,e=socket:local_address()\nif address then print(address.host,address.port,address.family) else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:local_address"
+      ]
+    },
+    {
+      "id": "net-tcplistener-close",
+      "name": "TcpListener:close",
+      "signature": "TcpListener:close() -> true",
+      "category": "地址与释放",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "返回true，重复close无副作用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        }
+      ],
+      "notes": [
+        "不yield；退出不能依赖GC及时性，建议显式close或<close>。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：幂等关闭本VM网络对象。",
+          "language": "lua",
+          "code": "-- TcpListener对象已创建\nsocket:close()\nsocket:close()"
+        }
+      ],
+      "aliases": [
+        "Socket:close"
+      ]
+    },
+    {
+      "id": "net-tcpstream-local-address",
+      "name": "TcpStream:local_address",
+      "signature": "TcpStream:local_address() -> address|nil, error",
+      "category": "地址与释放",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "成功为独立地址table，不共享原生socket对象。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "bind/listen端口0后以这里返回的实际port对外连接。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询本地数字地址。",
+          "language": "lua",
+          "code": "-- TcpStream对象已创建\nlocal address,e=socket:local_address()\nif address then print(address.host,address.port,address.family) else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:local_address"
+      ]
+    },
+    {
+      "id": "net-tcpstream-peer-address",
+      "name": "TcpStream:peer_address",
+      "signature": "TcpStream:peer_address() -> address|nil, error",
+      "category": "地址与释放",
+      "summary": "查询对端数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "成功为独立地址table，不共享原生socket对象。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "未连接UDP查询peer返回NET_NOT_CONNECTED。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询对端数字地址。",
+          "language": "lua",
+          "code": "-- TcpStream对象已创建\nlocal address,e=socket:peer_address()\nif address then print(address.host,address.port,address.family) else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:peer_address"
+      ]
+    },
+    {
+      "id": "net-tcpstream-close",
+      "name": "TcpStream:close",
+      "signature": "TcpStream:close() -> true",
+      "category": "地址与释放",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "返回true，重复close无副作用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        }
+      ],
+      "notes": [
+        "不yield；退出不能依赖GC及时性，建议显式close或<close>。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：幂等关闭本VM网络对象。",
+          "language": "lua",
+          "code": "-- TcpStream对象已创建\nsocket:close()\nsocket:close()"
+        }
+      ],
+      "aliases": [
+        "Socket:close"
+      ]
+    },
+    {
+      "id": "net-udpsocket-local-address",
+      "name": "UdpSocket:local_address",
+      "signature": "UdpSocket:local_address() -> address|nil, error",
+      "category": "地址与释放",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "成功为独立地址table，不共享原生socket对象。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "bind/listen端口0后以这里返回的实际port对外连接。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询本地数字地址。",
+          "language": "lua",
+          "code": "-- UdpSocket对象已创建\nlocal address,e=socket:local_address()\nif address then print(address.host,address.port,address.family) else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:local_address"
+      ]
+    },
+    {
+      "id": "net-udpsocket-peer-address",
+      "name": "UdpSocket:peer_address",
+      "signature": "UdpSocket:peer_address() -> address|nil, error",
+      "category": "地址与释放",
+      "summary": "查询对端数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "成功为独立地址table，不共享原生socket对象。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "失败时稳定错误code；成功为nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "期限到达；写可能已发送partial字节。"
+        },
+        {
+          "code": "CLOSED / MODULE_STOPPING",
+          "description": "对象关闭或所属module停止，等待被唤醒。"
+        },
+        {
+          "code": "NET_BUSY / NET_LIMIT / NET_MEMORY",
+          "description": "同方向已有操作、资源/背压上限或分配失败。"
+        },
+        {
+          "code": "NET_IO",
+          "description": "系统网络错误；不自动重连或重试。"
+        }
+      ],
+      "notes": [
+        "未连接UDP查询peer返回NET_NOT_CONNECTED。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询对端数字地址。",
+          "language": "lua",
+          "code": "-- UdpSocket对象已创建\nlocal address,e=socket:peer_address()\nif address then print(address.host,address.port,address.family) else print(e) end"
+        }
+      ],
+      "aliases": [
+        "Socket:peer_address"
+      ]
+    },
+    {
+      "id": "net-udpsocket-close",
+      "name": "UdpSocket:close",
+      "signature": "UdpSocket:close() -> true",
+      "category": "地址与释放",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "返回true，重复close无副作用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        }
+      ],
+      "notes": [
+        "不yield；退出不能依赖GC及时性，建议显式close或<close>。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：幂等关闭本VM网络对象。",
+          "language": "lua",
+          "code": "-- UdpSocket对象已创建\nsocket:close()\nsocket:close()"
+        }
+      ],
+      "aliases": [
+        "Socket:close"
+      ]
+    },
+    {
+      "id": "net-stats",
+      "name": "net.stats",
+      "signature": "net.stats() -> statistics",
+      "category": "资源统计",
+      "summary": "取得当前module网络资源统计。",
+      "description": [
+        "仅是当前时点快照；不包含其他module的socket，也不触发poll/GC。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics",
+          "type": "NetStats",
+          "description": "当前module实例的快照。"
+        },
+        {
+          "name": "statistics.sockets",
+          "type": "integer",
+          "description": "本module活跃socket数量，含listener。"
+        },
+        {
+          "name": "statistics.pending",
+          "type": "integer",
+          "description": "挂起或已完成但尚未释放的operation数量。"
+        },
+        {
+          "name": "statistics.write_bytes",
+          "type": "integer",
+          "description": "当前module尚未写入socket的在途逻辑字节；发送进度推进会减少，完成待释放operation不再计入。原生pin仍由ByteBuf统计体现。"
+        },
+        {
+          "name": "statistics.backend",
+          "type": "string",
+          "description": "当前平台后端，macOS为kqueue，Linux为epoll。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "参数错误",
+          "description": "参数类型、范围错误抛Lua错误；运行失败以nil,code返回。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "源码加载/prepare期间禁止产生副作用。"
+        }
+      ],
+      "notes": [
+        "统计为对象/操作生命周期依据，不代表对端状态。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：取得当前module网络资源统计。",
+          "language": "lua",
+          "code": "local n=require \"ws.net\"\nreturn {init=function() local s=n.stats();print(s.sockets,s.pending,s.write_bytes) end}"
+        }
+      ]
+    },
+    {
+      "id": "net-limits",
+      "name": "network 配置",
+      "signature": "return { network = { max_sockets=4096, max_sockets_per_owner=1024, max_pending=4096, max_write_bytes=67108864, max_write_bytes_per_owner=16777216, max_write_bytes_per_socket=4194304, default_timeout_ms=30000, max_ops_per_poll=128, max_bytes_per_poll=1048576 } }",
+      "category": "启动配置",
+      "summary": "设置网络资源预算。",
+      "description": [
+        "配置在VM启动前验证；owner指精确module实例/VM，不是module定义组。",
+        "不合法配置使启动失败；预算不能通过多个视图、空消息或零长度报文绕过。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "network",
+          "type": "table|nil",
+          "description": "可信启动配置的可选子表；字段缺省采用各项默认。",
+          "required": false,
+          "default": "采用默认表"
+        },
+        {
+          "name": "network.max_sockets",
+          "type": "integer|nil",
+          "description": "进程reactor活跃socket上限，1..1048576，含listener。",
+          "required": false,
+          "default": "4096"
+        },
+        {
+          "name": "network.max_sockets_per_owner",
+          "type": "integer|nil",
+          "description": "每module实例socket上限，1..max_sockets。",
+          "required": false,
+          "default": "1024"
+        },
+        {
+          "name": "network.max_pending",
+          "type": "integer|nil",
+          "description": "进程未释放operation上限，1..1048576，含已完成未释放项。",
+          "required": false,
+          "default": "4096"
+        },
+        {
+          "name": "network.max_write_bytes",
+          "type": "integer|nil",
+          "description": "进程尚未写入socket的在途逻辑字节上限，正整数且<=SIZE_MAX/2。",
+          "required": false,
+          "default": "67108864"
+        },
+        {
+          "name": "network.max_write_bytes_per_owner",
+          "type": "integer|nil",
+          "description": "每module实例尚未写入socket的在途逻辑字节上限，1..max_write_bytes。",
+          "required": false,
+          "default": "16777216"
+        },
+        {
+          "name": "network.max_write_bytes_per_socket",
+          "type": "integer|nil",
+          "description": "每socket尚未写入socket的在途逻辑字节上限，1..max_write_bytes_per_owner。",
+          "required": false,
+          "default": "4194304"
+        },
+        {
+          "name": "network.default_timeout_ms",
+          "type": "integer|nil",
+          "description": "省略/0操作timeout时采用的期限，1..3600000毫秒。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "network.max_ops_per_poll",
+          "type": "integer|nil",
+          "description": "每次poll工作配额，1..4096个操作。",
+          "required": false,
+          "default": "128"
+        },
+        {
+          "name": "network.max_bytes_per_poll",
+          "type": "integer|nil",
+          "description": "每次poll字节配额，65507..67108864字节；避免单连接洪泛饿死其他Task/timer。",
+          "required": false,
+          "default": "1048576"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NET_ARGUMENT / BUF_LIMITS / INVALID_CONFIG",
+          "description": "类型、范围或字段之间约束不满足，启动失败，不部分应用。"
+        }
+      ],
+      "notes": [
+        "network限制按逻辑发送长度；ByteBuf owner预算保守计实际保留的完整storage，因此小切片也可能占较大预算。",
+        "pool预算同时受启动进程allocator约束；关闭对象后缓存仍可能驻留，trim只释放空闲块。"
+      ],
+      "examples": [
+        {
+          "title": "可信运行配置片段",
+          "language": "ws",
+          "code": "-- 插入运行配置return table；modules/source_root/start仍需正常配置\nnetwork = {\n   max_sockets = 4096,\n   max_sockets_per_owner = 1024,\n   max_pending = 4096,\n   max_write_bytes = 67108864,\n   max_write_bytes_per_owner = 16777216,\n   max_write_bytes_per_socket = 4194304,\n   default_timeout_ms = 30000,\n   max_ops_per_poll = 128,\n   max_bytes_per_poll = 1048576,\n},"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-net-limits-default",
+      "name": "ws_net_limits_default",
+      "signature": "void ws_net_limits_default(WsNetLimits *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_limits_default",
+      "description": [
+        "写入完整默认限制结构；无内存分配，调用者必须提供非NULL输出。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "WsNetLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_limits_default(limits);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-limits-validate",
+      "name": "ws_net_limits_validate",
+      "signature": "int ws_net_limits_validate(const WsNetLimits *, char *error, size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_limits_validate",
+      "description": [
+        "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "const WsNetLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_limits_validate(limits, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-create",
+      "name": "ws_net_create",
+      "signature": "WsNet * ws_net_create(const WsNetLimits *, char *error, size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_create",
+      "description": [
+        "创建单owner线程reactor：macOS kqueue/Linux epoll LT，无Lua回调；NULL limits采用默认。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "const WsNetLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNet *",
+          "description": "创建单owner线程reactor：macOS kqueue/Linux epoll LT，无Lua回调；NULL limits采用默认。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNet * result = ws_net_create(limits, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-destroy",
+      "name": "ws_net_destroy",
+      "signature": "void ws_net_destroy(WsNet *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_destroy",
+      "description": [
+        "注销并关闭所有socket，释放active/completed操作及未取走结果；此前不得再持有外部op指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_destroy(net);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-address-parse",
+      "name": "ws_net_address_parse",
+      "signature": "int ws_net_address_parse(const char *numeric, unsigned port, WsNetAddress *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_address_parse",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "numeric",
+          "type": "const char *",
+          "required": true,
+          "description": "纯数字IPv4/IPv6文本，不执行DNS。"
+        },
+        {
+          "name": "port",
+          "type": "unsigned",
+          "required": true,
+          "description": "端口0..65535；0仅bind/listen时可用。"
+        },
+        {
+          "name": "address",
+          "type": "WsNetAddress *",
+          "required": true,
+          "description": "借用WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_address_parse(numeric, port, address, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-address-format",
+      "name": "ws_net_address_format",
+      "signature": "int ws_net_address_format(const WsNetAddress *, char *host, size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_address_format",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "借用const WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "host",
+          "type": "char *",
+          "required": true,
+          "description": "借用char *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_address_format(address, host, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-tcp-listen",
+      "name": "ws_net_tcp_listen",
+      "signature": "int ws_net_tcp_listen(WsNet *, uint64_t owner, const WsNetAddress *, unsigned backlog, WsNetHandle *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_tcp_listen",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "借用const WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "backlog",
+          "type": "unsigned",
+          "required": true,
+          "description": "TCP监听积压队列，1..65535。"
+        },
+        {
+          "name": "argument5",
+          "type": "WsNetHandle *",
+          "required": true,
+          "description": "借用WsNetHandle *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_tcp_listen(net, owner, address, backlog, argument5, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-udp-bind",
+      "name": "ws_net_udp_bind",
+      "signature": "int ws_net_udp_bind(WsNet *, uint64_t owner, const WsNetAddress *, WsNetHandle *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_udp_bind",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "借用const WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "argument4",
+          "type": "WsNetHandle *",
+          "required": true,
+          "description": "借用WsNetHandle *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_udp_bind(net, owner, address, argument4, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-udp-connect",
+      "name": "ws_net_udp_connect",
+      "signature": "int ws_net_udp_connect(WsNet *, uint64_t owner, WsNetHandle, const WsNetAddress *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_udp_connect",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "借用const WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_udp_connect(net, owner, argument3, address, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-local-address",
+      "name": "ws_net_local_address",
+      "signature": "int ws_net_local_address(WsNet *, uint64_t owner, WsNetHandle, WsNetAddress *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_local_address",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "address",
+          "type": "WsNetAddress *",
+          "required": true,
+          "description": "借用WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_local_address(net, owner, argument3, address, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-peer-address",
+      "name": "ws_net_peer_address",
+      "signature": "int ws_net_peer_address(WsNet *, uint64_t owner, WsNetHandle, WsNetAddress *, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_peer_address",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "address",
+          "type": "WsNetAddress *",
+          "required": true,
+          "description": "借用WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_peer_address(net, owner, argument3, address, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-accept",
+      "name": "ws_net_submit_accept",
+      "signature": "WsNetOp * ws_net_submit_accept(WsNet *, uint64_t owner, WsNetHandle, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_accept",
+      "description": [
+        "提交accept操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交accept操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_accept(net, owner, argument3, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-connect",
+      "name": "ws_net_submit_connect",
+      "signature": "WsNetOp * ws_net_submit_connect(WsNet *, uint64_t owner, const WsNetAddress *, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_connect",
+      "description": [
+        "提交connect操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "借用const WsNetAddress *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交connect操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_connect(net, owner, address, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-read",
+      "name": "ws_net_submit_read",
+      "signature": "WsNetOp * ws_net_submit_read(WsNet *, uint64_t owner, WsNetHandle, WsBufOwner *, size_t max_bytes, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_read",
+      "description": [
+        "提交read操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。",
+        "原生max_bytes=0采用默认TCP65536/UDP65507；非零分别限1MiB/65507。结果为freeze后的只读ByteBuf。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner2",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "借用WsBufOwner *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "max_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "最大接收字节，TCP1..1048576、UDP1..65507。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交read操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_read(net, owner, argument3, owner2, max_bytes, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-write",
+      "name": "ws_net_submit_write",
+      "signature": "WsNetOp * ws_net_submit_write(WsNet *, uint64_t owner, WsNetHandle, WsByteBuf *, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_write",
+      "description": [
+        "提交write操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交write操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_write(net, owner, argument3, buffer, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-recvfrom",
+      "name": "ws_net_submit_recvfrom",
+      "signature": "WsNetOp * ws_net_submit_recvfrom(WsNet *, uint64_t owner, WsNetHandle, WsBufOwner *, size_t max_bytes, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_recvfrom",
+      "description": [
+        "提交recvfrom操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。",
+        "原生max_bytes=0采用默认TCP65536/UDP65507；非零分别限1MiB/65507。结果为freeze后的只读ByteBuf。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner2",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "借用WsBufOwner *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "max_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "最大接收字节，TCP1..1048576、UDP1..65507。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交recvfrom操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_recvfrom(net, owner, argument3, owner2, max_bytes, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-submit-sendto",
+      "name": "ws_net_submit_sendto",
+      "signature": "WsNetOp * ws_net_submit_sendto(WsNet *, uint64_t owner, WsNetHandle, WsByteBuf *, const WsNetAddress *destination, uint64_t now_ms, unsigned timeout_ms, void *context, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_submit_sendto",
+      "description": [
+        "提交sendto操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "destination",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "UDP目标地址；NULL仅用于已连接socket。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "unsigned",
+          "required": true,
+          "description": "毫秒；0采用reactor默认值，正数设置本次期限。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "提交sendto操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_submit_sendto(net, owner, argument3, buffer, destination, now_ms, timeout_ms, context, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-poll",
+      "name": "ws_net_poll",
+      "signature": "int ws_net_poll(WsNet *, uint64_t now_ms, int wait_ms, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_poll",
+      "description": [
+        "在配置操作/字节配额内处理就绪和超时，绝不恢复Lua；返回0成功/-1失败。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "运行时逻辑单调时间，毫秒；与timer/restart使用同一时钟。"
+        },
+        {
+          "name": "wait_ms",
+          "type": "int",
+          "required": true,
+          "description": "本次阻塞上界，>=0毫秒；调用者取其他框架期限的最小值。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_poll(net, now_ms, wait_ms, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-take-completion",
+      "name": "ws_net_take_completion",
+      "signature": "WsNetOp * ws_net_take_completion(WsNet *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_take_completion",
+      "description": [
+        "取下一条已完成记录；返回借用op，调用者必须release，不表示转交其socket/buffer结果。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetOp *",
+          "description": "取下一条已完成记录；返回借用op，调用者必须release，不表示转交其socket/buffer结果。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetOp * result = ws_net_take_completion(net);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-context",
+      "name": "ws_net_op_context",
+      "signature": "void * ws_net_op_context(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_context",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "void *",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nvoid * result = ws_net_op_context(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-owner",
+      "name": "ws_net_op_owner",
+      "signature": "uint64_t ws_net_op_owner(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_owner",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "uint64_t",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nuint64_t result = ws_net_op_owner(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-kind",
+      "name": "ws_net_op_kind",
+      "signature": "enum WsNetOpKind ws_net_op_kind(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_kind",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "enum WsNetOpKind",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nenum WsNetOpKind result = ws_net_op_kind(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-done",
+      "name": "ws_net_op_done",
+      "signature": "bool ws_net_op_done(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_done",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "bool",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nbool result = ws_net_op_done(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-error",
+      "name": "ws_net_op_error",
+      "signature": "const char * ws_net_op_error(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_error",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const char *",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nconst char * result = ws_net_op_error(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-system-error",
+      "name": "ws_net_op_system_error",
+      "signature": "int ws_net_op_system_error(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_system_error",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_op_system_error(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-bytes",
+      "name": "ws_net_op_bytes",
+      "signature": "size_t ws_net_op_bytes(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_bytes",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_net_op_bytes(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-truncated",
+      "name": "ws_net_op_truncated",
+      "signature": "bool ws_net_op_truncated(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_truncated",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "bool",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nbool result = ws_net_op_truncated(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-address",
+      "name": "ws_net_op_address",
+      "signature": "const WsNetAddress * ws_net_op_address(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_address",
+      "description": [
+        "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const WsNetAddress *",
+          "description": "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nconst WsNetAddress * result = ws_net_op_address(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-socket",
+      "name": "ws_net_op_socket",
+      "signature": "WsNetHandle ws_net_op_socket(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_socket",
+      "description": [
+        "借用成功socket结果，不改变所有权；只有take_socket会转移。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetHandle",
+          "description": "借用成功socket结果，不改变所有权；只有take_socket会转移。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetHandle result = ws_net_op_socket(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-buffer",
+      "name": "ws_net_op_buffer",
+      "signature": "WsByteBuf * ws_net_op_buffer(const WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_buffer",
+      "description": [
+        "借用成功ByteBuf结果，不增加引用；只有take_buffer会转移。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "const WsNetOp *",
+          "required": true,
+          "description": "借用const WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsByteBuf *",
+          "description": "借用成功ByteBuf结果，不增加引用；只有take_buffer会转移。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsByteBuf * result = ws_net_op_buffer(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-take-socket",
+      "name": "ws_net_op_take_socket",
+      "signature": "WsNetHandle ws_net_op_take_socket(WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_take_socket",
+      "description": [
+        "把成功socket结果转交给调用者，最多一次；未取走结果由op_release关闭。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "WsNetOp *",
+          "required": true,
+          "description": "借用WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNetHandle",
+          "description": "把成功socket结果转交给调用者，最多一次；未取走结果由op_release关闭。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsNetHandle result = ws_net_op_take_socket(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-take-buffer",
+      "name": "ws_net_op_take_buffer",
+      "signature": "WsByteBuf * ws_net_op_take_buffer(WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_take_buffer",
+      "description": [
+        "把成功ByteBuf结果引用转交给调用者，最多一次；未取走结果由op_release释放。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "WsNetOp *",
+          "required": true,
+          "description": "借用WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsByteBuf *",
+          "description": "把成功ByteBuf结果引用转交给调用者，最多一次；未取走结果由op_release释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsByteBuf * result = ws_net_op_take_buffer(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-cancel",
+      "name": "ws_net_op_cancel",
+      "signature": "void ws_net_op_cancel(WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_cancel",
+      "description": [
+        "取消操作并进入完成队列；仍需take/release，不能直接释放context。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "WsNetOp *",
+          "required": true,
+          "description": "借用WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_op_cancel(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-op-release",
+      "name": "ws_net_op_release",
+      "signature": "void ws_net_op_release(WsNetOp *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_op_release",
+      "description": [
+        "撤销active或completed记录，释放pin/未取走结果，不再访问context；部分TCP写取消同时关闭socket。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "operation",
+          "type": "WsNetOp *",
+          "required": true,
+          "description": "借用WsNetOp *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_op_release(operation);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-shutdown-write",
+      "name": "ws_net_shutdown_write",
+      "signature": "int ws_net_shutdown_write(WsNet *, uint64_t owner, WsNetHandle, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_shutdown_write",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_shutdown_write(net, owner, argument3, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-close",
+      "name": "ws_net_close",
+      "signature": "int ws_net_close(WsNet *, uint64_t owner, WsNetHandle, WsNetError *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_close",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetHandle",
+          "required": true,
+          "description": "借用WsNetHandle参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "error",
+          "type": "WsNetError *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "成功0、失败-1；检查WsNetError.code/system_error（address_format使用errno）。该原生返回约定与ByteBuf的1/0不同。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_net_close(net, owner, argument3, error);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-close-owner",
+      "name": "ws_net_close_owner",
+      "signature": "void ws_net_close_owner(WsNet *, uint64_t owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_close_owner",
+      "description": [
+        "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_close_owner(net, owner);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-close-owner-reason",
+      "name": "ws_net_close_owner_reason",
+      "signature": "void ws_net_close_owner_reason(WsNet *, uint64_t owner, const char *reason);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_close_owner_reason",
+      "description": [
+        "按非零module incarnation关闭socket并settle所属挂起操作，reason作为统一失败原因。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "借用WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "reason",
+          "type": "const char *",
+          "required": true,
+          "description": "取消所属owner操作时返回的稳定原因字符串；须保持操作完成前有效。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_close_owner_reason(net, owner, reason);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-stats",
+      "name": "ws_net_stats",
+      "signature": "void ws_net_stats(const WsNet *, uint64_t owner, WsNetStats *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_stats",
+      "description": [
+        "owner=0返回全reactor统计，否则仅该module incarnation；pending含完成未释放操作。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "const WsNet *",
+          "required": true,
+          "description": "借用const WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "0查询整个reactor，非零module incarnation仅查询该实例。"
+        },
+        {
+          "name": "argument3",
+          "type": "WsNetStats *",
+          "required": true,
+          "description": "借用WsNetStats *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_net_stats(net, owner, argument3);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-next-deadline",
+      "name": "ws_net_next_deadline",
+      "signature": "uint64_t ws_net_next_deadline(const WsNet *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_next_deadline",
+      "description": [
+        "返回最早未完成网络期限（逻辑毫秒），没有期限返回UINT64_MAX。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "const WsNet *",
+          "required": true,
+          "description": "借用const WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "uint64_t",
+          "description": "返回最早未完成网络期限（逻辑毫秒），没有期限返回UINT64_MAX。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nuint64_t result = ws_net_next_deadline(net);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-net-has-live",
+      "name": "ws_net_has_live",
+      "signature": "bool ws_net_has_live(const WsNet *);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_net_has_live",
+      "description": [
+        "返回是否仍有socket或未释放操作，供调度器liveness使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "const WsNet *",
+          "required": true,
+          "description": "借用const WsNet *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "bool",
+          "description": "返回是否仍有socket或未释放操作，供调度器liveness使用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nbool result = ws_net_has_live(net);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "net-native-types",
+      "name": "原生net类型",
+      "signature": "typedef struct WsNet WsNet;\ntypedef struct WsNetOp WsNetOp;\ntypedef struct WsByteBuf WsByteBuf;\ntypedef struct WsBufOwner WsBufOwner;\ntypedef uint64_t WsNetHandle;\ntypedef struct WsNetAddress {\n    unsigned family;\n    uint16_t port;\n    uint32_t scope_id;\n    unsigned char bytes[16];\n} WsNetAddress;\ntypedef struct WsNetError {\n    const char *code;\n    int system_error;\n} WsNetError;\ntypedef struct WsNetLimits {\n    size_t max_sockets, max_sockets_per_owner, max_pending;\n    size_t max_write_bytes, max_write_bytes_per_owner, max_write_bytes_per_socket;\n    unsigned default_timeout_ms, max_ops_per_poll;\n    size_t max_bytes_per_poll;\n} WsNetLimits;\ntypedef struct WsNetStats {\n    size_t sockets, pending, write_bytes;\n} WsNetStats;\nenum WsNetOpKind { WS_NET_ACCEPT, WS_NET_CONNECT, WS_NET_READ, WS_NET_WRITE, WS_NET_RECVFROM, WS_NET_SENDTO };",
+      "category": "内部C接口",
+      "summary": "内部句柄、限制与统计数据结构。",
+      "description": [
+        "opaque pointer不能由业务构造；WsNetHandle是不透明世代句柄，不是OS fd。ByteBuf view属于owner线程，不可变pin仅retain/release可跨线程。",
+        "WsBufAllocator回调遵守(void*context,void*pointer,size_t old_size,size_t new_size)->void*；new_size0释放、old_size精确，不调用Lua/重入/抛错。",
+        "WsNetAddress.family=4/6、port为host-order、scope_id用于IPv6、bytes按网络地址字节；WsNetError.code为稳定code、system_error为errno，仅失败时使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/net.h",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "#include \"net/net.h\"\n/* 由create/default等函数初始化，不伪造opaque对象。 */"
+        }
+      ],
+      "aliases": [
+        "WsBufOwner",
+        "WsByteBuf",
+        "WsNet",
+        "WsNetAddress",
+        "WsNetError",
+        "WsNetLimits",
+        "WsNetOp",
+        "WsNetStats",
+        "WsNetHandle",
+        "WsNetOpKind"
+      ]
+    },
+    {
+      "id": "native-ws-reactor-create",
+      "name": "ws_reactor_create",
+      "signature": "WsReactor *ws_reactor_create(char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "创建kqueue/epoll LT，失败NULL并写有界error。",
+      "description": [
+        "创建kqueue/epoll LT，失败NULL并写有界error。",
+        "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "诊断输出空间。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error容量，字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "reactor",
+          "type": "WsReactor *",
+          "description": "拥有型reactor，destroy释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "system error",
+          "description": "创建/更新/等待可能失败；检查返回值及errno，不把空事件误认为完成。"
+        }
+      ],
+      "notes": [
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+      ],
+      "examples": [
+        {
+          "title": "内部reactor调用",
+          "language": "c",
+          "code": "WsReactor *reactor=ws_reactor_create(error,sizeof error);"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-reactor-destroy",
+      "name": "ws_reactor_destroy",
+      "signature": "void ws_reactor_destroy(WsReactor *reactor);",
+      "category": "内部C接口",
+      "summary": "注销并释放reactor内核对象；监控的业务fd由net层管理，不由该API接管。",
+      "description": [
+        "注销并释放reactor内核对象；监控的业务fd由net层管理，不由该API接管。",
+        "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [
+        {
+          "name": "reactor",
+          "type": "WsReactor *",
+          "required": true,
+          "description": "拥有的reactor；NULL允许。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "system error",
+          "description": "创建/更新/等待可能失败；检查返回值及errno，不把空事件误认为完成。"
+        }
+      ],
+      "notes": [
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+      ],
+      "examples": [
+        {
+          "title": "内部reactor调用",
+          "language": "c",
+          "code": "ws_reactor_destroy(reactor);"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-reactor-update",
+      "name": "ws_reactor_update",
+      "signature": "int ws_reactor_update(WsReactor *reactor,int fd,uint64_t token,unsigned previous,unsigned interests);",
+      "category": "内部C接口",
+      "summary": "更新LT兴趣；fd必须已nonblocking，token复制到event不解引用。previous为旧兴趣，interests为新READ/WRITE位。",
+      "description": [
+        "更新LT兴趣；fd必须已nonblocking，token复制到event不解引用。previous为旧兴趣，interests为新READ/WRITE位。",
+        "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [
+        {
+          "name": "reactor",
+          "type": "WsReactor *",
+          "required": true,
+          "description": "当前worker的reactor。"
+        },
+        {
+          "name": "fd",
+          "type": "int",
+          "required": true,
+          "description": "借用非阻塞fd。"
+        },
+        {
+          "name": "token",
+          "type": "uint64_t",
+          "required": true,
+          "description": "包含世代的身份，不能只用可复用fd。"
+        },
+        {
+          "name": "previous",
+          "type": "unsigned",
+          "required": true,
+          "description": "上次成功注册兴趣位。"
+        },
+        {
+          "name": "interests",
+          "type": "unsigned",
+          "required": true,
+          "description": "新的WS_REACTOR_READ/WRITE组合，0撤销。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "成功0、失败-1，errno保留系统原因。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "system error",
+          "description": "创建/更新/等待可能失败；检查返回值及errno，不把空事件误认为完成。"
+        }
+      ],
+      "notes": [
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+      ],
+      "examples": [
+        {
+          "title": "内部reactor调用",
+          "language": "c",
+          "code": "if(ws_reactor_update(reactor,fd,token,0,WS_REACTOR_READ)<0){ /* inspect errno */ }"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-reactor-remove",
+      "name": "ws_reactor_remove",
+      "signature": "void ws_reactor_remove(WsReactor *reactor,int fd,unsigned previous);",
+      "category": "内部C接口",
+      "summary": "撤销fd兴趣，不关闭fd；在fd关闭/复用前调用。",
+      "description": [
+        "撤销fd兴趣，不关闭fd；在fd关闭/复用前调用。",
+        "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [
+        {
+          "name": "reactor",
+          "type": "WsReactor *",
+          "required": true,
+          "description": "所属reactor。"
+        },
+        {
+          "name": "fd",
+          "type": "int",
+          "required": true,
+          "description": "要移除的fd。"
+        },
+        {
+          "name": "previous",
+          "type": "unsigned",
+          "required": true,
+          "description": "旧兴趣位。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "system error",
+          "description": "创建/更新/等待可能失败；检查返回值及errno，不把空事件误认为完成。"
+        }
+      ],
+      "notes": [
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+      ],
+      "examples": [
+        {
+          "title": "内部reactor调用",
+          "language": "c",
+          "code": "ws_reactor_remove(reactor,fd,WS_REACTOR_READ);"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-reactor-wait",
+      "name": "ws_reactor_wait",
+      "signature": "int ws_reactor_wait(WsReactor *reactor,int wait_ms,WsReactorEvent *events,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "等待就绪事件，不执行Lua/回调；每次最多capacity项。",
+      "description": [
+        "等待就绪事件，不执行Lua/回调；每次最多capacity项。",
+        "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [
+        {
+          "name": "reactor",
+          "type": "WsReactor *",
+          "required": true,
+          "description": "所属reactor。"
+        },
+        {
+          "name": "wait_ms",
+          "type": "int",
+          "required": true,
+          "description": "毫秒，0不阻塞，-1无限；runtime传其他期限约束后的上界。"
+        },
+        {
+          "name": "events",
+          "type": "WsReactorEvent *",
+          "required": true,
+          "description": "调用者提供输出数组。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "输出数组元素数，不是字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": ">=0事件数，-1系统失败，errno提供原因。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "system error",
+          "description": "创建/更新/等待可能失败；检查返回值及errno，不把空事件误认为完成。"
+        }
+      ],
+      "notes": [
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+      ],
+      "examples": [
+        {
+          "title": "内部reactor调用",
+          "language": "c",
+          "code": "WsReactorEvent events[128];\nint count=ws_reactor_wait(reactor,10,events,128);"
+        }
+      ]
+    },
+    {
+      "id": "net-reactor-types",
+      "name": "WsReactor / WsReactorEvent",
+      "aliases": [
+        "WsReactor",
+        "WsReactorEvent"
+      ],
+      "signature": "typedef struct WsReactor WsReactor; typedef struct WsReactorEvent { uint64_t token; unsigned events; } WsReactorEvent;",
+      "category": "内部C接口",
+      "summary": "reactor句柄与就绪事件。",
+      "description": [
+        "token为复制的世代标识；events为WS_REACTOR_READ=1、WRITE=2、ERROR=4、HUP=8位集合。就绪只说明应尝试非阻塞系统调用，不保证读写一定成功。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/net/reactor.h",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "opaque reactor由create/destroy配对；事件table不持有Lua对象。"
+      ],
+      "examples": [
+        {
+          "title": "检查就绪位",
+          "language": "c",
+          "code": "if(event.events & WS_REACTOR_READ){ /* attempt bounded nonblocking read */ }"
+        }
+      ]
+    }
+  ]
+}

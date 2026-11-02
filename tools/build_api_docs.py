@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs/api"
 OUTPUT = DOCS / "index.html"
-ORDER = {name: i for i, name in enumerate(("runtime", "runtime_controls", "language_compiler", "script", "generation", "module", "log", "admin_log", "conf", "shared", "testing", "diagnostics", "debugger", "native", "native_log_controls", "model"))}
+ORDER = {name: i for i, name in enumerate(("runtime", "runtime_controls", "language_compiler", "script", "generation", "module", "net", "bytebuf", "log", "admin_log", "conf", "shared", "testing", "diagnostics", "debugger", "native", "native_log_controls", "model"))}
 LABELS = {"implemented": "已实现", "internal": "内部接口", "experimental": "实验模型"}
 RESERVED_IDS = {
     "overview", "conventions", "error-index", "main", "no-results", "menu-toggle",
@@ -79,7 +79,7 @@ def load_documents() -> list[dict]:
 
 
 def registered_names(source: str, table: str) -> list[str]:
-    match = re.search(r"luaL_Reg\s+" + re.escape(table) + r"\[\]\s*=\s*\{(.*?)\};", source, re.S)
+    match = re.search(r"luaL_Reg\s+" + re.escape(table) + r"\[\]\s*=\s*\{(.*?)\}\s*;", source, re.S)
     require(match is not None, f"cannot locate API registration table {table}; update documentation coverage rules")
     return re.findall(r'\{\s*"([^"\n]+)"\s*,', match.group(1))
 
@@ -92,6 +92,20 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     logger = (ROOT / "src/log/log.c").read_text() + "\n" + (ROOT / "src/log/log_controls.inc").read_text()
     expected = {"module." + n for n in registered_names(runtime, "methods")}
     expected.update("log." + n for n in registered_names(logger, "methods"))
+    network = (ROOT / "src/net/runtime_adapter.inc").read_text()
+    expected.update("net." + n for n in registered_names(network, "net_methods"))
+    socket_exports = set(registered_names(network, "socket_methods"))
+    listener = {"accept", "close", "local_address"}
+    stream = {"read", "write", "shutdown_write", "close", "local_address", "peer_address"}
+    udp = {"recvfrom", "send", "sendto", "close", "local_address", "peer_address"}
+    require(socket_exports == listener | stream | udp, "update socket API coverage for new methods")
+    for prefix, methods in (("TcpListener:", listener), ("TcpStream:", stream), ("UdpSocket:", udp)):
+        expected.update(prefix + n for n in methods)
+    buffer_source = (ROOT / "src/buffer/lua_api.inc").read_text()
+    # Names of both tables are checked explicitly; native object exports must
+    # remain visible even when their wrappers live outside runtime.c.
+    expected.update("bytebuf." + n for n in registered_names(buffer_source, "bytebuf_functions"))
+    expected.update("ByteBuf:" + n for n in registered_names(buffer_source, "bytebuf_methods") if not n.startswith("__"))
     for table, prefix in (("handles", "SharedHandle:"), ("writers", "WriterHandle:"), ("snapshots", "SharedSnapshot:")):
         expected.update(prefix + n for n in registered_names(shared, table))
     shared_export = shared[shared.index("int ws_shared_push_api("):]

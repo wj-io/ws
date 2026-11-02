@@ -12,7 +12,7 @@ local core = require("ws.compiler.core")
 local input = require("ws.compiler.core.input")
 
 local sdk = {}
-local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test"}
+local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test", "ws.net", "ws.bytebuf"}
 for _, name in ipairs(names) do
    local file = assert(io.open(sdk_root .. "/" .. name:gsub("%.", "/") .. ".wd", "rb"))
    sdk[name] = assert(file:read("*a"))
@@ -55,6 +55,8 @@ local log = require("ws.log")
 local conf = require("ws.conf")
 local shared = require("ws.shared")
 local test = require("ws.test")
+local net = require("ws.net")
+local bytebuf = require("ws.bytebuf")
 local type T = require("ws.types")
 local record App
    init: function(args: T.WsCodecValue)
@@ -92,6 +94,44 @@ function App.init(_: T.WsCodecValue)
    local count = snapshot:get("count")
    if count is number then print(count + 1) end
    print(snapshot:version())
+   local data <close> = bytebuf.alloc(64, 4096)
+   data:write_int(42, 4, "be", true):write_float(1.5, 8, "le")
+   local value: integer = data:read_int(4, "be", true)
+   local fraction: number = data:read_float(8, "le")
+   print(value, fraction, data:reader_index(), data:writer_index())
+   data:clear():write("header")
+   local view <close> = data:slice(0, 3)
+   local copy <close> = view:copy()
+   local combined <close> = bytebuf.compose({view, copy})
+   print(combined:to_string(), bytebuf.stats().cow_copied_bytes)
+   module.send("echo", "lua", "buffer", combined)
+   local listener, listen_error = net.tcp_listen("127.0.0.1", 0, 128)
+   if listener is T.WsTcpListener then
+      local address = listener:local_address()
+      if address is T.WsNetAddress then print(address.host, address.port) end
+      local stream, accept_error, peer = listener:accept(100)
+      if stream is T.WsTcpStream then
+         local received, read_error = stream:read(1024, 100)
+         if received is T.WsByteBuf then
+            local count, write_error, partial = stream:write(received, 100)
+            print(count, write_error, partial)
+            received:close()
+         else print(read_error) end
+         stream:shutdown_write()
+         stream:close()
+      else print(accept_error, peer) end
+      listener:close()
+   else print(listen_error) end
+   local datagram = net.udp_bind("127.0.0.1", 0)
+   if datagram is T.WsUdpSocket then
+      local packet, receive_error, peer, truncated = datagram:recvfrom(1024, 100)
+      if packet is T.WsByteBuf and peer is T.WsNetAddress then
+         datagram:sendto(packet, peer.host, peer.port, 100)
+         packet:close()
+      else print(receive_error, truncated) end
+      datagram:close()
+   end
+   print(net.stats().backend)
 end
 local suite = test.suite({name="SDK", benchmarks={
    test.bench("return value", function(): integer return 2+3 end),
@@ -121,6 +161,13 @@ local negative = {
    {"native handle construction", [[local type T=require("ws.types") local h:T.WsSharedHandle={} print(h)]]},
    {"codec function", [[local m=require("ws.module") m.send("echo", "lua", function() end)]]},
    {"missing required argument", [[local m=require("ws.module") m.send("echo")]]},
+   {"network port type", [[local n=require("ws.net") n.tcp_connect("127.0.0.1", "bad")]]},
+   {"network write requires ByteBuf", [[local type T=require("ws.types") local s:T.WsTcpStream=nil s:write("bad")]]},
+   {"ByteBuf endian enum", [[local b=require("ws.bytebuf") b.alloc():write_int(1,4,"middle",true)]]},
+   {"ByteBuf opaque construction", [[local type T=require("ws.types") local b:T.WsByteBuf={} print(b)]]},
+   {"ByteBuf compose argument", [[local b=require("ws.bytebuf") b.compose({"raw"})]]},
+   {"configuration startup args remain plain data", [[local type T=require("ws.types") local b=require("ws.bytebuf") local definition:T.WsModuleDefinition={entry_script="main.ws",startup_args=b.from("not IPC data")} print(definition)]]},
+   {"socket is not a cross-VM codec value", [[local type T=require("ws.types") local m=require("ws.module") local socket:T.WsTcpStream=nil m.send("echo","lua",socket)]]},
 }
 for _, case in ipairs(negative) do
    local failures = check(case[2])
@@ -128,4 +175,4 @@ for _, case in ipairs(negative) do
 end
 -- API coverage is checked by the generator; this checks the language's useful
 -- boundaries, not a mirror assertion for every declaration line.
-print("WS SDK declarations: 6 loaded; valid framework usage and " .. #negative .. " negative boundaries passed")
+print("WS SDK declarations: " .. #names .. " loaded; valid framework usage and " .. #negative .. " negative boundaries passed")

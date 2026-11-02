@@ -8,7 +8,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ("config", "debugging", "demo", "generation", "log_controls", "logging", "monitoring",
-            "test_loading", "testing", "ws_language")
+            "test_loading", "testing", "ws_language", "network")
 TEST_EXAMPLES = {"test_loading", "testing"}
 
 

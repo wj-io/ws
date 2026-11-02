@@ -346,7 +346,8 @@ function M.compile(input)
          directory = dirname(directory)
       end
    end
-   local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true, ["ws.test"] = mode == "test" }
+   local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true,
+      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.test"] = mode == "test" }
    local sdk_path = {}
    for name, source in pairs(input.sdk) do
       local path = "@sdk/" .. name:gsub("%.", "/") .. ".wd"

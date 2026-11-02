@@ -1,7 +1,7 @@
 {
   "format_version": 1,
-  "digest": "08193941efa69f8122c741c9aff4cbb4f9221c87e72e96387f617586acbcadbc",
-  "api_count": 75,
+  "digest": "b071e84fee0520d25dee44cf230651a1064cc9eb02187ca6f51be4d9487e404d",
+  "api_count": 117,
   "modules": [
     {
       "name": "ws.types",
@@ -32,14 +32,269 @@
       "name": "ws.test",
       "path": "ws/test.wd",
       "scope": "test-only"
+    },
+    {
+      "name": "ws.net",
+      "path": "ws/net.wd",
+      "scope": "business"
+    },
+    {
+      "name": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "scope": "business"
     }
   ],
   "apis": [
     {
+      "name": "ByteBuf:capacity",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 506,
+      "signature": "ByteBuf:capacity() -> count",
+      "declaration": "function(self: WsByteBuf): integer",
+      "summary": "查询逻辑容量。",
+      "description": [
+        "与已写字节数不同；池的实际backing分配可能更大。"
+      ],
+      "entry": "bytebuf-capacity",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:clear",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 521,
+      "signature": "ByteBuf:clear() -> self",
+      "declaration": "function(self: WsByteBuf): WsByteBuf",
+      "summary": "重置可写对象读写索引。",
+      "description": [
+        "将reader/writer置0，保留容量，不承诺擦除历史字节。只读对象禁止clear；既有快照不改变。"
+      ],
+      "entry": "bytebuf-clear",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:close",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 524,
+      "signature": "ByteBuf:close()",
+      "declaration": "function(self: WsByteBuf)",
+      "summary": "幂等释放本包装的原生引用。",
+      "description": [
+        "无返回值，允许重复调用；__gc和__close使用同一资源释放路径。",
+        "子视图、MQ/发送pin有自己的引用，关闭本包装不会撤销已接纳快照；之后访问本包装报BUF_CLOSED。"
+      ],
+      "entry": "bytebuf-close",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:copy",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 512,
+      "signature": "ByteBuf:copy([index[, length]]) -> buffer",
+      "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): WsByteBuf",
+      "summary": "复制为独立可写缓冲区。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
+      ],
+      "entry": "bytebuf-copy",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:get_int",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 485,
+      "signature": "ByteBuf:get_int(index[, width[, endian[, signed]]]) -> value",
+      "declaration": "function(self: WsByteBuf, index: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): integer",
+      "summary": "按宽度与字节序读取整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "entry": "bytebuf-get-int",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:read_float",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 494,
+      "signature": "ByteBuf:read_float([width[, endian]]) -> value",
+      "declaration": "function(self: WsByteBuf, width?: integer | nil, endian?: WsByteOrder | nil): number",
+      "summary": "以指定字节序读取有限浮点数。",
+      "description": [
+        "4字节为IEEE binary32，8字节为binary64；write推进writer，read成功才推进reader。",
+        "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
+      ],
+      "entry": "bytebuf-read-float",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:read_int",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 482,
+      "signature": "ByteBuf:read_int([width[, endian[, signed]]]) -> value",
+      "declaration": "function(self: WsByteBuf, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): integer",
+      "summary": "按宽度与字节序读取整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "entry": "bytebuf-read-int",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:read_slice",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 518,
+      "signature": "ByteBuf:read_slice(length) -> buffer",
+      "declaration": "function(self: WsByteBuf, length: integer): WsByteBuf",
+      "summary": "读取零拷贝只读切片并推进reader。",
+      "description": [
+        "与slice(reader,length)相同，但成功后推进来源reader；失败不改变索引。"
+      ],
+      "entry": "bytebuf-read-slice",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:readable_bytes",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 503,
+      "signature": "ByteBuf:readable_bytes() -> count",
+      "declaration": "function(self: WsByteBuf): integer",
+      "summary": "查询可读字节数。",
+      "description": [
+        "始终等于writer_index-reader_index。"
+      ],
+      "entry": "bytebuf-readable-bytes",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:reader_index",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 497,
+      "signature": "ByteBuf:reader_index([index]) -> integer|self",
+      "declaration": "function(self: WsByteBuf, index?: integer | nil): integer | WsByteBuf",
+      "summary": "查询或调整独立读索引。",
+      "description": [
+        "省略参数返回0-based读索引；传index仅改变本包装的reader，不修改共享字节。只读快照也允许调整reader。"
+      ],
+      "entry": "bytebuf-reader-index",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:set_int",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 488,
+      "signature": "ByteBuf:set_int(index, value[, width[, endian[, signed]]]) -> self",
+      "declaration": "function(self: WsByteBuf, index: integer, value: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): WsByteBuf",
+      "summary": "按宽度与字节序写入整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "entry": "bytebuf-set-int",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:slice",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 509,
+      "signature": "ByteBuf:slice([index[, length]]) -> buffer",
+      "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): WsByteBuf",
+      "summary": "取得零拷贝只读切片。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。保留整块backing容量预算；来源close不撤销切片，来源后续修改走COW。"
+      ],
+      "entry": "bytebuf-slice",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:to_string",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 515,
+      "signature": "ByteBuf:to_string([index[, length]]) -> value",
+      "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): string",
+      "summary": "复制字节为Lua字符串。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
+      ],
+      "entry": "bytebuf-to-string",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:write",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 476,
+      "signature": "ByteBuf:write(value) -> self",
+      "declaration": "function(self: WsByteBuf, value: string): WsByteBuf",
+      "summary": "在writer位置追加字符串。",
+      "description": [
+        "复制字符串字节，成功推进writer；需要时有界扩容，存在快照时先COW。"
+      ],
+      "entry": "bytebuf-write",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:write_float",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 491,
+      "signature": "ByteBuf:write_float(value[, width[, endian]]) -> self",
+      "declaration": "function(self: WsByteBuf, value: number, width?: integer | nil, endian?: WsByteOrder | nil): WsByteBuf",
+      "summary": "以指定字节序追加有限浮点数。",
+      "description": [
+        "4字节为IEEE binary32，8字节为binary64；write推进writer，read成功才推进reader。",
+        "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
+      ],
+      "entry": "bytebuf-write-float",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:write_int",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 479,
+      "signature": "ByteBuf:write_int(value[, width[, endian[, signed]]]) -> self",
+      "declaration": "function(self: WsByteBuf, value: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): WsByteBuf",
+      "summary": "按宽度与字节序写入整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "entry": "bytebuf-write-int",
+      "scope": "business"
+    },
+    {
+      "name": "ByteBuf:writer_index",
+      "module": "ws.bytebuf",
+      "path": "ws/types.wd",
+      "line": 500,
+      "signature": "ByteBuf:writer_index() -> count",
+      "declaration": "function(self: WsByteBuf): integer",
+      "summary": "查询写索引。",
+      "description": [
+        "只读查询，不接受setter；仅write/clear等原生操作推进。"
+      ],
+      "entry": "bytebuf-writer-index",
+      "scope": "business"
+    },
+    {
       "name": "ConfigFile:close",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 235,
+      "line": 242,
       "signature": "file:close() -> boolean | nil, error",
       "declaration": "function(self: WsConfigFile): boolean | nil, string | nil",
       "summary": "停止监控并释放本地配置状态，不删除 shared 最后版本。",
@@ -54,7 +309,7 @@
       "name": "ConfigFile:get",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 214,
+      "line": 221,
       "signature": "file:get(path1, ...) -> value | nil, error",
       "declaration": "function(self: WsConfigFile, ...: string | integer): any, string | nil",
       "summary": "读取最后一次成功接受的本地配置值。",
@@ -69,7 +324,7 @@
       "name": "ConfigFile:publish",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 220,
+      "line": 227,
       "signature": "file:publish(data_name) -> version | nil, error",
       "declaration": "function(self: WsConfigFile, data_name: string): integer | nil, string | nil",
       "summary": "将已接受配置原子发布为一个 shared 数据集。",
@@ -86,7 +341,7 @@
       "name": "ConfigFile:reload",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 223,
+      "line": 230,
       "signature": "file:reload([force]) -> changed, version | nil, error",
       "declaration": "function(self: WsConfigFile, force?: boolean | nil): boolean | nil, integer | string | nil",
       "summary": "重新读取配置，成功后同时更新本地数据和绑定的 shared 版本。",
@@ -103,7 +358,7 @@
       "name": "ConfigFile:status",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 232,
+      "line": 239,
       "signature": "file:status() -> table",
       "declaration": "function(self: WsConfigFile): WsConfigStatus",
       "summary": "查询文件对象与自动重载状态的独立快照。",
@@ -117,7 +372,7 @@
       "name": "ConfigFile:unwatch",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 229,
+      "line": 236,
       "signature": "file:unwatch() -> boolean | nil, error",
       "declaration": "function(self: WsConfigFile): boolean | nil, string | nil",
       "summary": "请求停止当前文件监控，保留本地及 shared 数据。",
@@ -132,7 +387,7 @@
       "name": "ConfigFile:values",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 217,
+      "line": 224,
       "signature": "file:values() -> table | nil, error",
       "declaration": "function(self: WsConfigFile): table | nil, string | nil",
       "summary": "取得完整本地配置的独立副本。",
@@ -146,7 +401,7 @@
       "name": "ConfigFile:watch",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 226,
+      "line": 233,
       "signature": "file:watch([options]) -> task_id | nil, error",
       "declaration": "function(self: WsConfigFile, options?: WsConfigWatchOptions | nil): integer | nil, string | nil",
       "summary": "启动一个框架任务，定时检查并重新发布变化文件。",
@@ -163,7 +418,7 @@
       "name": "SharedHandle:get",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 175,
+      "line": 182,
       "signature": "handle:get(key, ...) -> value, data_version",
       "declaration": "function(self: WsSharedHandle, ...: string | integer): WsSharedValue, integer",
       "summary": "一次获取当前根，在同一版本中解析整条路径。",
@@ -178,7 +433,7 @@
       "name": "SharedHandle:snapshot",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 178,
+      "line": 185,
       "signature": "handle:snapshot() -> SharedSnapshot",
       "declaration": "function(self: WsSharedHandle): WsSharedSnapshot",
       "summary": "固定取得时的数据版本，供多个字段或跨等待保持一致读取。",
@@ -193,7 +448,7 @@
       "name": "SharedSnapshot:close",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 206,
+      "line": 213,
       "signature": "snapshot:close() -> ()",
       "declaration": "function(self: WsSharedSnapshot)",
       "summary": "幂等关闭整个读取租约及其派生视图。",
@@ -208,7 +463,7 @@
       "name": "SharedSnapshot:get",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 197,
+      "line": 204,
       "signature": "snapshot:get(key, ...) -> value",
       "declaration": "function(self: WsSharedSnapshot, ...: string | integer): WsSharedValue",
       "summary": "在快照固定版本中解析路径。",
@@ -223,7 +478,7 @@
       "name": "SharedSnapshot:root",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 200,
+      "line": 207,
       "signature": "snapshot:root() -> SharedView",
       "declaration": "function(self: WsSharedSnapshot): WsSharedView",
       "summary": "取得快照的根只读视图。",
@@ -238,7 +493,7 @@
       "name": "SharedSnapshot:version",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 203,
+      "line": 210,
       "signature": "snapshot:version() -> data_version",
       "declaration": "function(self: WsSharedSnapshot): integer",
       "summary": "返回快照已固定的数据版本。",
@@ -249,10 +504,228 @@
       "scope": "business"
     },
     {
+      "name": "TcpListener:accept",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 533,
+      "signature": "TcpListener:accept([timeout_ms]) -> stream|nil, error, peer|nil",
+      "declaration": "function(self: WsTcpListener, timeout_ms?: integer | nil): WsTcpStream | nil, string | nil, WsNetAddress | nil",
+      "summary": "等待并接受一个TCP连接。",
+      "description": [
+        "返回的stream属于监听器所属VM，不跨线程/VM转移fd；listener close会唤醒等待。"
+      ],
+      "entry": "net-accept",
+      "scope": "business"
+    },
+    {
+      "name": "TcpListener:close",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 539,
+      "signature": "TcpListener:close() -> true",
+      "declaration": "function(self: WsTcpListener): boolean",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "entry": "net-tcplistener-close",
+      "scope": "business"
+    },
+    {
+      "name": "TcpListener:local_address",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 536,
+      "signature": "TcpListener:local_address() -> address|nil, error",
+      "declaration": "function(self: WsTcpListener): WsNetAddress | nil, string | nil",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "entry": "net-local-address",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:close",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 563,
+      "signature": "TcpStream:close() -> true",
+      "declaration": "function(self: WsTcpStream): boolean",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "entry": "net-tcpstream-close",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:local_address",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 557,
+      "signature": "TcpStream:local_address() -> address|nil, error",
+      "declaration": "function(self: WsTcpStream): WsNetAddress | nil, string | nil",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "entry": "net-tcpstream-local-address",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:peer_address",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 560,
+      "signature": "TcpStream:peer_address() -> address|nil, error",
+      "declaration": "function(self: WsTcpStream): WsNetAddress | nil, string | nil",
+      "summary": "查询对端数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "entry": "net-tcpstream-peer-address",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:read",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 548,
+      "signature": "TcpStream:read([max_bytes[, timeout_ms]]) -> buffer|nil, error",
+      "declaration": "function(self: WsTcpStream, max_bytes?: integer | nil, timeout_ms?: integer | nil): WsByteBuf | nil, string | nil",
+      "summary": "读取当前可用的一段TCP字节。",
+      "description": [
+        "返回ByteBuf，不承诺填满max_bytes，不保留应用消息边界；无后台预读。",
+        "EOF明确返回nil,\"EOF\"；成功不返回空ByteBuf。"
+      ],
+      "entry": "net-read",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:shutdown_write",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 554,
+      "signature": "TcpStream:shutdown_write() -> true|nil, error",
+      "declaration": "function(self: WsTcpStream): boolean | nil, string | nil",
+      "summary": "关闭TCP写方向，保留读方向。",
+      "description": [
+        "发送FIN，不丢弃已经可读的数据；后续read仍可等待响应或EOF。"
+      ],
+      "entry": "net-shutdown-write",
+      "scope": "business"
+    },
+    {
+      "name": "TcpStream:write",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 551,
+      "signature": "TcpStream:write(buffer[, timeout_ms]) -> count|nil, error, partial",
+      "declaration": "function(self: WsTcpStream, buffer: WsByteBuf, timeout_ms?: integer | nil): integer | nil, string | nil, integer",
+      "summary": "完整写出ByteBuf可读区。",
+      "description": [
+        "成功表示这次字节已交给本地socket，不保证对端业务处理完成；reader_index不前移。",
+        "提交时保留只读快照，source修改走COW；等待期间占用写背压预算，完成/失败/关闭释放pin。"
+      ],
+      "entry": "net-write",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:close",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 587,
+      "signature": "UdpSocket:close() -> true",
+      "declaration": "function(self: WsUdpSocket): boolean",
+      "summary": "幂等关闭本VM网络对象。",
+      "description": [
+        "释放socket并唤醒挂起操作；取消不执行新的Lua业务回调。",
+        "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
+      ],
+      "entry": "net-udpsocket-close",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:local_address",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 581,
+      "signature": "UdpSocket:local_address() -> address|nil, error",
+      "declaration": "function(self: WsUdpSocket): WsNetAddress | nil, string | nil",
+      "summary": "查询本地数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "entry": "net-udpsocket-local-address",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:peer_address",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 584,
+      "signature": "UdpSocket:peer_address() -> address|nil, error",
+      "declaration": "function(self: WsUdpSocket): WsNetAddress | nil, string | nil",
+      "summary": "查询对端数字地址。",
+      "description": [
+        "查询不yield；返回table可自由保存修改，不改变socket。"
+      ],
+      "entry": "net-udpsocket-peer-address",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:recvfrom",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 572,
+      "signature": "UdpSocket:recvfrom([max_bytes[, timeout_ms]]) -> buffer|nil, error, peer|nil, truncated",
+      "declaration": "function(self: WsUdpSocket, max_bytes?: integer | nil, timeout_ms?: integer | nil): WsByteBuf | nil, string | nil, WsNetAddress | nil, boolean",
+      "summary": "等待一条UDP报文。",
+      "description": [
+        "每次成功消费一条报文，包括零长度报文；不拼接多条报文。",
+        "超过max_bytes的报文返回前缀及truncated=true，余下字节丢弃；不会报告未知的完整原长度。"
+      ],
+      "entry": "net-recvfrom",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:send",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 575,
+      "signature": "UdpSocket:send(buffer[, timeout_ms]) -> count|nil, error",
+      "declaration": "function(self: WsUdpSocket, buffer: WsByteBuf, timeout_ms?: integer | nil): integer | nil, string | nil",
+      "summary": "发送一条UDP报文。",
+      "description": [
+        "使用udp_connect固定的peer，未连接返回NET_NOT_CONNECTED。",
+        "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
+      ],
+      "entry": "net-send",
+      "scope": "business"
+    },
+    {
+      "name": "UdpSocket:sendto",
+      "module": "ws.net",
+      "path": "ws/types.wd",
+      "line": 578,
+      "signature": "UdpSocket:sendto(buffer, host, port[, timeout_ms]) -> count|nil, error",
+      "declaration": "function(self: WsUdpSocket, buffer: WsByteBuf, host: string, port: integer, timeout_ms?: integer | nil): integer | nil, string | nil",
+      "summary": "发送一条UDP报文。",
+      "description": [
+        "使用显式目标地址。",
+        "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
+      ],
+      "entry": "net-sendto",
+      "scope": "business"
+    },
+    {
       "name": "WriterHandle:publish",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 189,
+      "line": 196,
       "signature": "writer:publish(plain_table, expected_data_version) -> data_version",
       "declaration": "function(self: WsSharedWriter, plain_table: table, expected_data_version: integer): integer",
       "summary": "验证并构建整棵新树，以版本比较后一次切换当前根。",
@@ -268,7 +741,7 @@
       "name": "WriterHandle:version",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 186,
+      "line": 193,
       "signature": "writer:version() -> data_version",
       "declaration": "function(self: WsSharedWriter): integer",
       "summary": "读取当前有效写句柄对应数据集的最新版本号。",
@@ -277,6 +750,80 @@
         "该查询会核验写资格；版本查询与之后 publish 并非一个事务，publish 仍必须传 expected_data_version 并处理冲突。"
       ],
       "entry": "shared-writer-version",
+      "scope": "business"
+    },
+    {
+      "name": "bytebuf.alloc",
+      "module": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "line": 13,
+      "signature": "bytebuf.alloc([initial[, maximum]]) -> buffer",
+      "declaration": "function(initial?: integer | nil, maximum?: integer | nil): T.WsByteBuf",
+      "summary": "分配可增长的可写ByteBuf。",
+      "description": [
+        "初始reader/writer均0，capacity为initial，不把容量当作已写入数据。",
+        "maximum不超过bytebuf.max_buffer_bytes；底层池可能按size class分配更大块并按实际容量计费。"
+      ],
+      "entry": "bytebuf-alloc",
+      "scope": "business"
+    },
+    {
+      "name": "bytebuf.compose",
+      "module": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "line": 19,
+      "signature": "bytebuf.compose(buffers) -> buffer",
+      "declaration": "function(buffers: {T.WsByteBuf}): T.WsByteBuf",
+      "summary": "零拷贝组合多个可读区。",
+      "description": [
+        "buffers必须为无metatable稠密数组；取每个来源的reader..writer快照，不consume来源。",
+        "返回只读、扁平片段视图；来源修改采用COW。空数组/空片段合法；片段/总长度/预算均有界。"
+      ],
+      "entry": "bytebuf-compose",
+      "scope": "business"
+    },
+    {
+      "name": "bytebuf.from",
+      "module": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "line": 16,
+      "signature": "bytebuf.from(value) -> buffer",
+      "declaration": "function(value: string): T.WsByteBuf",
+      "summary": "复制字符串到可写ByteBuf。",
+      "description": [
+        "保留字符串内NUL及任意二进制字节；复制一次原始负载，不保留Lua字符串指针。"
+      ],
+      "entry": "bytebuf-from",
+      "scope": "business"
+    },
+    {
+      "name": "bytebuf.stats",
+      "module": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "line": 22,
+      "signature": "bytebuf.stats() -> statistics",
+      "declaration": "function(): T.WsByteBufStats",
+      "summary": "查询pool和当前module的原生内存统计。",
+      "description": [
+        "返回时点快照；除owner_bytes/owner_views外均为进程内该pool全局统计。",
+        "slice可能只读1字节却保留整个backing；MQ逻辑长度与此保守计费不是同一预算。"
+      ],
+      "entry": "bytebuf-stats",
+      "scope": "business"
+    },
+    {
+      "name": "bytebuf.trim",
+      "module": "ws.bytebuf",
+      "path": "ws/bytebuf.wd",
+      "line": 25,
+      "signature": "bytebuf.trim()",
+      "declaration": "function()",
+      "summary": "释放pool当前空闲缓存块。",
+      "description": [
+        "不移动或撤销活view/pin，不执行Lua GC；存在快照时相关backing仍保留。",
+        "不yield，不承诺RSS立即下降，也不重置累计计数器。"
+      ],
+      "entry": "bytebuf-trim",
       "scope": "business"
     },
     {
@@ -669,7 +1216,8 @@
       "summary": "投递一个请求并挂起当前框架任务，等待目标处理器的自动回复。",
       "description": [
         "先登记等待与 Session，再尝试接纳请求；接纳失败抛错且不会遗留等待。成功接纳后当前 coroutine 让出，worker 可执行其他任务。",
-        "请求处理器正常返回时，框架把返回值按数据编码传回调用方；响应恢复原来的调用栈，不重新进入 dispatch。返回值数量及 nil 位置保持。"
+        "请求处理器正常返回时，框架把返回值按数据编码传回调用方；响应恢复原来的调用栈，不重新进入 dispatch。返回值数量及 nil 位置保持。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-call",
       "scope": "business"
@@ -684,7 +1232,8 @@
       "summary": "使用本次指定的毫秒超时发起 RPC。",
       "description": [
         "请求、路由、编码和自动回复规则与 module.call 相同；仅以 timeout_ms 替代启动配置的默认超时。",
-        "超时以单调时钟计量。未领取的排队请求可被移除；已开始/已领取的任务仍可能继续执行，其迟到结果不再唤醒已经结束的等待。"
+        "超时以单调时钟计量。未领取的排队请求可被移除；已开始/已领取的任务仍可能继续执行，其迟到结果不再唤醒已经结束的等待。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-call-timeout",
       "scope": "business"
@@ -804,7 +1353,8 @@
       "summary": "投递单向事件，只确认框架是否接纳。",
       "description": [
         "成功接纳后立即返回 true，不等待目标执行，不创建 RPC Session，也不接收目标返回值。成功接纳后 payload 归框架所有。",
-        "精确目标和 push/pull 组的选择规则与 module.call 相同。输入格式错误仍然抛 Lua 错误；路由和容量接纳拒绝返回 nil, error 字符串。"
+        "精确目标和 push/pull 组的选择规则与 module.call 相同。输入格式错误仍然抛 Lua 错误；路由和容量接纳拒绝返回 nil, error 字符串。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-send",
       "scope": "business"
@@ -834,7 +1384,8 @@
       "summary": "为多例定义创建一个独立 VM 的具名实例。",
       "description": [
         "定义必须配置为 multiple。编号可由 options.id 指定，或由定义内递增游标自动分配；已存在或保留的编号不会被悄悄替换。",
-        "options.args 以数据编码复制到新 VM，作为 init(args) 的一个参数；省略或为 nil 时使用定义的 startup_args。"
+        "options.args 以数据编码复制到新 VM，作为 init(args) 的一个参数；省略或为 nil 时使用定义的 startup_args。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-spawn",
       "scope": "business"
@@ -915,6 +1466,76 @@
       "scope": "business"
     },
     {
+      "name": "net.stats",
+      "module": "ws.net",
+      "path": "ws/net.wd",
+      "line": 25,
+      "signature": "net.stats() -> statistics",
+      "declaration": "function(): T.WsNetStats",
+      "summary": "取得当前module网络资源统计。",
+      "description": [
+        "仅是当前时点快照；不包含其他module的socket，也不触发poll/GC。"
+      ],
+      "entry": "net-stats",
+      "scope": "business"
+    },
+    {
+      "name": "net.tcp_connect",
+      "module": "ws.net",
+      "path": "ws/net.wd",
+      "line": 16,
+      "signature": "net.tcp_connect(host, port[, timeout_ms]) -> stream|nil, error",
+      "declaration": "function(host: string, port: integer, timeout_ms?: integer | nil): T.WsTcpStream | nil, string | nil",
+      "summary": "连接数字IP的TCP端点。",
+      "description": [
+        "连接通过reactor完成，成功返回所属VM的stream；失败不返回半初始化对象。"
+      ],
+      "entry": "net-tcp-connect",
+      "scope": "business"
+    },
+    {
+      "name": "net.tcp_listen",
+      "module": "ws.net",
+      "path": "ws/net.wd",
+      "line": 13,
+      "signature": "net.tcp_listen(host, port[, backlog]) -> listener|nil, error",
+      "declaration": "function(host: string, port: integer, backlog?: integer | nil): T.WsTcpListener | nil, string | nil",
+      "summary": "创建非阻塞TCP监听器。",
+      "description": [
+        "监听器只属于当前VM，不能经MQ传递；不会后台accept或预读。"
+      ],
+      "entry": "net-tcp-listen",
+      "scope": "business"
+    },
+    {
+      "name": "net.udp_bind",
+      "module": "ws.net",
+      "path": "ws/net.wd",
+      "line": 19,
+      "signature": "net.udp_bind(host, port) -> socket|nil, error",
+      "declaration": "function(host: string, port: integer): T.WsUdpSocket | nil, string | nil",
+      "summary": "创建绑定本地地址的UDP对象。",
+      "description": [
+        "UDP保持报文边界；使用sendto发送到指定peer。"
+      ],
+      "entry": "net-udp-bind",
+      "scope": "business"
+    },
+    {
+      "name": "net.udp_connect",
+      "module": "ws.net",
+      "path": "ws/net.wd",
+      "line": 22,
+      "signature": "net.udp_connect(host, port) -> socket|nil, error",
+      "declaration": "function(host: string, port: integer): T.WsUdpSocket | nil, string | nil",
+      "summary": "创建已连接UDP对象。",
+      "description": [
+        "UDP保持报文边界；send使用固定peer，连接不执行TCP握手。"
+      ],
+      "entry": "net-udp-connect",
+      "scope": "business"
+    },
+    {
       "name": "shared.info",
       "module": "ws.shared",
       "path": "ws/shared.wd",
@@ -963,7 +1584,7 @@
       "name": "t:deep_eq",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 266,
+      "line": 273,
       "signature": "t:deep_eq(actual, expected [, message])",
       "declaration": "function(self: WsTestContext, actual: any, expected: any, message?: any): boolean",
       "summary": "原始数据深比较，支持环；不触发__index/__eq等元方法。",
@@ -978,7 +1599,7 @@
       "name": "t:defer",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 281,
+      "line": 288,
       "signature": "t:defer(fn)",
       "declaration": "function(self: WsTestContext, fn: WsTestCallback)",
       "summary": "登记LIFO清理，单条清理失败不会阻止其余项。",
@@ -993,7 +1614,7 @@
       "name": "t:eq",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 263,
+      "line": 270,
       "signature": "t:eq(actual, expected [, message])",
       "declaration": "function(self: WsTestContext, actual: any, expected: any, message?: any): boolean",
       "summary": "使用raw equality比较值；不调用__eq。",
@@ -1008,7 +1629,7 @@
       "name": "t:eventually",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 284,
+      "line": 291,
       "signature": "t:eventually(predicate [, options])",
       "declaration": "function(self: WsTestContext, predicate: (function(): boolean | nil, any...), options?: WsTestEventuallyOptions | nil): boolean",
       "summary": "在单调时间预算内轮询不yield的状态谓词。",
@@ -1023,7 +1644,7 @@
       "name": "t:fail",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 275,
+      "line": 282,
       "signature": "t:fail(message)",
       "declaration": "function(self: WsTestContext, message?: any)",
       "summary": "显式记录sticky断言失败并抛错。",
@@ -1038,7 +1659,7 @@
       "name": "t:mock_import",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 287,
+      "line": 294,
       "signature": "t:mock_import(name, replacement)",
       "declaration": "function(self: WsTestContext, name: string, replacement: any)",
       "summary": "unit setup首次导入前替换当前VM内可访问的源码依赖。",
@@ -1053,7 +1674,7 @@
       "name": "t:raises",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 272,
+      "line": 279,
       "signature": "t:raises(fn [, contains]) → error_value",
       "declaration": "function(self: WsTestContext, fn: (function(): any...), contains?: string | nil): any",
       "summary": "检查普通业务异常，可指定字面子串；不消除已有测试失败。",
@@ -1068,7 +1689,7 @@
       "name": "t:skip",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 278,
+      "line": 285,
       "signature": "t:skip(reason)",
       "declaration": "function(self: WsTestContext, reason: string)",
       "summary": "动态跳过当前执行体，仍清理；不会覆盖此前的失败。",
@@ -1083,7 +1704,7 @@
       "name": "t:truthy",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 269,
+      "line": 276,
       "signature": "t:truthy(value [, message])",
       "declaration": "function(self: WsTestContext, value: any, message?: any): boolean",
       "summary": "按Lua真值检查，只有false/nil失败。",
@@ -1098,7 +1719,7 @@
       "name": "t:write_file",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 290,
+      "line": 297,
       "signature": "t:write_file(relative_path, bytes)",
       "declaration": "function(self: WsTestContext, relative_path: string, bytes: string)",
       "summary": "原子替换case临时配置目录中的文件。",

@@ -117,9 +117,9 @@
       "name": "WsRuntimeOptions",
       "signature": "typedef struct WsRuntimeOptions { ... } WsRuntimeOptions",
       "category": "内部 C 接口",
-      "summary": "选择运行时的本机诊断、日志文件及可选 Lua 分配器。",
+      "summary": "选择运行时诊断、日志及Lua/ByteBuf池共用的可选分配器。",
       "description": [
-        "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。"
+        "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。 同一allocator还用于本次ByteBuf原生pool；所有相关owner/view/pin均须在返回前回收，allocator_context至少活到调用返回。"
       ],
       "params": [
         {
@@ -161,14 +161,14 @@
           "name": "allocator",
           "type": "WsRuntimeAllocator",
           "required": false,
-          "description": "所有本次控制/业务VM使用的Lua分配器，不影响框架原生malloc及独立诊断控制VM。",
-          "default": "NULL，Lua默认分配器"
+          "description": "用于本次控制/业务VM的Lua分配，以及ByteBuf原生pool分配/释放；不覆盖其他框架malloc、网络reactor bookkeeping或独立诊断控制VM。",
+          "default": "NULL：Lua与ByteBuf各使用系统默认分配器"
         },
         {
           "name": "allocator_context",
           "type": "void *",
           "required": false,
-          "description": "分配器借用上下文，跨本次所有VM共享。",
+          "description": "跨本次Lua VM和ByteBuf原生pool共享的借用上下文；至少活到ws_runtime_run_options返回，回收路径仍会调用它。",
           "default": "NULL"
         }
       ],
@@ -191,9 +191,10 @@
       "name": "WsRuntimeAllocator",
       "signature": "void *(*WsRuntimeAllocator)(void *context, void *pointer, size_t old_size, size_t new_size)",
       "category": "内部 C 接口",
-      "summary": "按 Lua 分配器协议支持宿主内存管理与故障注入。",
+      "summary": "为Lua VM与ByteBuf池提供宿主内存管理和故障注入。",
       "description": [
-        "回调必须满足 Lua lua_Alloc 协议，不可调用 Lua、throw或longjmp。pointer=NULL 时 old_size 是对象类型标记而非已有字节；new_size=0释放并返回NULL。增长失败返回NULL，旧块保持有效；缩小必须成功。状态创建使用seed=0，默认NULL allocator使用luaL_newstate。"
+        "回调必须满足 Lua lua_Alloc 协议，不可调用 Lua、throw或longjmp。pointer=NULL 时 old_size 是对象类型标记而非已有字节；new_size=0释放并返回NULL。增长失败返回NULL，旧块保持有效；缩小必须成功。状态创建使用seed=0，默认NULL allocator使用luaL_newstate。",
+        "ByteBuf原生pool也使用该回调：old_size为精确分配字节，pointer=NULL时old_size=0；不要把此时0误认为Lua对象类型。原生预算/分配失败由BUF_*错误报告，不保证与Lua LUA_ERRMEM相同。"
       ],
       "params": [
         {
@@ -212,7 +213,7 @@
           "name": "old_size",
           "type": "size_t",
           "required": true,
-          "description": "已有分配长度，NULL指针时为Lua类型标记。"
+          "description": "已有块的分配字节；pointer=NULL时，Lua可能传对象类型标记，ByteBuf pool传0。"
         },
         {
           "name": "new_size",
@@ -232,6 +233,10 @@
         {
           "code": "LUA_ERRMEM",
           "description": "拒绝分配在受保护边界返回错误；回调违反协议或原生内存损坏不属于可恢复错误。"
+        },
+        {
+          "code": "BUF_PROCESS_BUDGET / BUF_OUT_OF_MEMORY",
+          "description": "ByteBuf pool增长分配失败以BUF_*返回/抛错；所有原生引用仍按所有权回收。"
         }
       ],
       "notes": [],

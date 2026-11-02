@@ -13,7 +13,7 @@ INCLUDES = -I$(BUILD)/lua/src -Isrc -I$(BUILD)/include -I$(BUILD)/yaml/include
 LIBS = -lm -pthread
 LUA_NAMES = $(filter-out lua luac,$(basename $(notdir $(wildcard vendor/lua/5.5.1/src/*.c))))
 LUA_OBJS = $(addprefix $(BUILD)/obj/lua/,$(addsuffix .o,$(LUA_NAMES)))
-RUNTIME_NAMES = runtime main message/codec loader/loader shared/shared log/log log/file_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
+RUNTIME_NAMES = runtime main buffer/bytebuf net/reactor net/net message/codec loader/loader shared/shared log/log log/file_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
 RUNTIME_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(RUNTIME_NAMES)))
 YAML_NAMES = api reader scanner parser writer emitter loader dumper
 YAML_OBJS = $(addprefix $(BUILD)/obj/yaml/,$(addsuffix .o,$(YAML_NAMES)))
@@ -106,7 +106,23 @@ $(BUILD)/tests/test_conf_native: tests/test_conf_native.c $(BUILD)/obj/conf/conf
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(BUILD)/tests/test_profiler: tests/test_profiler.c $(BUILD)/obj/diagnostics/profiler.o $(BUILD)/obj/message/codec.o $(BUILD)/lib/liblua.a
+$(BUILD)/tests/test_profiler: tests/test_profiler.c $(BUILD)/obj/diagnostics/profiler.o $(BUILD)/obj/message/codec.o $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+$(BUILD)/tests/test_bytebuf: tests/test_bytebuf.c $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+$(BUILD)/tests/test_codec_buffers: tests/test_codec_buffers.c $(BUILD)/obj/message/codec.o $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+$(BUILD)/tests/test_reactor: tests/test_reactor.c $(BUILD)/obj/net/reactor.o
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+$(BUILD)/tests/test_net_native: tests/test_net_native.c $(BUILD)/obj/net/net.o $(BUILD)/obj/net/reactor.o $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
@@ -114,7 +130,11 @@ $(BUILD)/tests/test_runtime_faults: tests/test_runtime_faults.c $(filter-out $(B
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
-test-unit: $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_source_maps $(BUILD)/tests/test_log $(BUILD)/tests/test_conf_native $(BUILD)/tests/test_profiler
+test-unit: $(BUILD)/tests/test_bytebuf $(BUILD)/tests/test_codec_buffers $(BUILD)/tests/test_reactor $(BUILD)/tests/test_net_native $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_source_maps $(BUILD)/tests/test_log $(BUILD)/tests/test_conf_native $(BUILD)/tests/test_profiler
+	$(BUILD)/tests/test_bytebuf
+	$(BUILD)/tests/test_codec_buffers
+	$(BUILD)/tests/test_reactor
+	$(BUILD)/tests/test_net_native
 	$(BUILD)/tests/test_shared
 	$(BUILD)/tests/test_loader
 	$(BUILD)/tests/test_source_maps
@@ -125,6 +145,7 @@ test-unit: $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loa
 	$(BUILD)/tools/lua tests/test_upstream_fixes.lua
 
 test-runtime: $(BUILD)/bin/ws $(BUILD)/tests/test_runtime_faults examples
+	$(PYTHON) tests/test_net.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_runtime.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_log.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_log_config.py --binary $(BUILD)/bin/ws

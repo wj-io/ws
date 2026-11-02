@@ -12,6 +12,8 @@ struct TestContext {
     WsPayload result;
     const char *shared_names[256];
     size_t shared_leases[256], shared_count;
+    WsNetStats net_baseline;
+    WsBufStats buffer_baseline;
 };
 
 static uint64_t test_budget(TestContext *test, const char *name, uint64_t fallback);

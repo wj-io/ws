@@ -1,0 +1,3958 @@
+{
+  "system": "字节缓冲区系统",
+  "module": "ws.bytebuf",
+  "description": "原生有界ByteBuf与只读零拷贝快照；支持跨module MQ，源修改采用COW。索引为0-based，与Lua table的1-based不同。",
+  "entries": [
+    {
+      "id": "bytebuf-alloc",
+      "name": "bytebuf.alloc",
+      "signature": "bytebuf.alloc([initial[, maximum]]) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "分配可增长的可写ByteBuf。",
+      "description": [
+        "初始reader/writer均0，capacity为initial，不把容量当作已写入数据。",
+        "maximum不超过bytebuf.max_buffer_bytes；底层池可能按size class分配更大块并按实际容量计费。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "initial",
+          "type": "integer|nil",
+          "description": "初始逻辑容量，0..maximum，单位字节。",
+          "required": false,
+          "default": "256"
+        },
+        {
+          "name": "maximum",
+          "type": "integer|nil",
+          "description": "最大逻辑容量，initial..启动配置max_buffer_bytes。",
+          "required": false,
+          "default": "启动配置bytebuf.max_buffer_bytes"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：分配可增长的可写ByteBuf。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\nreturn {init=function() local data=b.alloc(256,4096);data:write(\"hello\");data:close() end}"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-from",
+      "name": "bytebuf.from",
+      "signature": "bytebuf.from(value) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "复制字符串到可写ByteBuf。",
+      "description": [
+        "保留字符串内NUL及任意二进制字节；复制一次原始负载，不保留Lua字符串指针。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "value",
+          "type": "string",
+          "description": "初始字节内容，长度受单buffer/module/process预算约束。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：复制字符串到可写ByteBuf。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\nreturn {init=function() local data=b.from(\"a\\0b\");assert(data:readable_bytes()==3);data:close() end}"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-compose",
+      "name": "bytebuf.compose",
+      "signature": "bytebuf.compose(buffers) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "零拷贝组合多个可读区。",
+      "description": [
+        "buffers必须为无metatable稠密数组；取每个来源的reader..writer快照，不consume来源。",
+        "返回只读、扁平片段视图；来源修改采用COW。空数组/空片段合法；片段/总长度/预算均有界。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "buffers",
+          "type": "ByteBuf[]",
+          "description": "同一原生pool的打开对象列表；顺序即输出顺序。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：零拷贝组合多个可读区。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\nreturn {init=function()\n local a=b.from(\"head\");local c=b.from(\"body\");local joined=b.compose({a,c})\n a:close();c:close();assert(joined:to_string()==\"headbody\");joined:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-write",
+      "name": "ByteBuf:write",
+      "signature": "ByteBuf:write(value) -> self",
+      "category": "字节缓冲区",
+      "summary": "在writer位置追加字符串。",
+      "description": [
+        "复制字符串字节，成功推进writer；需要时有界扩容，存在快照时先COW。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "value",
+          "type": "string",
+          "description": "要复制的字节；可为空，支持NUL。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "self",
+          "type": "ByteBuf",
+          "description": "成功返回本对象，支持链式调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在writer位置追加字符串。",
+          "language": "lua",
+          "code": "-- data为可写ByteBuf\ndata:write(\"header\"):write(\"body\")"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-write-int",
+      "name": "ByteBuf:write_int",
+      "signature": "ByteBuf:write_int(value[, width[, endian[, signed]]]) -> self",
+      "category": "字节缓冲区",
+      "summary": "按宽度与字节序写入整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "value",
+          "type": "integer",
+          "description": "必须为Lua integer且在width/signed表示范围内；否则BUF_INTEGER_RANGE。",
+          "required": true
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "description": "整数编码字节宽度，仅1、2、4、8。",
+          "required": false,
+          "default": "4"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        },
+        {
+          "name": "signed",
+          "type": "boolean|nil",
+          "description": "是否有符号；必须boolean；无符号8字节仍受Lua整数最大值约束。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [
+        {
+          "name": "self",
+          "type": "ByteBuf",
+          "description": "成功返回本对象，支持链式调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：按宽度与字节序写入整数。",
+          "language": "lua",
+          "code": "-- data为ByteBuf；此例在可写对象中准备并读取整数\ndata:write_int(42,4,\"be\",true)\nassert(data:get_int(0,4,\"be\",true)==42)\nassert(data:read_int(4,\"be\",true)==42)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-read-int",
+      "name": "ByteBuf:read_int",
+      "signature": "ByteBuf:read_int([width[, endian[, signed]]]) -> value",
+      "category": "字节缓冲区",
+      "summary": "按宽度与字节序读取整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "width",
+          "type": "integer",
+          "description": "整数编码字节宽度，仅1、2、4、8。",
+          "required": false,
+          "default": "4"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        },
+        {
+          "name": "signed",
+          "type": "boolean|nil",
+          "description": "是否有符号；必须boolean；无符号8字节仍受Lua整数最大值约束。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "integer",
+          "description": "解码后的Lua整数；无符号8字节只支持0..Lua整数最大值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：按宽度与字节序读取整数。",
+          "language": "lua",
+          "code": "-- data为ByteBuf；此例在可写对象中准备并读取整数\ndata:write_int(42,4,\"be\",true)\nassert(data:get_int(0,4,\"be\",true)==42)\nassert(data:read_int(4,\"be\",true)==42)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-get-int",
+      "name": "ByteBuf:get_int",
+      "signature": "ByteBuf:get_int(index[, width[, endian[, signed]]]) -> value",
+      "category": "字节缓冲区",
+      "summary": "按宽度与字节序读取整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer",
+          "description": "0-based绝对索引，整个编码值必须位于已写区。",
+          "required": true
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "description": "整数编码字节宽度，仅1、2、4、8。",
+          "required": false,
+          "default": "4"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        },
+        {
+          "name": "signed",
+          "type": "boolean|nil",
+          "description": "是否有符号；必须boolean；无符号8字节仍受Lua整数最大值约束。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "integer",
+          "description": "解码后的Lua整数；无符号8字节只支持0..Lua整数最大值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：按宽度与字节序读取整数。",
+          "language": "lua",
+          "code": "-- data为ByteBuf；此例在可写对象中准备并读取整数\ndata:write_int(42,4,\"be\",true)\nassert(data:get_int(0,4,\"be\",true)==42)\nassert(data:read_int(4,\"be\",true)==42)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-set-int",
+      "name": "ByteBuf:set_int",
+      "signature": "ByteBuf:set_int(index, value[, width[, endian[, signed]]]) -> self",
+      "category": "字节缓冲区",
+      "summary": "按宽度与字节序写入整数。",
+      "description": [
+        "write_int追加并推进writer；read_int读取并推进reader；get_int/set_int在绝对位置访问且不移动索引。",
+        "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer",
+          "description": "0-based绝对索引，整个编码值必须位于已写区。",
+          "required": true
+        },
+        {
+          "name": "value",
+          "type": "integer",
+          "description": "必须为Lua integer且在width/signed表示范围内；否则BUF_INTEGER_RANGE。",
+          "required": true
+        },
+        {
+          "name": "width",
+          "type": "integer",
+          "description": "整数编码字节宽度，仅1、2、4、8。",
+          "required": false,
+          "default": "4"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        },
+        {
+          "name": "signed",
+          "type": "boolean|nil",
+          "description": "是否有符号；必须boolean；无符号8字节仍受Lua整数最大值约束。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [
+        {
+          "name": "self",
+          "type": "ByteBuf",
+          "description": "成功返回本对象，支持链式调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：按宽度与字节序写入整数。",
+          "language": "lua",
+          "code": "-- data为ByteBuf；此例在可写对象中准备并读取整数\ndata:write_int(42,4,\"be\",true)\nassert(data:get_int(0,4,\"be\",true)==42)\nassert(data:read_int(4,\"be\",true)==42)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-write-float",
+      "name": "ByteBuf:write_float",
+      "signature": "ByteBuf:write_float(value[, width[, endian]]) -> self",
+      "category": "字节缓冲区",
+      "summary": "以指定字节序追加有限浮点数。",
+      "description": [
+        "4字节为IEEE binary32，8字节为binary64；write推进writer，read成功才推进reader。",
+        "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "value",
+          "type": "number",
+          "description": "有限数值；float32溢出、NaN/Inf抛BUF_FLOAT_RANGE。",
+          "required": true
+        },
+        {
+          "name": "width",
+          "type": "integer|nil",
+          "description": "浮点字节宽度，仅4或8。",
+          "required": false,
+          "default": "8"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        }
+      ],
+      "returns": [
+        {
+          "name": "self",
+          "type": "ByteBuf",
+          "description": "成功返回本对象，支持链式调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：以指定字节序追加有限浮点数。",
+          "language": "lua",
+          "code": "-- data为可写ByteBuf\ndata:write_float(1.5,8,\"be\")\nassert(data:read_float(8,\"be\")==1.5)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-read-float",
+      "name": "ByteBuf:read_float",
+      "signature": "ByteBuf:read_float([width[, endian]]) -> value",
+      "category": "字节缓冲区",
+      "summary": "以指定字节序读取有限浮点数。",
+      "description": [
+        "4字节为IEEE binary32，8字节为binary64；write推进writer，read成功才推进reader。",
+        "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "width",
+          "type": "integer|nil",
+          "description": "浮点字节宽度，仅4或8。",
+          "required": false,
+          "default": "8"
+        },
+        {
+          "name": "endian",
+          "type": "string|nil",
+          "description": "字节序，仅be或le。",
+          "required": false,
+          "default": "be"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "number",
+          "description": "解码后的有限浮点数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：以指定字节序读取有限浮点数。",
+          "language": "lua",
+          "code": "-- data为可写ByteBuf\ndata:write_float(1.5,8,\"be\")\nassert(data:read_float(8,\"be\")==1.5)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-reader-index",
+      "name": "ByteBuf:reader_index",
+      "signature": "ByteBuf:reader_index([index]) -> integer|self",
+      "category": "字节缓冲区",
+      "summary": "查询或调整独立读索引。",
+      "description": [
+        "省略参数返回0-based读索引；传index仅改变本包装的reader，不修改共享字节。只读快照也允许调整reader。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer|nil",
+          "description": "0..writer_index，单位字节。",
+          "required": false,
+          "default": "查询，不修改"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "integer|ByteBuf",
+          "description": "无参数返回整数；有参数返回self。SDK保守表示二者union。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询或调整独立读索引。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nprint(data:reader_index())\ndata:reader_index(0)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-writer-index",
+      "name": "ByteBuf:writer_index",
+      "signature": "ByteBuf:writer_index() -> count",
+      "category": "字节缓冲区",
+      "summary": "查询写索引。",
+      "description": [
+        "只读查询，不接受setter；仅write/clear等原生操作推进。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "非负字节数或0-based索引。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询写索引。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nprint(data:writer_index())"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-readable-bytes",
+      "name": "ByteBuf:readable_bytes",
+      "signature": "ByteBuf:readable_bytes() -> count",
+      "category": "字节缓冲区",
+      "summary": "查询可读字节数。",
+      "description": [
+        "始终等于writer_index-reader_index。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "非负字节数或0-based索引。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询可读字节数。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nprint(data:readable_bytes())"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-capacity",
+      "name": "ByteBuf:capacity",
+      "signature": "ByteBuf:capacity() -> count",
+      "category": "字节缓冲区",
+      "summary": "查询逻辑容量。",
+      "description": [
+        "与已写字节数不同；池的实际backing分配可能更大。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "非负字节数或0-based索引。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询逻辑容量。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nprint(data:capacity())"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-slice",
+      "name": "ByteBuf:slice",
+      "signature": "ByteBuf:slice([index[, length]]) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "取得零拷贝只读切片。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。保留整块backing容量预算；来源close不撤销切片，来源后续修改走COW。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer|nil",
+          "description": "0-based索引，0..writer_index；不访问未提交容量。",
+          "required": false,
+          "default": "reader_index"
+        },
+        {
+          "name": "length",
+          "type": "integer|nil",
+          "description": "字节数，0..writer_index-index；0合法。",
+          "required": false,
+          "default": "writer_index-index"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：取得零拷贝只读切片。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nlocal result=data:slice()\nprint(result:readable_bytes());result:close()"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-copy",
+      "name": "ByteBuf:copy",
+      "signature": "ByteBuf:copy([index[, length]]) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "复制为独立可写缓冲区。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer|nil",
+          "description": "0-based索引，0..writer_index；不访问未提交容量。",
+          "required": false,
+          "default": "reader_index"
+        },
+        {
+          "name": "length",
+          "type": "integer|nil",
+          "description": "字节数，0..writer_index-index；0合法。",
+          "required": false,
+          "default": "writer_index-index"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：复制为独立可写缓冲区。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nlocal result=data:copy()\nprint(result:readable_bytes());result:close()"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-to-string",
+      "name": "ByteBuf:to_string",
+      "signature": "ByteBuf:to_string([index[, length]]) -> value",
+      "category": "字节缓冲区",
+      "summary": "复制字节为Lua字符串。",
+      "description": [
+        "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "index",
+          "type": "integer|nil",
+          "description": "0-based索引，0..writer_index；不访问未提交容量。",
+          "required": false,
+          "default": "reader_index"
+        },
+        {
+          "name": "length",
+          "type": "integer|nil",
+          "description": "字节数，0..writer_index-index；0合法。",
+          "required": false,
+          "default": "writer_index-index"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "string",
+          "description": "包含NUL的字节字符串。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：复制字节为Lua字符串。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\nlocal result=data:to_string()\nprint(result)"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-read-slice",
+      "name": "ByteBuf:read_slice",
+      "signature": "ByteBuf:read_slice(length) -> buffer",
+      "category": "字节缓冲区",
+      "summary": "读取零拷贝只读切片并推进reader。",
+      "description": [
+        "与slice(reader,length)相同，但成功后推进来源reader；失败不改变索引。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [
+        {
+          "name": "length",
+          "type": "integer",
+          "description": "0..readable_bytes；单位字节。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "新对象，调用者负责close；失败抛错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：读取零拷贝只读切片并推进reader。",
+          "language": "lua",
+          "code": "-- data至少有4个可读字节\nlocal field=data:read_slice(4)\nprint(field:to_string());field:close()"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-clear",
+      "name": "ByteBuf:clear",
+      "signature": "ByteBuf:clear() -> self",
+      "category": "字节缓冲区",
+      "summary": "重置可写对象读写索引。",
+      "description": [
+        "将reader/writer置0，保留容量，不承诺擦除历史字节。只读对象禁止clear；既有快照不改变。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "self",
+          "type": "ByteBuf",
+          "description": "成功返回本对象，支持链式调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：重置可写对象读写索引。",
+          "language": "lua",
+          "code": "-- data为可写ByteBuf\ndata:clear():write(\"next\")"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-close",
+      "name": "ByteBuf:close",
+      "signature": "ByteBuf:close()",
+      "category": "字节缓冲区",
+      "summary": "幂等释放本包装的原生引用。",
+      "description": [
+        "无返回值，允许重复调用；__gc和__close使用同一资源释放路径。",
+        "子视图、MQ/发送pin有自己的引用，关闭本包装不会撤销已接纳快照；之后访问本包装报BUF_CLOSED。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。",
+        "同VM子任务共享同一个Lua对象时，close会使所有持有该包装的代码看到关闭；需要独立生命周期时先slice/copy。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：幂等释放本包装的原生引用。",
+          "language": "lua",
+          "code": "-- data为ByteBuf\ndata:close()\ndata:close()"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-stats",
+      "name": "bytebuf.stats",
+      "signature": "bytebuf.stats() -> statistics",
+      "category": "字节缓冲区",
+      "summary": "查询pool和当前module的原生内存统计。",
+      "description": [
+        "返回时点快照；除owner_bytes/owner_views外均为进程内该pool全局统计。",
+        "slice可能只读1字节却保留整个backing；MQ逻辑长度与此保守计费不是同一预算。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics",
+          "type": "ByteBufStats",
+          "description": "独立统计table。"
+        },
+        {
+          "name": "statistics.resident_bytes",
+          "type": "integer",
+          "description": "pool实际驻留原生字节，包含缓存及描述符。"
+        },
+        {
+          "name": "statistics.cached_bytes",
+          "type": "integer",
+          "description": "可由trim释放的空闲block字节。"
+        },
+        {
+          "name": "statistics.owners",
+          "type": "integer",
+          "description": "仍保留的owner数量，含被旧快照保留的已关闭owner。"
+        },
+        {
+          "name": "statistics.views",
+          "type": "integer",
+          "description": "全pool存活ByteBuf原生view数量。"
+        },
+        {
+          "name": "statistics.pins",
+          "type": "integer",
+          "description": "全pool存活不可变pin数量，含MQ与发送。"
+        },
+        {
+          "name": "statistics.blocks",
+          "type": "integer",
+          "description": "全pool活跃backing块数，不含空闲池缓存。"
+        },
+        {
+          "name": "statistics.owner_bytes",
+          "type": "integer",
+          "description": "当前module保守计费，含描述符和每view/pin所保留的完整backing容量。"
+        },
+        {
+          "name": "statistics.owner_views",
+          "type": "integer",
+          "description": "当前module存活view数。"
+        },
+        {
+          "name": "statistics.allocations",
+          "type": "integer",
+          "description": "累计原生分配次数。"
+        },
+        {
+          "name": "statistics.reuses",
+          "type": "integer",
+          "description": "累计缓存block复用次数。"
+        },
+        {
+          "name": "statistics.copied_bytes",
+          "type": "integer",
+          "description": "累计实际复制字节。"
+        },
+        {
+          "name": "statistics.cow_copied_bytes",
+          "type": "integer",
+          "description": "累计COW复制字节。"
+        },
+        {
+          "name": "statistics.zero_copy_views",
+          "type": "integer",
+          "description": "累计零拷贝view创建次数。"
+        },
+        {
+          "name": "statistics.owner_pins",
+          "type": "integer",
+          "description": "当前module归属的存活不可变pin数，含该module源快照。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：查询pool和当前module的原生内存统计。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\nreturn {init=function() local s=b.stats();print(s.views,s.pins,s.owner_bytes,s.cached_bytes) end}"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-trim",
+      "name": "bytebuf.trim",
+      "signature": "bytebuf.trim()",
+      "category": "字节缓冲区",
+      "summary": "释放pool当前空闲缓存块。",
+      "description": [
+        "不移动或撤销活view/pin，不执行Lua GC；存在快照时相关backing仍保留。",
+        "不yield，不承诺RSS立即下降，也不重置累计计数器。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/buffer/lua_api.inc",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "BUF_ARGUMENT / BUF_BOUNDS",
+          "description": "类型、范围、索引或可读区错误；抛Lua错误，失败不推进reader。"
+        },
+        {
+          "code": "BUF_CLOSED / BUF_OWNER_CLOSED",
+          "description": "对象已关闭或所属module已退出。"
+        },
+        {
+          "code": "BUF_READ_ONLY",
+          "description": "slice/compose/MQ/网络快照禁止write/set/clear；reader可独立推进。"
+        },
+        {
+          "code": "BUF_CAPACITY / BUF_OWNER_BUDGET / BUF_PROCESS_BUDGET",
+          "description": "缓冲区、module或进程预算达到上限；pcall可捕获，旧对象和已接纳快照保持有效。"
+        },
+        {
+          "code": "BUF_VIEW_LIMIT / BUF_COMPONENT_LIMIT",
+          "description": "视图或组合片段数量达到上限。"
+        }
+      ],
+      "notes": [
+        "不yield；userdata属于当前VM，跨module仅经MQ创建只读原生快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：释放pool当前空闲缓存块。",
+          "language": "lua",
+          "code": "local b=require \"ws.bytebuf\"\nreturn {init=function() b.trim();print(b.stats().cached_bytes) end}"
+        }
+      ]
+    },
+    {
+      "id": "bytebuf-limits",
+      "name": "bytebuf 配置",
+      "signature": "return { bytebuf = { process_bytes=268435456, owner_bytes=67108864, cache_bytes=16777216, max_buffer_bytes=16777216, max_segments=64, max_views=8192 } }",
+      "category": "启动配置",
+      "summary": "设置ByteBuf原生内存池资源预算。",
+      "description": [
+        "配置在VM启动前验证；owner指精确module实例/VM，不是module定义组。",
+        "不合法配置使启动失败；预算不能通过多个视图、空消息或零长度报文绕过。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "src/net/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "bytebuf",
+          "type": "table|nil",
+          "description": "可信启动配置的可选子表；字段缺省采用各项默认。",
+          "required": false,
+          "default": "采用默认表"
+        },
+        {
+          "name": "bytebuf.process_bytes",
+          "type": "integer|nil",
+          "description": "进程pool原生驻留预算，1MiB..16GiB，包含活数据、缓存与描述符。",
+          "required": false,
+          "default": "268435456"
+        },
+        {
+          "name": "bytebuf.owner_bytes",
+          "type": "integer|nil",
+          "description": "每个module实例保守预算，64KiB..1GiB且<=process_bytes；view/pin按完整backing容量+描述符计费。",
+          "required": false,
+          "default": "67108864"
+        },
+        {
+          "name": "bytebuf.cache_bytes",
+          "type": "integer|nil",
+          "description": "空闲block缓存上限，0..process_bytes；0禁用缓存。",
+          "required": false,
+          "default": "16777216"
+        },
+        {
+          "name": "bytebuf.max_buffer_bytes",
+          "type": "integer|nil",
+          "description": "单buffer最大逻辑容量，1..67108864字节。",
+          "required": false,
+          "default": "16777216"
+        },
+        {
+          "name": "bytebuf.max_segments",
+          "type": "integer|nil",
+          "description": "单组合/快照片段上限，1..256。",
+          "required": false,
+          "default": "64"
+        },
+        {
+          "name": "bytebuf.max_views",
+          "type": "integer|nil",
+          "description": "每module实例存活view+pin合计上限，1..65536；owner_views与owner_pins分别统计。",
+          "required": false,
+          "default": "8192"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NET_ARGUMENT / BUF_LIMITS / INVALID_CONFIG",
+          "description": "类型、范围或字段之间约束不满足，启动失败，不部分应用。"
+        }
+      ],
+      "notes": [
+        "network限制按逻辑发送长度；ByteBuf owner预算保守计实际保留的完整storage，因此小切片也可能占较大预算。",
+        "pool预算同时受启动进程allocator约束；关闭对象后缓存仍可能驻留，trim只释放空闲块。"
+      ],
+      "examples": [
+        {
+          "title": "可信运行配置片段",
+          "language": "ws",
+          "code": "-- 插入运行配置return table；modules/source_root/start仍需正常配置\nbytebuf = {\n   process_bytes = 268435456,\n   owner_bytes = 67108864,\n   cache_bytes = 16777216,\n   max_buffer_bytes = 16777216,\n   max_segments = 64,\n   max_views = 8192,\n},"
+        }
+      ]
+    },
+    {
+      "id": "native-ws-buf-limits-default",
+      "name": "ws_buf_limits_default",
+      "signature": "void ws_buf_limits_default(WsBufLimits *limits);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_limits_default",
+      "description": [
+        "写入完整默认限制结构；无内存分配，调用者必须提供非NULL输出。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "WsBufLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_limits_default(limits);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-limits-validate",
+      "name": "ws_buf_limits_validate",
+      "signature": "int ws_buf_limits_validate(const WsBufLimits *limits,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_limits_validate",
+      "description": [
+        "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "const WsBufLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_limits_validate(limits, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pool-create",
+      "name": "ws_buf_pool_create",
+      "signature": "WsBufPool * ws_buf_pool_create(const WsBufLimits *limits,WsBufAllocator allocator,void *context,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pool_create",
+      "description": [
+        "返回引用计数pool；allocator context必须活到最后一个owner/view/pin释放。创建失败NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "limits",
+          "type": "const WsBufLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        },
+        {
+          "name": "allocator",
+          "type": "WsBufAllocator",
+          "required": true,
+          "description": "可选原生allocator，NULL使用系统分配器；不得调用Lua/重入/抛错。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的不透明上下文；生命周期至少持续到op_release/对应对象最终释放。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsBufPool *",
+          "description": "返回引用计数pool；allocator context必须活到最后一个owner/view/pin释放。创建失败NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsBufPool * result = ws_buf_pool_create(limits, allocator, context, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pool-retain",
+      "name": "ws_buf_pool_retain",
+      "signature": "void ws_buf_pool_retain(WsBufPool *pool);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pool_retain",
+      "description": [
+        "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pool",
+          "type": "WsBufPool *",
+          "required": true,
+          "description": "原生pool，必须保持一个有效引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pool_retain(pool);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pool-release",
+      "name": "ws_buf_pool_release",
+      "signature": "void ws_buf_pool_release(WsBufPool *pool);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pool_release",
+      "description": [
+        "丢弃一个pool引用；最后一个引用释放时，所有owner/view/pin必须已释放。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pool",
+          "type": "WsBufPool *",
+          "required": true,
+          "description": "原生pool，必须保持一个有效引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pool_release(pool);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pool-trim",
+      "name": "ws_buf_pool_trim",
+      "signature": "void ws_buf_pool_trim(WsBufPool *pool);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pool_trim",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pool",
+          "type": "WsBufPool *",
+          "required": true,
+          "description": "原生pool，必须保持一个有效引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pool_trim(pool);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pool-stats",
+      "name": "ws_buf_pool_stats",
+      "signature": "void ws_buf_pool_stats(WsBufPool *pool,WsBufOwner *owner,WsBufStats *stats);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pool_stats",
+      "description": [
+        "把完整全pool计数写入stats；owner非NULL时同时填当前owner_bytes/owner_views/owner_pins，否则owner字段为0。不得把累计copied计数当存活内存。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pool",
+          "type": "WsBufPool *",
+          "required": true,
+          "description": "原生pool，必须保持一个有效引用。"
+        },
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "stats",
+          "type": "WsBufStats *",
+          "required": true,
+          "description": "调用者提供的完整统计结构输出空间。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pool_stats(pool, owner, stats);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-owner-create",
+      "name": "ws_buf_owner_create",
+      "signature": "WsBufOwner * ws_buf_owner_create(WsBufPool *pool,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_owner_create",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pool",
+          "type": "WsBufPool *",
+          "required": true,
+          "description": "原生pool，必须保持一个有效引用。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsBufOwner *",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsBufOwner * result = ws_buf_owner_create(pool, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-owner-retain",
+      "name": "ws_buf_owner_retain",
+      "signature": "void ws_buf_owner_retain(WsBufOwner *owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_owner_retain",
+      "description": [
+        "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_owner_retain(owner);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-owner-close",
+      "name": "ws_buf_owner_close",
+      "signature": "void ws_buf_owner_close(WsBufOwner *owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_owner_close",
+      "description": [
+        "禁止该owner继续访问/分配，不撤销其他owner通过pin导入的快照；不等同release。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_owner_close(owner);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-owner-release",
+      "name": "ws_buf_owner_release",
+      "signature": "void ws_buf_owner_release(WsBufOwner *owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_owner_release",
+      "description": [
+        "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_owner_release(owner);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-owner-limits",
+      "name": "ws_buf_owner_limits",
+      "signature": "void ws_buf_owner_limits(WsBufOwner *owner,WsBufLimits *limits);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_owner_limits",
+      "description": [
+        "把owner所属pool的完整限制快照写入limits，不分配，不改变配置。owner与limits必须有效。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "limits",
+          "type": "WsBufLimits *",
+          "required": true,
+          "description": "已初始化并验证的限制表；create时NULL使用默认。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_owner_limits(owner, limits);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-new",
+      "name": "ws_buf_new",
+      "signature": "int ws_buf_new(WsBufOwner *owner,size_t initial,size_t maximum,WsByteBuf **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_new",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "initial",
+          "type": "size_t",
+          "required": true,
+          "description": "初始逻辑容量，字节，0..maximum。"
+        },
+        {
+          "name": "maximum",
+          "type": "size_t",
+          "required": true,
+          "description": "单buffer最大逻辑容量，不超过pool限制。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_new(owner, initial, maximum, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-retain",
+      "name": "ws_buf_retain",
+      "signature": "void ws_buf_retain(WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_retain",
+      "description": [
+        "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_retain(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-release",
+      "name": "ws_buf_release",
+      "signature": "void ws_buf_release(WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_release",
+      "description": [
+        "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_release(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-capacity",
+      "name": "ws_buf_capacity",
+      "signature": "size_t ws_buf_capacity(const WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_capacity",
+      "description": [
+        "查询当前逻辑容量，不等同writer或实际backing容量。 参数必须为仍有效的buffer，不得传NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "const WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "查询当前逻辑容量，不等同writer或实际backing容量。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_capacity(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-max-capacity",
+      "name": "ws_buf_max_capacity",
+      "signature": "size_t ws_buf_max_capacity(const WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_max_capacity",
+      "description": [
+        "查询该buffer最大逻辑容量，不访问或分配storage。 参数必须为仍有效的buffer，不得传NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "const WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "查询该buffer最大逻辑容量，不访问或分配storage。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_max_capacity(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-reader-index",
+      "name": "ws_buf_reader_index",
+      "signature": "size_t ws_buf_reader_index(const WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_reader_index",
+      "description": [
+        "查询0-based读索引。 参数必须为仍有效的buffer，不得传NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "const WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "查询0-based读索引。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_reader_index(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-writer-index",
+      "name": "ws_buf_writer_index",
+      "signature": "size_t ws_buf_writer_index(const WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_writer_index",
+      "description": [
+        "查询0-based写索引，不能经此API任意前移。 参数必须为仍有效的buffer，不得传NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "const WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "查询0-based写索引，不能经此API任意前移。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_writer_index(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-readable-bytes",
+      "name": "ws_buf_readable_bytes",
+      "signature": "size_t ws_buf_readable_bytes(const WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_readable_bytes",
+      "description": [
+        "查询writer-reader可读逻辑字节数。 参数必须为仍有效的buffer，不得传NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "const WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "查询writer-reader可读逻辑字节数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_readable_bytes(buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-reader-set",
+      "name": "ws_buf_reader_set",
+      "signature": "int ws_buf_reader_set(WsByteBuf *buffer,size_t index,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_reader_set",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_reader_set(buffer, index, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-clear",
+      "name": "ws_buf_clear",
+      "signature": "int ws_buf_clear(WsByteBuf *buffer,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_clear",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_clear(buffer, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-write",
+      "name": "ws_buf_write",
+      "signature": "int ws_buf_write(WsByteBuf *buffer,const void *bytes,size_t size,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_write",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "bytes",
+          "type": "const void *",
+          "required": true,
+          "description": "输入/输出原生字节；借用只在本次同步操作或明确保留pin期间有效。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_write(buffer, bytes, size, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-set",
+      "name": "ws_buf_set",
+      "signature": "int ws_buf_set(WsByteBuf *buffer,size_t index,const void *bytes,size_t size,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_set",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "bytes",
+          "type": "const void *",
+          "required": true,
+          "description": "输入/输出原生字节；借用只在本次同步操作或明确保留pin期间有效。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_set(buffer, index, bytes, size, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-get",
+      "name": "ws_buf_get",
+      "signature": "int ws_buf_get(WsByteBuf *buffer,size_t index,void *bytes,size_t size,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_get",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "bytes",
+          "type": "void *",
+          "required": true,
+          "description": "输入/输出原生字节；借用只在本次同步操作或明确保留pin期间有效。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_get(buffer, index, bytes, size, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-slice",
+      "name": "ws_buf_slice",
+      "signature": "int ws_buf_slice(WsByteBuf *buffer,size_t index,size_t size,WsByteBuf **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_slice",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_slice(buffer, index, size, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-compose",
+      "name": "ws_buf_compose",
+      "signature": "int ws_buf_compose(WsBufOwner *owner,WsByteBuf *const *buffers,size_t count,WsByteBuf **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_compose",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "buffers",
+          "type": "WsByteBuf *const *",
+          "required": true,
+          "description": "同pool的ByteBuf指针数组；借用，不消耗输入引用。"
+        },
+        {
+          "name": "count",
+          "type": "size_t",
+          "required": true,
+          "description": "输入数组/片段数量，受max_segments限制；0合法。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_compose(owner, buffers, count, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-copy",
+      "name": "ws_buf_copy",
+      "signature": "int ws_buf_copy(WsByteBuf *buffer,size_t index,size_t size,WsByteBuf **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_copy",
+      "description": [
+        "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_copy(buffer, index, size, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-reserve",
+      "name": "ws_buf_reserve",
+      "signature": "int ws_buf_reserve(WsByteBuf *buffer,size_t size,void **bytes,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_reserve",
+      "description": [
+        "独占接收预留；之后只能commit，即使recv失败也必须commit(0)。不得在预留期间执行Lua或其他buffer操作。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "bytes",
+          "type": "void **",
+          "required": true,
+          "description": "输出借用可写原生地址，只有独占reserve..commit期间有效，不交给Lua；失败也必须结束已有预留。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "独占接收预留；之后只能commit，即使recv失败也必须commit(0)。不得在预留期间执行Lua或其他buffer操作。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_reserve(buffer, size, bytes, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-commit",
+      "name": "ws_buf_commit",
+      "signature": "int ws_buf_commit(WsByteBuf *buffer,size_t size,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_commit",
+      "description": [
+        "提交<=reserved字节并结束预留；不分配，成功后推进writer。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "提交<=reserved字节并结束预留；不分配，成功后推进writer。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_commit(buffer, size, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-freeze",
+      "name": "ws_buf_freeze",
+      "signature": "int ws_buf_freeze(WsByteBuf *buffer,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_freeze",
+      "description": [
+        "内部接收结果冻结：要求独占view引用，把已提交字节变为只读并去掉未使用可写空间，不分配；成功1/失败0。业务Lua没有对应方法。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_freeze(buffer, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-read-pin",
+      "name": "ws_buf_read_pin",
+      "signature": "int ws_buf_read_pin(WsByteBuf *buffer,size_t index,size_t size,WsBufPin **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_read_pin",
+      "description": [
+        "为指定范围建立不可变pin；不consume来源。源后续写COW，close/restart不破坏pin。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        },
+        {
+          "name": "index",
+          "type": "size_t",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "required": true,
+          "description": "非负字节长度；不能越过可读范围或预算。"
+        },
+        {
+          "name": "out",
+          "type": "WsBufPin **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "为指定范围建立不可变pin；不consume来源。源后续写COW，close/restart不破坏pin。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_read_pin(buffer, index, size, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pin-retain",
+      "name": "ws_buf_pin_retain",
+      "signature": "void ws_buf_pin_retain(WsBufPin *pin);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pin_retain",
+      "description": [
+        "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pin",
+          "type": "WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pin_retain(pin);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pin-release",
+      "name": "ws_buf_pin_release",
+      "signature": "void ws_buf_pin_release(WsBufPin *pin);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pin_release",
+      "description": [
+        "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pin",
+          "type": "WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_buf_pin_release(pin);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pin-size",
+      "name": "ws_buf_pin_size",
+      "signature": "size_t ws_buf_pin_size(const WsBufPin *pin);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pin_size",
+      "description": [
+        "返回pin的逻辑可见字节数，供MQ/max_payload/网络写预算计费。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pin",
+          "type": "const WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "返回pin的逻辑可见字节数，供MQ/max_payload/网络写预算计费。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_pin_size(pin);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pin-retained-bytes",
+      "name": "ws_buf_pin_retained_bytes",
+      "signature": "size_t ws_buf_pin_retained_bytes(const WsBufPin *pin);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pin_retained_bytes",
+      "description": [
+        "返回该pin保留的原生backing容量，区别逻辑长度，防小slice绕过预算。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pin",
+          "type": "const WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "返回该pin保留的原生backing容量，区别逻辑长度，防小slice绕过预算。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_pin_retained_bytes(pin);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-pin-iov",
+      "name": "ws_buf_pin_iov",
+      "signature": "size_t ws_buf_pin_iov(const WsBufPin *pin,size_t offset,struct iovec *vectors,size_t capacity,size_t *bytes);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_pin_iov",
+      "description": [
+        "借用iov基址只在pin有效期间可用；返回写入vectors的段数，bytes输出本批总字节。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "pin",
+          "type": "const WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        },
+        {
+          "name": "offset",
+          "type": "size_t",
+          "required": true,
+          "description": "pin内发送进度，字节；不修改源reader索引。"
+        },
+        {
+          "name": "vectors",
+          "type": "struct iovec *",
+          "required": true,
+          "description": "借用struct iovec *参数；调用线程与所属reactor/owner一致，按完整签名提供。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "vectors数组元素槽数，不是字节；最多WS_BUF_HARD_SEGMENTS。"
+        },
+        {
+          "name": "bytes",
+          "type": "size_t *",
+          "required": true,
+          "description": "本批iov覆盖的总字节输出；可以分批从offset继续，不consume来源reader。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "借用iov基址只在pin有效期间可用；返回写入vectors的段数，bytes输出本批总字节。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nsize_t result = ws_buf_pin_iov(pin, offset, vectors, capacity, bytes);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-buf-from-pin",
+      "name": "ws_buf_from_pin",
+      "signature": "int ws_buf_from_pin(WsBufOwner *owner,const WsBufPin *pin,WsByteBuf **out,char *error,size_t capacity);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_buf_from_pin",
+      "description": [
+        "为目标owner创建只读view；共享storage零负载复制，并给目标owner保守计费。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "pin",
+          "type": "const WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "成功转交一个新引用给调用者；失败置NULL。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供的错误输出缓冲区或WsNetError；失败读取，成功不依赖旧内容。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "error/host输出缓冲区容量，字节；不得小于实际提供的空间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "为目标owner创建只读view；共享storage零负载复制，并给目标owner保守计费。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_buf_from_pin(owner, pin, out, error, capacity);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-bind",
+      "name": "ws_bytebuf_bind",
+      "signature": "void ws_bytebuf_bind(lua_State *L,WsBufOwner *owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_bind",
+      "description": [
+        "把owner保留到该VM registry context终结；所有该VM协程共享，不安装业务文件搜索路径。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        },
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_bytebuf_bind(L, owner);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-owner",
+      "name": "ws_bytebuf_owner",
+      "signature": "WsBufOwner * ws_bytebuf_owner(lua_State *L);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_owner",
+      "description": [
+        "返回当前独立VM registry绑定的借用owner；未绑定为NULL，不增加引用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsBufOwner *",
+          "description": "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsBufOwner * result = ws_bytebuf_owner(L);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-open",
+      "name": "ws_bytebuf_open",
+      "signature": "int ws_bytebuf_open(lua_State *L);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_open",
+      "description": [
+        "把ws.bytebuf API table推入已bind owner的Lua栈，返回Lua结果数1；可能分配/抛Lua错误。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "把ws.bytebuf API table推入已bind owner的Lua栈，返回Lua结果数1；可能分配/抛Lua错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nint result = ws_bytebuf_open(L);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-test",
+      "name": "ws_bytebuf_test",
+      "signature": "WsByteBuf * ws_bytebuf_test(lua_State *L,int index);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_test",
+      "description": [
+        "仅检验Lua值是否为打开ByteBuf，返回借用原生指针，非ByteBuf/已关闭返回NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "0-based字节偏移，必须处于已提交writer区间。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsByteBuf *",
+          "description": "仅检验Lua值是否为打开ByteBuf，返回借用原生指针，非ByteBuf/已关闭返回NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nWsByteBuf * result = ws_bytebuf_test(L, index);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-push",
+      "name": "ws_bytebuf_push",
+      "signature": "void ws_bytebuf_push(lua_State *L,WsByteBuf *buffer);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_push",
+      "description": [
+        "保留借用buffer并推入Lua userdata；调用者始终保留自己的引用，包括Lua OOM时。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        },
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "打开的原生ByteBuf；借用，不转移调用者引用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_bytebuf_push(L, buffer);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "native-ws-bytebuf-push-pin",
+      "name": "ws_bytebuf_push_pin",
+      "signature": "void ws_bytebuf_push_pin(lua_State *L,WsBufOwner *owner,const WsBufPin *pin);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_bytebuf_push_pin",
+      "description": [
+        "由pin导入当前owner的只读Lua包装；可能Lua分配，原调用方仍持有pin。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前受保护Lua栈；可能分配的wrapper必须在pcall/lua_resume边界内调用。"
+        },
+        {
+          "name": "owner",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "非零module incarnation/原生owner；必须与句柄或buffer归属一致。"
+        },
+        {
+          "name": "pin",
+          "type": "const WsBufPin *",
+          "required": true,
+          "description": "不可变快照引用；操作期间必须有效；retain/release可跨线程。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "/* 在owner线程，先按参数表初始化这些变量；引用必须仍有效。 */\nws_bytebuf_push_pin(L, owner, pin);\n/* 按返回约定检查结果；拥有型返回必须配对release/destroy。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "bytebuf-native-types",
+      "name": "原生bytebuf类型",
+      "signature": "typedef struct WsBufPool WsBufPool;\ntypedef struct WsBufOwner WsBufOwner;\ntypedef struct WsByteBuf WsByteBuf;\ntypedef struct WsBufPin WsBufPin;\nenum { WS_BUF_HARD_SEGMENTS = 256 };\ntypedef struct WsBufLimits {\n    size_t process_bytes, owner_bytes, cache_bytes, max_buffer_bytes;\n    size_t max_segments, max_views;\n} WsBufLimits;\n\ntypedef void *(*WsBufAllocator)(void *,void *,size_t,size_t);\ntypedef struct WsBufStats {\n    size_t resident_bytes, cached_bytes, owners, views, pins, blocks;\n    size_t owner_bytes, owner_views, owner_pins;\n    uint64_t allocations, reuses, copied_bytes, cow_copied_bytes, zero_copy_views;\n} WsBufStats;",
+      "category": "内部C接口",
+      "summary": "内部句柄、限制与统计数据结构。",
+      "description": [
+        "opaque pointer不能由业务构造；WsNetHandle是不透明世代句柄，不是OS fd。ByteBuf view属于owner线程，不可变pin仅retain/release可跨线程。",
+        "WsBufAllocator回调遵守(void*context,void*pointer,size_t old_size,size_t new_size)->void*；new_size0释放、old_size精确，不调用Lua/重入/抛错。",
+        "WsNetAddress.family=4/6、port为host-order、scope_id用于IPv6、bytes按网络地址字节；WsNetError.code为稳定code、system_error为errno，仅失败时使用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/buffer/bytebuf.h",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "原生返回状态",
+          "description": "不调用业务Lua；检查逐项返回约定。ByteBuf同步操作通常1/0；net/reactor同步操作通常0/-1；指针失败NULL。错误写入有界error或WsNetError，调用方按所有权清理。"
+        }
+      ],
+      "notes": [
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "#include \"buffer/bytebuf.h\"\n/* 由create/default等函数初始化，不伪造opaque对象。 */"
+        }
+      ],
+      "aliases": [
+        "WsBufAllocator",
+        "WsBufLimits",
+        "WsBufOwner",
+        "WsBufPin",
+        "WsBufPool",
+        "WsBufStats",
+        "WsByteBuf"
+      ]
+    }
+  ]
+}

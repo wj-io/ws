@@ -727,7 +727,7 @@
           "name": "...",
           "type": "plain data...",
           "required": false,
-          "description": "其余已解码参数，拥有本 VM 的对象图，不包含其他 VM 的函数或 userdata。"
+          "description": "其余已解码参数，拥有本 VM 的对象图，不包含其他VM函数或原始userdata身份；ByteBuf例外为本VM新建的只读包装，共享不可变原生字节。"
         }
       ],
       "returns": [
@@ -922,12 +922,14 @@
     {
       "id": "message-values",
       "name": "MessageValues",
-      "signature": "nil | boolean | integer | finite float | byte string | plain table",
+      "signature": "MQ/RPC: nil | boolean | integer | finite float | byte string | plain table | ByteBuf",
       "category": "通用数据约定",
-      "summary": "跨 VM 消息和启动参数允许传递的数据类型。",
+      "summary": "跨VM消息、RPC与启动参数的数据和ByteBuf边界。",
       "description": [
         "编码器独立记录实参数量，保留中间及末尾 nil，支持字符串中的二进制 NUL。普通表按值展开，接收者拥有新对象，不保留发送者的对象身份、别名或共享 Cell。",
-        "同 VM 普通函数调用和 module.spawn_child 传参保留本地引用；共享数据应使用 ws.shared 的专用原生只读视图。"
+        "同 VM 普通函数调用和 module.spawn_child 传参保留本地引用；共享数据应使用 ws.shared 的专用原生只读视图。",
+        "MQ/RPC和module.spawn显式args允许ByteBuf（包括普通表内的值）：原生sidecar pin零负载复制，接收者创建独立只读包装。源close、修改COW或源VM退出/重启不破坏已接纳快照；socket和其他userdata仍拒绝。",
+        "启动配置startup_args、测试报告/IPC与普通ws_payload_encode仍为纯数据，禁止所有userdata（包括ByteBuf）；ByteBuf sidecar只在当前进程内有效，data字节单独不能恢复它。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -936,13 +938,13 @@
           "name": "value",
           "type": "MessageValues",
           "required": true,
-          "description": "标量或嵌套无环、无 metatable 的普通表。表键仅允许整数/字符串；非有限数字、函数、thread、userdata、原生指针不可传递。"
+          "description": "标量、ByteBuf或嵌套无环无metatable普通表；表键仅整数/字符串。ByteBuf按只读快照传递，其余userdata、函数、thread、非有限数、原生指针拒绝。启动配置与测试IPC仍禁止ByteBuf。"
         },
         {
           "name": "size / depth / nodes",
           "type": "运行时预算",
           "required": false,
-          "description": "每次编码最多 65535 个顶层实参；编码大小受模块 max_payload_bytes 与目标接纳预算限制，表递归深度最多 48 层，跨所有参数累计编码值节点最多 100000（包含表键）。"
+          "description": "每次编码最多 65535 个顶层实参；编码大小受模块 max_payload_bytes 与目标接纳预算限制，表递归深度最多 48 层，跨所有参数累计编码值节点最多 100000（包含表键）。 ByteBuf以编码元数据、sidecar描述符与可读逻辑长度共同计费，不能仅凭小指针标记绕过max_payload/MQ预算；原生pool另保守计整个backing。"
         }
       ],
       "returns": [],

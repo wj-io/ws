@@ -4,21 +4,29 @@
     "log": "WsLogApi",
     "conf": "WsConfApi",
     "shared": "WsSharedApi",
-    "test": "WsTestApi"
+    "test": "WsTestApi",
+    "net": "WsNetApi",
+    "bytebuf": "WsByteBufApi"
   },
   "owners": {
     "SharedHandle": "WsSharedHandle",
     "WriterHandle": "WsSharedWriter",
     "SharedSnapshot": "WsSharedSnapshot",
     "ConfigFile": "WsConfigFile",
-    "t": "WsTestContext"
+    "t": "WsTestContext",
+    "ByteBuf": "WsByteBuf",
+    "TcpListener": "WsTcpListener",
+    "TcpStream": "WsTcpStream",
+    "UdpSocket": "WsUdpSocket"
   },
   "aliases": {
-    "WsCodecValue": "nil|boolean|number|string|table",
+    "WsPlainDataValue": "nil|boolean|number|string|table",
+    "WsCodecValue": "WsPlainDataValue|WsByteBuf",
     "WsSharedValue": "nil|boolean|number|string|WsSharedView",
     "WsLogLevel": "'debug'|'info'|'warn'|'error'",
     "WsMessageHandler": "fun(...:any):any",
-    "WsTestCallback": "fun(t:WsTestContext)"
+    "WsTestCallback": "fun(t:WsTestContext)",
+    "WsByteOrder": "'be'|'le'"
   },
   "classes": {
     "WsModuleStatus": {
@@ -239,13 +247,17 @@
         "shared": "table<string,WsSharedDefinition>|nil",
         "call_timeout_ms": "integer|nil",
         "max_instances": "integer|nil",
-        "logging": "WsRuntimeLoggingConfig|nil"
+        "logging": "WsRuntimeLoggingConfig|nil",
+        "bytebuf": "WsByteBufLimits|nil",
+        "network": "WsNetworkLimits|nil"
       },
       "entry": "config-root",
       "prefix": "",
       "rows": "params",
       "extra_entries": [
-        "logging-startup"
+        "logging-startup",
+        "bytebuf-limits",
+        "net-limits"
       ]
     },
     "WsModuleDefinition": {
@@ -254,7 +266,7 @@
         "instance_mode": "string|nil",
         "startup_export": "string|nil",
         "dispatch_export": "string|nil",
-        "startup_args": "WsCodecValue",
+        "startup_args": "WsPlainDataValue",
         "mq_capacity": "integer|nil",
         "mq_bytes": "integer|nil",
         "max_payload_bytes": "integer|nil",
@@ -419,6 +431,94 @@
         "config_file": "string",
         "watch_ms": "integer|nil"
       }
+    },
+    "WsByteBuf": {
+      "description": "原生字节缓冲区；显式close或GC释放。",
+      "fields": {}
+    },
+    "WsTcpListener": {
+      "description": "本VM拥有的TCP监听器。",
+      "fields": {}
+    },
+    "WsTcpStream": {
+      "description": "本VM拥有的TCP连接。",
+      "fields": {}
+    },
+    "WsUdpSocket": {
+      "description": "本VM拥有的UDP套接字。",
+      "fields": {}
+    },
+    "WsNetAddress": {
+      "fields": {
+        "host": "string",
+        "port": "integer",
+        "family": "string",
+        "scope_id": "integer|nil"
+      },
+      "entry": "net-local-address",
+      "prefix": "address.",
+      "rows": "returns"
+    },
+    "WsNetStats": {
+      "fields": {
+        "sockets": "integer",
+        "pending": "integer",
+        "write_bytes": "integer",
+        "backend": "string"
+      },
+      "entry": "net-stats",
+      "prefix": "statistics.",
+      "rows": "returns"
+    },
+    "WsByteBufStats": {
+      "fields": {
+        "resident_bytes": "integer",
+        "cached_bytes": "integer",
+        "owners": "integer",
+        "views": "integer",
+        "pins": "integer",
+        "blocks": "integer",
+        "owner_bytes": "integer",
+        "owner_views": "integer",
+        "allocations": "integer",
+        "reuses": "integer",
+        "copied_bytes": "integer",
+        "cow_copied_bytes": "integer",
+        "zero_copy_views": "integer",
+        "owner_pins": "integer"
+      },
+      "entry": "bytebuf-stats",
+      "prefix": "statistics.",
+      "rows": "returns"
+    },
+    "WsByteBufLimits": {
+      "fields": {
+        "process_bytes": "integer|nil",
+        "owner_bytes": "integer|nil",
+        "cache_bytes": "integer|nil",
+        "max_buffer_bytes": "integer|nil",
+        "max_segments": "integer|nil",
+        "max_views": "integer|nil"
+      },
+      "entry": "bytebuf-limits",
+      "prefix": "bytebuf.",
+      "rows": "params"
+    },
+    "WsNetworkLimits": {
+      "fields": {
+        "max_sockets": "integer|nil",
+        "max_sockets_per_owner": "integer|nil",
+        "max_pending": "integer|nil",
+        "max_write_bytes": "integer|nil",
+        "max_write_bytes_per_owner": "integer|nil",
+        "max_write_bytes_per_socket": "integer|nil",
+        "default_timeout_ms": "integer|nil",
+        "max_ops_per_poll": "integer|nil",
+        "max_bytes_per_poll": "integer|nil"
+      },
+      "entry": "net-limits",
+      "prefix": "network.",
+      "rows": "params"
     }
   },
   "functions": {
@@ -1807,6 +1907,833 @@
         ]
       ],
       "documented_signature": "log.list_mutes() -> mutes"
+    },
+    "net.tcp_listen": {
+      "module": "net",
+      "entry": "net-tcp-listen",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ],
+        [
+          "backlog",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTcpListener|nil",
+          "listener"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "net.tcp_listen(host, port[, backlog]) -> listener|nil, error"
+    },
+    "net.tcp_connect": {
+      "module": "net",
+      "entry": "net-tcp-connect",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTcpStream|nil",
+          "stream"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "net.tcp_connect(host, port[, timeout_ms]) -> stream|nil, error"
+    },
+    "net.udp_bind": {
+      "module": "net",
+      "entry": "net-udp-bind",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "WsUdpSocket|nil",
+          "socket"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "net.udp_bind(host, port) -> socket|nil, error"
+    },
+    "net.udp_connect": {
+      "module": "net",
+      "entry": "net-udp-connect",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "WsUdpSocket|nil",
+          "socket"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "net.udp_connect(host, port) -> socket|nil, error"
+    },
+    "TcpListener:accept": {
+      "module": "net",
+      "entry": "net-accept",
+      "params": [
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsTcpStream|nil",
+          "stream"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "WsNetAddress|nil",
+          "peer"
+        ]
+      ],
+      "documented_signature": "TcpListener:accept([timeout_ms]) -> stream|nil, error, peer|nil"
+    },
+    "TcpStream:read": {
+      "module": "net",
+      "entry": "net-read",
+      "params": [
+        [
+          "max_bytes",
+          "integer|nil"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf|nil",
+          "buffer"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "TcpStream:read([max_bytes[, timeout_ms]]) -> buffer|nil, error"
+    },
+    "TcpStream:write": {
+      "module": "net",
+      "entry": "net-write",
+      "params": [
+        [
+          "buffer",
+          "WsByteBuf"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|nil",
+          "count"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "integer",
+          "partial"
+        ]
+      ],
+      "documented_signature": "TcpStream:write(buffer[, timeout_ms]) -> count|nil, error, partial"
+    },
+    "TcpStream:shutdown_write": {
+      "module": "net",
+      "entry": "net-shutdown-write",
+      "params": [],
+      "returns": [
+        [
+          "boolean|nil",
+          "ok"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "TcpStream:shutdown_write() -> true|nil, error"
+    },
+    "UdpSocket:recvfrom": {
+      "module": "net",
+      "entry": "net-recvfrom",
+      "params": [
+        [
+          "max_bytes",
+          "integer|nil"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf|nil",
+          "buffer"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "WsNetAddress|nil",
+          "peer"
+        ],
+        [
+          "boolean",
+          "truncated"
+        ]
+      ],
+      "documented_signature": "UdpSocket:recvfrom([max_bytes[, timeout_ms]]) -> buffer|nil, error, peer|nil, truncated"
+    },
+    "UdpSocket:send": {
+      "module": "net",
+      "entry": "net-send",
+      "params": [
+        [
+          "buffer",
+          "WsByteBuf"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|nil",
+          "count"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "UdpSocket:send(buffer[, timeout_ms]) -> count|nil, error"
+    },
+    "UdpSocket:sendto": {
+      "module": "net",
+      "entry": "net-sendto",
+      "params": [
+        [
+          "buffer",
+          "WsByteBuf"
+        ],
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|nil",
+          "count"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "UdpSocket:sendto(buffer, host, port[, timeout_ms]) -> count|nil, error"
+    },
+    "TcpListener:local_address": {
+      "module": "net",
+      "entry": "net-local-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "TcpListener:local_address() -> address|nil, error"
+    },
+    "TcpListener:close": {
+      "module": "net",
+      "entry": "net-tcplistener-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "TcpListener:close() -> true"
+    },
+    "TcpStream:local_address": {
+      "module": "net",
+      "entry": "net-tcpstream-local-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "TcpStream:local_address() -> address|nil, error"
+    },
+    "TcpStream:peer_address": {
+      "module": "net",
+      "entry": "net-tcpstream-peer-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "TcpStream:peer_address() -> address|nil, error"
+    },
+    "TcpStream:close": {
+      "module": "net",
+      "entry": "net-tcpstream-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "TcpStream:close() -> true"
+    },
+    "UdpSocket:local_address": {
+      "module": "net",
+      "entry": "net-udpsocket-local-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "UdpSocket:local_address() -> address|nil, error"
+    },
+    "UdpSocket:peer_address": {
+      "module": "net",
+      "entry": "net-udpsocket-peer-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "UdpSocket:peer_address() -> address|nil, error"
+    },
+    "UdpSocket:close": {
+      "module": "net",
+      "entry": "net-udpsocket-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ]
+      ],
+      "documented_signature": "UdpSocket:close() -> true"
+    },
+    "net.stats": {
+      "module": "net",
+      "entry": "net-stats",
+      "params": [],
+      "returns": [
+        [
+          "WsNetStats",
+          "statistics"
+        ]
+      ],
+      "documented_signature": "net.stats() -> statistics"
+    },
+    "bytebuf.alloc": {
+      "module": "bytebuf",
+      "entry": "bytebuf-alloc",
+      "params": [
+        [
+          "initial",
+          "integer|nil"
+        ],
+        [
+          "maximum",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "bytebuf.alloc([initial[, maximum]]) -> buffer"
+    },
+    "bytebuf.from": {
+      "module": "bytebuf",
+      "entry": "bytebuf-from",
+      "params": [
+        [
+          "value",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "bytebuf.from(value) -> buffer"
+    },
+    "bytebuf.compose": {
+      "module": "bytebuf",
+      "entry": "bytebuf-compose",
+      "params": [
+        [
+          "buffers",
+          "WsByteBuf[]"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "bytebuf.compose(buffers) -> buffer"
+    },
+    "ByteBuf:write": {
+      "module": "bytebuf",
+      "entry": "bytebuf-write",
+      "params": [
+        [
+          "value",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "self"
+        ]
+      ],
+      "documented_signature": "ByteBuf:write(value) -> self"
+    },
+    "ByteBuf:write_int": {
+      "module": "bytebuf",
+      "entry": "bytebuf-write-int",
+      "params": [
+        [
+          "value",
+          "integer"
+        ],
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ],
+        [
+          "signed",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "self"
+        ]
+      ],
+      "documented_signature": "ByteBuf:write_int(value[, width[, endian[, signed]]]) -> self"
+    },
+    "ByteBuf:read_int": {
+      "module": "bytebuf",
+      "entry": "bytebuf-read-int",
+      "params": [
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ],
+        [
+          "signed",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer",
+          "value"
+        ]
+      ],
+      "documented_signature": "ByteBuf:read_int([width[, endian[, signed]]]) -> value"
+    },
+    "ByteBuf:get_int": {
+      "module": "bytebuf",
+      "entry": "bytebuf-get-int",
+      "params": [
+        [
+          "index",
+          "integer"
+        ],
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ],
+        [
+          "signed",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer",
+          "value"
+        ]
+      ],
+      "documented_signature": "ByteBuf:get_int(index[, width[, endian[, signed]]]) -> value"
+    },
+    "ByteBuf:set_int": {
+      "module": "bytebuf",
+      "entry": "bytebuf-set-int",
+      "params": [
+        [
+          "index",
+          "integer"
+        ],
+        [
+          "value",
+          "integer"
+        ],
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ],
+        [
+          "signed",
+          "boolean|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "self"
+        ]
+      ],
+      "documented_signature": "ByteBuf:set_int(index, value[, width[, endian[, signed]]]) -> self"
+    },
+    "ByteBuf:write_float": {
+      "module": "bytebuf",
+      "entry": "bytebuf-write-float",
+      "params": [
+        [
+          "value",
+          "number"
+        ],
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "self"
+        ]
+      ],
+      "documented_signature": "ByteBuf:write_float(value[, width[, endian]]) -> self"
+    },
+    "ByteBuf:read_float": {
+      "module": "bytebuf",
+      "entry": "bytebuf-read-float",
+      "params": [
+        [
+          "width",
+          "integer|nil"
+        ],
+        [
+          "endian",
+          "WsByteOrder|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "number",
+          "value"
+        ]
+      ],
+      "documented_signature": "ByteBuf:read_float([width[, endian]]) -> value"
+    },
+    "ByteBuf:reader_index": {
+      "module": "bytebuf",
+      "entry": "bytebuf-reader-index",
+      "params": [
+        [
+          "index",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "integer|WsByteBuf",
+          "value"
+        ]
+      ],
+      "documented_signature": "ByteBuf:reader_index([index]) -> integer|self"
+    },
+    "ByteBuf:writer_index": {
+      "module": "bytebuf",
+      "entry": "bytebuf-writer-index",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "count"
+        ]
+      ],
+      "documented_signature": "ByteBuf:writer_index() -> count"
+    },
+    "ByteBuf:readable_bytes": {
+      "module": "bytebuf",
+      "entry": "bytebuf-readable-bytes",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "count"
+        ]
+      ],
+      "documented_signature": "ByteBuf:readable_bytes() -> count"
+    },
+    "ByteBuf:capacity": {
+      "module": "bytebuf",
+      "entry": "bytebuf-capacity",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "count"
+        ]
+      ],
+      "documented_signature": "ByteBuf:capacity() -> count"
+    },
+    "ByteBuf:slice": {
+      "module": "bytebuf",
+      "entry": "bytebuf-slice",
+      "params": [
+        [
+          "index",
+          "integer|nil"
+        ],
+        [
+          "length",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "ByteBuf:slice([index[, length]]) -> buffer"
+    },
+    "ByteBuf:copy": {
+      "module": "bytebuf",
+      "entry": "bytebuf-copy",
+      "params": [
+        [
+          "index",
+          "integer|nil"
+        ],
+        [
+          "length",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "ByteBuf:copy([index[, length]]) -> buffer"
+    },
+    "ByteBuf:to_string": {
+      "module": "bytebuf",
+      "entry": "bytebuf-to-string",
+      "params": [
+        [
+          "index",
+          "integer|nil"
+        ],
+        [
+          "length",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "string",
+          "value"
+        ]
+      ],
+      "documented_signature": "ByteBuf:to_string([index[, length]]) -> value"
+    },
+    "ByteBuf:read_slice": {
+      "module": "bytebuf",
+      "entry": "bytebuf-read-slice",
+      "params": [
+        [
+          "length",
+          "integer"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf",
+          "buffer"
+        ]
+      ],
+      "documented_signature": "ByteBuf:read_slice(length) -> buffer"
+    },
+    "ByteBuf:clear": {
+      "module": "bytebuf",
+      "entry": "bytebuf-clear",
+      "params": [],
+      "returns": [
+        [
+          "WsByteBuf",
+          "self"
+        ]
+      ],
+      "documented_signature": "ByteBuf:clear() -> self"
+    },
+    "ByteBuf:close": {
+      "module": "bytebuf",
+      "entry": "bytebuf-close",
+      "params": [],
+      "returns": [],
+      "documented_signature": "ByteBuf:close()"
+    },
+    "bytebuf.stats": {
+      "module": "bytebuf",
+      "entry": "bytebuf-stats",
+      "params": [],
+      "returns": [
+        [
+          "WsByteBufStats",
+          "statistics"
+        ]
+      ],
+      "documented_signature": "bytebuf.stats() -> statistics"
+    },
+    "bytebuf.trim": {
+      "module": "bytebuf",
+      "entry": "bytebuf-trim",
+      "params": [],
+      "returns": [],
+      "documented_signature": "bytebuf.trim()"
     }
   }
 }

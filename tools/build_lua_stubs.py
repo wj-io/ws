@@ -52,13 +52,26 @@ def type_check(value, known):
 def exported_names():
     def registry(path, table, prefix):
         source = (ROOT / path).read_text()
-        if path == "src/log/log.c":
-            source += "\n" + "\n".join(p.read_text() for p in sorted((ROOT / "src/log").glob("*.inc")))
-        match = re.search(r"luaL_Reg\s+" + table + r"\[\]\s*=\s*\{(.*?)\};", source, re.S)
+        if path in {"src/log/log.c", "src/buffer/bytebuf.c"}:
+            source += "\n" + "\n".join(p.read_text() for p in sorted((ROOT / path).parent.glob("*.inc")))
+        match = re.search(r"luaL_Reg\s+" + table + r"\s*\[\]\s*=\s*\{(.*?)\}\s*;", source, re.S)
         require(match is not None, f"cannot find {path}:{table}; update stub coverage")
         return {prefix + name for name in re.findall(r'\{\s*"([^"\n]+)"\s*,', match.group(1))}
     names = registry("src/runtime.c", "methods", "module.")
     names |= registry("src/log/log.c", "methods", "log.")
+    names |= registry("src/buffer/bytebuf.c", "bytebuf_functions", "bytebuf.")
+    names |= registry("src/buffer/bytebuf.c", "bytebuf_methods", "ByteBuf:")
+    names |= registry("src/net/runtime_adapter.inc", "net_methods", "net.")
+    socket_exports = registry("src/net/runtime_adapter.inc", "socket_methods", "")
+    socket_types = {
+        "TcpListener": {"accept", "close", "local_address"},
+        "TcpStream": {"read", "write", "shutdown_write", "close", "local_address", "peer_address"},
+        "UdpSocket": {"recvfrom", "send", "sendto", "close", "local_address", "peer_address"},
+    }
+    require(socket_exports == set().union(*socket_types.values()),
+            "network method/type mapping changed; review Lua SDK socket capabilities")
+    for owner, members in socket_types.items():
+        names |= {owner + ":" + member for member in members}
     for table, prefix in (("handles", "SharedHandle:"), ("writers", "WriterHandle:"), ("snapshots", "SharedSnapshot:")):
         names |= registry("src/shared/shared.c", table, prefix)
     source = (ROOT / "src/shared/shared.c").read_text().split("int ws_shared_push_api(", 1)[1]

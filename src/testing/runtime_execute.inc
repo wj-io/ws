@@ -36,8 +36,11 @@ static void test_iteration(Runtime *rt) {
         uint64_t delay = next > now ? next - now : 0;
         if (delay > 5) delay = 5;
         if (next == UINT64_MAX) delay = 1;
-        struct timespec wait = {.tv_nsec = (long)(delay * 1000000)};
-        (void)nanosleep(&wait, NULL);
+        if (rt->net) (void)runtime_net_poll(rt, (int)delay);
+        else {
+            struct timespec wait = {.tv_nsec = (long)(delay * 1000000)};
+            (void)nanosleep(&wait, NULL);
+        }
     }
 }
 
@@ -150,6 +153,10 @@ static int test_execute_inner(lua_State *L) {
         }
     }
     lua_pop(L, 2);
+    for (Module *m = rt->modules; m; m = m->next)
+        if (m->L) (void)lua_gc(m->L, LUA_GCCOLLECT, 0);
+    if (rt->net) ws_net_stats(rt->net, 0, &test->net_baseline);
+    ws_buf_pool_stats(rt->buffers, NULL, &test->buffer_baseline);
     test->active = true;
     test->setup = true;
     lua_rawgeti(L, LUA_REGISTRYINDEX, test->spec_ref);
@@ -212,6 +219,16 @@ static int test_execute_inner(lua_State *L) {
         if (ws_shared_stats(rt->shared, test->shared_names[i], &stats) && stats.leases > test->shared_leases[i]) {
             test_error(rt, "LEAK", "unreleased shared snapshot/view lease"); ++leaks;
         }
+    }
+    WsNetStats net = {0}; WsBufStats buffers = {0};
+    if (rt->net) ws_net_stats(rt->net, 0, &net);
+    ws_buf_pool_stats(rt->buffers, NULL, &buffers);
+    if (net.sockets > test->net_baseline.sockets || net.pending > test->net_baseline.pending ||
+        net.write_bytes > test->net_baseline.write_bytes) {
+        test_error(rt, "LEAK", "unreleased network socket/operation/write snapshot"); ++leaks;
+    }
+    if (buffers.views > test->buffer_baseline.views || buffers.pins > test->buffer_baseline.pins) {
+        test_error(rt, "LEAK", "unreleased ByteBuf view or pin"); ++leaks;
     }
     if (leaks) test->boot_failed = true; /* Final result distinguishes LEAK. */
     return 0;

@@ -2,6 +2,8 @@
 #include "compiler/compiler.h"
 #include "loader/loader.h"
 #include "message/codec.h"
+#include "buffer/bytebuf.h"
+#include "net/net.h"
 #include "shared/shared.h"
 #include "log/log.h"
 #include "log/file_config.h"
@@ -41,7 +43,7 @@ typedef struct TestContext TestContext;
 #endif
 
 enum ModuleState { M_CREATED, M_LOADING, M_STARTING, M_READY, M_QUIESCING, M_CLOSED, M_FAILED };
-enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_DONE };
+enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_NET, T_DONE };
 enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD
 #ifdef WS_RUNTIME_TESTING
     , K_TEST
@@ -88,6 +90,7 @@ struct Module {
     unsigned restart_attempts;
     lua_State *L;
     WsLoader *loader;
+    WsBufOwner *buffers;
     int exports_ref, consumer_ref;
     size_t active, sessions, credit, consumer_active;
     char warning[1024];
@@ -130,6 +133,7 @@ struct Task {
     uint64_t deadline;
     WsPayload args;
     Call *reply, *waiting, *completed;
+    WsNetOp *net_op;
     Task *next;
 #ifdef WS_RUNTIME_TESTING
     bool case_owned;
@@ -145,6 +149,10 @@ struct Runtime {
     Task *tasks, *tasks_tail;
     Call *calls;
     WsSharedRegistry *shared;
+    WsBufPool *buffers;
+    WsBufLimits buffer_limits;
+    WsNet *net;
+    WsNetLimits net_limits;
     WsLogger *logger;
     WsLogFile *log_file;
     WsRuntimeOptions options;
@@ -255,15 +263,7 @@ static void runtime_warning(void *context, const char *message, int continued) {
 #endif
 
 static int payload_copy(WsPayload *out, const WsPayload *input) {
-    memset(out, 0, sizeof *out);
-    if (input->size) {
-        out->data = malloc(input->size);
-        if (!out->data) return 0;
-        memcpy(out->data, input->data, input->size);
-    }
-    out->size = out->capacity = input->size;
-    out->count = input->count;
-    return 1;
+    return ws_payload_clone(out, input);
 }
 
 static void queue_push(Queue *q, Message *msg) {
@@ -272,7 +272,7 @@ static void queue_push(Queue *q, Message *msg) {
     else q->head = msg;
     q->tail = msg;
     ++q->count;
-    q->bytes += msg->payload.size;
+    q->bytes += ws_payload_charge(&msg->payload);
 }
 
 static Message *queue_pop(Queue *q) {
@@ -281,7 +281,7 @@ static Message *queue_pop(Queue *q) {
     q->head = msg->next;
     if (!q->head) q->tail = NULL;
     --q->count;
-    q->bytes -= msg->payload.size;
+    q->bytes -= ws_payload_charge(&msg->payload);
     msg->next = NULL;
     return msg;
 }
@@ -346,7 +346,7 @@ static void remove_call_from_queue(Runtime *rt, Queue *q, Call *call) {
             *slot = msg->next;
             if (q->tail == msg) q->tail = previous;
             --q->count;
-            q->bytes -= msg->payload.size;
+            q->bytes -= ws_payload_charge(&msg->payload);
             message_destroy(rt, msg);
         } else { previous = msg; slot = &msg->next; }
     }
@@ -486,17 +486,17 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
     Module *m = NULL;
     if (d && (d->multiple || d->pull)) {
         if (d->pull) {
-            if (!queue_accepts(&d->group, d, msg->payload.size) ||
+            if (!queue_accepts(&d->group, d, ws_payload_charge(&msg->payload)) ||
                 d->group.count + d->group_inflight >= d->mq_capacity ||
-                d->group_inflight_bytes > d->mq_bytes - msg->payload.size ||
-                d->group.bytes > d->mq_bytes - msg->payload.size - d->group_inflight_bytes)
+                d->group_inflight_bytes > d->mq_bytes - ws_payload_charge(&msg->payload) ||
+                d->group.bytes > d->mq_bytes - ws_payload_charge(&msg->payload) - d->group_inflight_bytes)
                 return "BACKPRESSURE";
             queue_push(&d->group, msg);
             if (rt->profiler) ws_profiler_event(rt->profiler, "mq.group.enqueue", d->name, 0, msg->call ? msg->call->id : 0);
             ++rt->accepted;
             return NULL;
         }
-        m = route_push(rt, d, msg->payload.size);
+        m = route_push(rt, d, ws_payload_charge(&msg->payload));
         if (!m) return "NO_AVAILABLE_INSTANCE";
     } else {
         m = find_module(rt, target);
@@ -508,7 +508,7 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
         }
         if (m->def->multiple && !strchr(target, '#')) return "INSTANCE_TARGET_REQUIRED";
         if (m->state != M_READY) return "MODULE_NOT_READY";
-        if (!queue_accepts(&m->mq, m->def, msg->payload.size)) return "BACKPRESSURE";
+        if (!queue_accepts(&m->mq, m->def, ws_payload_charge(&msg->payload))) return "BACKPRESSURE";
         d = m->def;
     }
     if (msg->call) {
@@ -519,7 +519,7 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
     if (rt->profiler) ws_profiler_event(rt->profiler, "mq.instance.enqueue", m->name, 0, msg->call ? msg->call->id : 0);
     d->last_serial = m->serial;
     update_traffic(m);
-    m->traffic += (double)msg->payload.size;
+    m->traffic += (double)ws_payload_charge(&msg->payload);
     ++rt->accepted;
     return NULL;
 }
@@ -660,6 +660,7 @@ static void close_task_thread(Task *task) {
 
 static void task_free(Task *task, bool close_thread) {
     Module *m = task->module;
+    ws_net_op_release(task->net_op); task->net_op = NULL;
     if (task->waiting) {
         Call *call = task->waiting;
         call->waiter = NULL;
@@ -744,7 +745,7 @@ static int call_impl(lua_State *L, bool explicit_timeout) {
     msg->case_owned = task->case_owned;
 #endif
     char error[256];
-    if (!ws_payload_encode(L, 3 + offset, lua_gettop(L) - 2 - offset,
+    if (!ws_payload_encode_ex(L, 3 + offset, lua_gettop(L) - 2 - offset, true,
                            m->def->max_payload, &msg->payload, error, sizeof error)) {
         free(msg); free(call);
         return luaL_error(L, "%s", error);
@@ -788,7 +789,7 @@ static int api_send(lua_State *L) {
     msg->case_owned = m->rt->executing && m->rt->executing->case_owned;
 #endif
     char error[256];
-    if (!ws_payload_encode(L, 3, lua_gettop(L) - 2, m->def->max_payload,
+    if (!ws_payload_encode_ex(L, 3, lua_gettop(L) - 2, true, m->def->max_payload,
                            &msg->payload, error, sizeof error)) {
         free(msg);
         return luaL_error(L, "%s", error);
@@ -864,6 +865,7 @@ static int api_stop(lua_State *L) {
     if (!target) return luaL_error(L, "NO_INSTANCE");
     target->desired = false;
     target->restart_pending = false;
+    if (m->rt->net) ws_net_close_owner(m->rt->net, target->incarnation);
     ws_shared_revoke(m->rt->shared, target->name, target->incarnation);
     if (target->state == M_READY || target->state == M_STARTING) target->state = M_QUIESCING;
     else if (!target->L) target->state = M_CLOSED;
@@ -959,7 +961,7 @@ static int api_spawn(lua_State *L) {
         lua_pop(L, 1);
         lua_getfield(L, 2, "args");
         if (!lua_isnil(L, -1)) {
-            if (!ws_payload_encode(L, -1, 1, d->max_payload, &args, error, sizeof error))
+            if (!ws_payload_encode_ex(L, -1, 1, true, d->max_payload, &args, error, sizeof error))
                 return luaL_error(L, "%s", error);
         } else if (!payload_copy(&args, &d->startup_args)) return luaL_error(L, "OUT_OF_MEMORY");
         lua_pop(L, 1);
@@ -1028,6 +1030,8 @@ static int push_module_api(lua_State *L, Module *m) {
 #include "testing/runtime_api.inc"
 #endif
 
+#include "net/runtime_adapter.inc"
+
 static int native_require(lua_State *L, const char *name, void *context) {
     Module *m = context;
 #ifdef WS_RUNTIME_TESTING
@@ -1036,6 +1040,8 @@ static int native_require(lua_State *L, const char *name, void *context) {
     if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
 #endif
     if (!strcmp(name, "ws.module")) return push_module_api(L, m);
+    if (!strcmp(name, "ws.bytebuf")) return ws_bytebuf_open(L);
+    if (!strcmp(name, "ws.net")) return push_net_api(L, m);
     if (!strcmp(name, "ws.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
     if (!strcmp(name, "ws.log"))
         return ws_log_push_api(L, m->rt->logger, log_guard, log_context, m);
@@ -1098,6 +1104,7 @@ static int bootstrap(lua_State *L) {
     runtime_observe_coroutine(m, L, L, 0);
     runtime_diagnostic_enter(m->rt, L);
     luaL_openlibs(L);
+    ws_bytebuf_bind(L, m->buffers);
 #ifdef WS_RUNTIME_TESTING
     lua_State *control = m->rt->test->control;
     lua_rawgeti(control, LUA_REGISTRYINDEX, m->rt->test->spec_ref);
@@ -1182,6 +1189,8 @@ static int module_boot(Module *m) {
     }
     m->incarnation = ++rt->next_incarnation;
     ws_shared_attach(rt->shared, m->name, m->incarnation);
+    m->buffers = ws_buf_owner_create(rt->buffers, m->failure, sizeof m->failure);
+    if (!m->buffers) goto failed;
     m->L = runtime_new_state(rt);
     if (!m->L) { copy_error(m->failure, sizeof m->failure, "OUT_OF_MEMORY"); goto failed; }
     *(Task **)lua_getextraspace(m->L) = NULL;
@@ -1215,7 +1224,10 @@ failed:
     m->loading = false;
     m->closing = true;
     ws_shared_revoke(rt->shared, m->name, m->incarnation);
+    if (rt->net) ws_net_close_owner(rt->net, m->incarnation);
+    ws_buf_owner_close(m->buffers);
     if (m->L) { lua_close(m->L); runtime_observe_vm_close(m); m->L = NULL; }
+    ws_buf_owner_release(m->buffers); m->buffers = NULL;
     m->closing = false;
     m->state = M_FAILED;
     return 0;
@@ -1320,7 +1332,7 @@ static void finish_task(Task *task, int status, int nresults) {
             call_settle(task->reply, error);
         } else {
             char error[256];
-            if (!ws_payload_encode(task->co, lua_gettop(task->co) - nresults + 1, nresults,
+            if (!ws_payload_encode_ex(task->co, lua_gettop(task->co) - nresults + 1, nresults, true,
                                    task->reply->source->def->max_payload,
                                    &task->reply->response, error, sizeof error))
                 call_settle(task->reply, error);
@@ -1353,7 +1365,7 @@ static bool dispatch_one(Module *m, Queue *q, bool group) {
         msg->call->destination_incarnation = m->incarnation;
     }
     int handler = consumer ? m->consumer_ref : LUA_NOREF;
-    size_t bytes = msg->payload.size;
+    size_t bytes = ws_payload_charge(&msg->payload);
     Task *task = new_task(m, msg->call ? K_REQUEST : K_EVENT, &msg->payload, msg->call, handler, consumer, LUA_NOREF, 0);
     if (!task) {
         if (msg->call) call_settle(msg->call, "OUT_OF_MEMORY");
@@ -1378,6 +1390,8 @@ static bool dispatch_one(Module *m, Queue *q, bool group) {
 static void close_module(Module *m, const char *reason) {
     Runtime *rt = m->rt;
     m->closing = true;
+    if (rt->net) ws_net_close_owner(rt->net, m->incarnation);
+    ws_buf_owner_close(m->buffers);
     ws_shared_revoke(rt->shared, m->name, m->incarnation);
     /* First detach waits owned by this VM, then fail calls bound to this VM. */
     for (Task *t = rt->tasks; t; t = t->next) if (t->module == m && t->waiting) {
@@ -1404,6 +1418,7 @@ static void close_module(Module *m, const char *reason) {
         } else { rt->tasks_tail = t; slot = &t->next; }
     }
     if (m->L) { lua_close(m->L); runtime_observe_vm_close(m); m->L = NULL; }
+    ws_buf_owner_release(m->buffers); m->buffers = NULL;
     m->consumer_ref = m->exports_ref = LUA_NOREF;
     m->active = m->consumer_active = m->sessions = 0;
     m->closing = false;
@@ -1430,6 +1445,7 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
     runtime_debug_poll(rt);
     bool progressed = false;
     rt->now = runtime_clock_ms(rt);
+    progressed |= runtime_net_poll(rt, 0);
     *next_deadline = UINT64_MAX;
     for (Task *t = rt->tasks; t; t = t->next) {
         if ((t->state == T_SLEEP || t->state == T_RPC) && t->deadline <= rt->now) {
@@ -1516,6 +1532,12 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
                 progressed = true;
             }
         }
+    }
+    if (rt->net) {
+        uint64_t deadline = ws_net_next_deadline(rt->net);
+        if (deadline < *next_deadline) *next_deadline = deadline;
+        if (ws_net_has_live(rt->net) && *next_deadline == UINT64_MAX)
+            *next_deadline = deadline_after(rt->now, 10);
     }
     return progressed;
 }
@@ -1606,6 +1628,7 @@ static int configure(lua_State *L) {
 #endif
     luaL_checktype(L, -1, LUA_TTABLE);
     int config = lua_gettop(L);
+    configure_network(L, rt, config);
     char *root_spec = field_string(L, config, "source_root", ".");
     char config_path[PATH_MAX], root_path[PATH_MAX];
     if (!realpath(path, config_path)) { free(root_spec); return luaL_error(L, "INVALID_CONFIG: %s", strerror(errno)); }
@@ -1800,6 +1823,8 @@ static void runtime_destroy(Runtime *rt) {
     ws_log_file_destroy(rt->log_file);
     ws_log_tick(rt->logger, 0, 1);
     ws_log_destroy(rt->logger);
+    ws_net_destroy(rt->net); rt->net = NULL;
+    ws_buf_pool_release(rt->buffers); rt->buffers = NULL;
 }
 
 #ifndef WS_RUNTIME_TESTING
@@ -1864,8 +1889,11 @@ int ws_runtime_run_options(const char *configuration_path, unsigned long long ma
                 uint64_t now = runtime_clock_ms(&rt);
                 uint64_t wait = next_deadline > now ? next_deadline - now : 0;
                 if (wait > 10) wait = 10;
-                struct timespec ts = {.tv_sec=0, .tv_nsec=(long)(wait * 1000000)};
-                (void)nanosleep(&ts, NULL);
+                if (rt.net) (void)runtime_net_poll(&rt, (int)wait);
+                else {
+                    struct timespec ts = {.tv_sec=0, .tv_nsec=(long)(wait * 1000000)};
+                    (void)nanosleep(&ts, NULL);
+                }
             }
         }
         if (steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");

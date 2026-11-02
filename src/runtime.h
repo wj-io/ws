@@ -4,7 +4,8 @@
 #include <stddef.h>
 
 /* The callback follows Lua's allocator contract. NULL uses Lua's default
- * allocator. Its context must outlive every VM created by the run call. */
+ * allocator. It also backs the native ByteBuf pool. Its context must outlive
+ * the run call and every VM/pool resource created during that call. */
 typedef void *(*WsRuntimeAllocator)(void *context, void *pointer,
                                    size_t old_size, size_t new_size);
 

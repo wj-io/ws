@@ -1226,11 +1226,12 @@
     {
       "id": "c-type-payload",
       "name": "WsPayload",
-      "signature": "typedef struct WsPayload { unsigned char *data; size_t size; size_t capacity; uint32_t count; } WsPayload;",
+      "signature": "typedef struct WsPayload { unsigned char *data; size_t size, capacity; uint32_t count; WsBufPin **buffers; size_t buffer_count, buffer_capacity, retained_bytes; } WsPayload;",
       "category": "类型 / Codec",
-      "summary": "跨 VM 纯数据编码的原生拥有型缓冲。",
+      "summary": "跨VM纯数据字节与进程内ByteBuf sidecar的拥有型payload。",
       "description": [
-        "data 保存按当前构建格式编码的参数值序列，count 单独记录参数个数，因而保留中间/末尾 nil。不是可直接跨主机或跨版本使用的稳定网络/持久化格式。"
+        "data 保存按当前构建格式编码的参数值序列，count 单独记录参数个数，因而保留中间/末尾 nil。不是可直接跨主机或跨版本使用的稳定网络/持久化格式。",
+        "ByteBuf pin不写入data原始字节；buffers拥有逐项pin引用。不能直接序列化整个结构或经进程IPC传递；clone使用专门API，不得memcpy复制所有权。"
       ],
       "status": "internal",
       "language": "C",
@@ -1258,6 +1259,30 @@
           "type": "uint32_t",
           "required": true,
           "description": "序列参数数；解码必须与 data/size 一起保留。"
+        },
+        {
+          "name": "buffers",
+          "type": "WsBufPin **",
+          "required": true,
+          "description": "拥有型不可变sidecar引用数组；由clear逐项release。"
+        },
+        {
+          "name": "buffer_count",
+          "type": "size_t",
+          "required": true,
+          "description": "有效pin数。"
+        },
+        {
+          "name": "buffer_capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "sidecar数组分配槽数，不是逻辑字节数。"
+        },
+        {
+          "name": "retained_bytes",
+          "type": "size_t",
+          "required": true,
+          "description": "所有pin的可读逻辑字节数总和；不是实际保留backing容量。"
         }
       ],
       "returns": [],
@@ -1283,7 +1308,8 @@
       "summary": "把 Lua 栈中的参数序列编码成原生纯数据缓冲。",
       "description": [
         "允许 nil、boolean、integer、有限 float、字节字符串及无元表无环 table；table 键为 string/integer。拒绝函数、thread、userdata、元表、循环及非有限数。重复子表按值展开，不保留别名。",
-        "count 上限 65535，嵌套表深度上限 48，值/键节点检查上限 100000。编码不执行 metamethod、不构造 Lua 业务对象；lua_checkstack 可能扩展 Lua 栈。"
+        "count 上限 65535，嵌套表深度上限 48，值/键节点检查上限 100000。编码不执行 metamethod、不构造 Lua 业务对象；lua_checkstack 可能扩展 Lua 栈。",
+        "这是严格纯数据入口，始终拒绝ByteBuf；进程内业务MQ显式使用ws_payload_encode_ex(...,true,...)。"
       ],
       "status": "internal",
       "language": "C",
@@ -1365,7 +1391,8 @@
       "summary": "在目标 VM 栈上重建编码参数序列。",
       "description": [
         "向栈压入 count 个值，并返回实际压入数量。table 是目标 VM 的新普通表；字节字符串、整数/浮点以及 nil 位置按编码还原。",
-        "该调用会分配 Lua 值并可能抛错。payload 始终由调用方持有，错误跳转也不会自动释放它；应在外层保护调用返回后清理。"
+        "该调用会分配 Lua 值并可能抛错。payload 始终由调用方持有，错误跳转也不会自动释放它；应在外层保护调用返回后清理。",
+        "存在sidecar时，目标VM必须已ws_bytebuf_bind有效owner；ByteBuf通过只读view导入，不复制storage。payload保持拥有pin，即使解码OOM也由调用者clear；已构造包装由Lua GC/close释放。"
       ],
       "status": "internal",
       "language": "C",
@@ -1418,9 +1445,9 @@
       "name": "ws_payload_clear",
       "signature": "void ws_payload_clear(WsPayload *payload)",
       "category": "Codec / 生命周期",
-      "summary": "释放拥有的 data 并把整个 WsPayload 清零。",
+      "summary": "释放data、sidecar数组和每个pin，并把WsPayload清零。",
       "description": [
-        "对有效空结构可重复调用；释放后 data=NULL，size/capacity/count=0。函数不访问 Lua、不执行回调。"
+        "对有效空结构可重复调用；逐项release所有sidecar，再释放数组与data并清零全部字段。不访问Lua，不执行回调。"
       ],
       "status": "internal",
       "language": "C",
@@ -2354,6 +2381,186 @@
       "source": "src/loader/loader.h",
       "language": "C",
       "status": "internal"
+    },
+    {
+      "id": "c-ws-payload-encode-ex",
+      "name": "ws_payload_encode_ex",
+      "signature": "int ws_payload_encode_ex(lua_State *L,int first,int count,bool allow_buffers,size_t limit,WsPayload *out,char *error,size_t error_cap);",
+      "category": "Codec / ByteBuf扩展",
+      "summary": "显式选择进程内ByteBuf扩展编码。",
+      "description": [
+        "allow_buffers=false与纯数据入口一致；true时ByteBuf转为不可变sidecar pin，table内ByteBuf也允许。失败清理已建pin，out仍由调用方负责clear；不执行业务metamethod。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/message/codec.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "受保护的当前Lua栈。"
+        },
+        {
+          "name": "first",
+          "type": "int",
+          "required": true,
+          "description": "首参数栈索引。"
+        },
+        {
+          "name": "count",
+          "type": "int",
+          "required": true,
+          "description": "0..65535个连续参数，保留nil。"
+        },
+        {
+          "name": "allow_buffers",
+          "type": "bool",
+          "required": true,
+          "description": "仅当前进程MQ使用true，IPC必须false。"
+        },
+        {
+          "name": "limit",
+          "type": "size_t",
+          "required": true,
+          "description": "正数总计费上限，wire+sidecar描述符+可读逻辑bytes。"
+        },
+        {
+          "name": "out",
+          "type": "WsPayload *",
+          "required": true,
+          "description": "空/clear输出，成功拥有全部字节和pin。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "有界错误输出。"
+        },
+        {
+          "name": "error_cap",
+          "type": "size_t",
+          "required": true,
+          "description": "错误缓冲区容量，字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1成功/0失败，失败out可安全clear。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BAD_PAYLOAD / allocation failure",
+          "description": "保留纯数据类型/深度/节点/预算检查；原生OOM失败返回0，Lua栈扩容仍须保护边界。"
+        }
+      ],
+      "notes": [
+        "不是网络wire协议，ByteBuf sidecar不得跨进程/持久化。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "WsPayload p={0};char error[256];\nint ok=ws_payload_encode_ex(L,1,lua_gettop(L),true,65536,&p,error,sizeof error);\n/* 只在本进程内转交/clone；所有路径最后clear。 */\nws_payload_clear(&p);"
+        }
+      ]
+    },
+    {
+      "id": "c-ws-payload-clone",
+      "name": "ws_payload_clone",
+      "signature": "int ws_payload_clone(WsPayload *out,const WsPayload *input);",
+      "category": "Codec / ByteBuf扩展",
+      "summary": "复制wire并retain不可变ByteBuf sidecar。",
+      "description": [
+        "不调用Lua；wire和数组独立分配，pin只增加引用。out必须空且不可与input别名；成功独立clear两方，原生分配失败返回0，不能用结构赋值代替。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/message/codec.h",
+      "params": [
+        {
+          "name": "out",
+          "type": "WsPayload *",
+          "required": true,
+          "description": "空输出，成功拥有独立引用。"
+        },
+        {
+          "name": "input",
+          "type": "const WsPayload *",
+          "required": true,
+          "description": "借用完整有效输入，不消耗。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "int",
+          "description": "1成功，0原生分配/大小失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BAD_PAYLOAD / allocation failure",
+          "description": "保留纯数据类型/深度/节点/预算检查；原生OOM失败返回0，Lua栈扩容仍须保护边界。"
+        }
+      ],
+      "notes": [
+        "不是网络wire协议，ByteBuf sidecar不得跨进程/持久化。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "WsPayload copy={0};\nif(ws_payload_clone(&copy,&input)){ /* deliver copy */ }\nws_payload_clear(&copy);"
+        }
+      ]
+    },
+    {
+      "id": "c-ws-payload-charge",
+      "name": "ws_payload_charge",
+      "signature": "size_t ws_payload_charge(const WsPayload *payload);",
+      "category": "Codec / ByteBuf扩展",
+      "summary": "计算MQ/max_payload的逻辑计费。",
+      "description": [
+        "返回wire size+pin pointer描述符+所有可读逻辑字节；溢出饱和SIZE_MAX，不分配。与pool实际保留backing字节不同。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/message/codec.h",
+      "params": [
+        {
+          "name": "payload",
+          "type": "const WsPayload *",
+          "required": true,
+          "description": "借用完整有效payload。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "bytes",
+          "type": "size_t",
+          "description": "计费字节，溢出SIZE_MAX。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "BAD_PAYLOAD / allocation failure",
+          "description": "保留纯数据类型/深度/节点/预算检查；原生OOM失败返回0，Lua栈扩容仍须保护边界。"
+        }
+      ],
+      "notes": [
+        "不是网络wire协议，ByteBuf sidecar不得跨进程/持久化。"
+      ],
+      "examples": [
+        {
+          "title": "内部C调用",
+          "language": "c",
+          "code": "size_t charged=ws_payload_charge(&payload);\nif(charged>queue_limit){ /* reject and clear owned payload */ }"
+        }
+      ]
     }
   ]
 }

@@ -55,7 +55,8 @@
       "summary": "投递一个请求并挂起当前框架任务，等待目标处理器的自动回复。",
       "description": [
         "先登记等待与 Session，再尝试接纳请求；接纳失败抛错且不会遗留等待。成功接纳后当前 coroutine 让出，worker 可执行其他任务。",
-        "请求处理器正常返回时，框架把返回值按数据编码传回调用方；响应恢复原来的调用栈，不重新进入 dispatch。返回值数量及 nil 位置保持。"
+        "请求处理器正常返回时，框架把返回值按数据编码传回调用方；响应恢复原来的调用栈，不重新进入 dispatch。返回值数量及 nil 位置保持。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -155,7 +156,8 @@
         "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
         "pull 组请求在领取前尚未绑定消费者；没有就绪消费者时仍可能成功排队，最终由领取或超时决定结果。",
         "对同一实例的 call 也走 MQ，并在当前处理器让出后执行新请求；同步内部函数调用直接写普通 Lua 函数调用。",
-        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。"
+        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。",
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
       ],
       "examples": [
         {
@@ -179,7 +181,8 @@
       "summary": "使用本次指定的毫秒超时发起 RPC。",
       "description": [
         "请求、路由、编码和自动回复规则与 module.call 相同；仅以 timeout_ms 替代启动配置的默认超时。",
-        "超时以单调时钟计量。未领取的排队请求可被移除；已开始/已领取的任务仍可能继续执行，其迟到结果不再唤醒已经结束的等待。"
+        "超时以单调时钟计量。未领取的排队请求可被移除；已开始/已领取的任务仍可能继续执行，其迟到结果不再唤醒已经结束的等待。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -285,7 +288,8 @@
         "接纳成功后绑定具体实例和世代；后续负载变化、重启或超时不会把同一个请求偷偷改投其他实例。",
         "pull 组请求在领取前尚未绑定消费者；没有就绪消费者时仍可能成功排队，最终由领取或超时决定结果。",
         "对同一实例的 call 也走 MQ，并在当前处理器让出后执行新请求；同步内部函数调用直接写普通 Lua 函数调用。",
-        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。"
+        "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。",
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
       ],
       "examples": [
         {
@@ -304,7 +308,8 @@
       "summary": "投递单向事件，只确认框架是否接纳。",
       "description": [
         "成功接纳后立即返回 true，不等待目标执行，不创建 RPC Session，也不接收目标返回值。成功接纳后 payload 归框架所有。",
-        "精确目标和 push/pull 组的选择规则与 module.call 相同。输入格式错误仍然抛 Lua 错误；路由和容量接纳拒绝返回 nil, error 字符串。"
+        "精确目标和 push/pull 组的选择规则与 module.call 相同。输入格式错误仍然抛 Lua 错误；路由和容量接纳拒绝返回 nil, error 字符串。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -372,7 +377,8 @@
         "不需要等待当前处理器，因此本函数本身不 yield；仍受加载期和关闭期限制。",
         "true 不是业务成功确认；目标的 EVENT 处理器异常不会通过返回值发给发送者。",
         "被接纳的单向事件不会仅因发送者退出而自动取消。",
-        "对已接纳事件进行应用重试可能重复业务效果；框架不承诺恰好一次。"
+        "对已接纳事件进行应用重试可能重复业务效果；框架不承诺恰好一次。",
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
       ],
       "examples": [
         {
@@ -600,7 +606,8 @@
       "summary": "为多例定义创建一个独立 VM 的具名实例。",
       "description": [
         "定义必须配置为 multiple。编号可由 options.id 指定，或由定义内递增游标自动分配；已存在或保留的编号不会被悄悄替换。",
-        "options.args 以数据编码复制到新 VM，作为 init(args) 的一个参数；省略或为 nil 时使用定义的 startup_args。"
+        "options.args 以数据编码复制到新 VM，作为 init(args) 的一个参数；省略或为 nil 时使用定义的 startup_args。",
+        "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -691,7 +698,8 @@
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "自动游标跳过已保留编号，默认不回填旧空洞；当前没有 remove API。",
         "返回完整字符串地址，不能以公开编号替代内部 Incarnation；框架自行拒绝迟到旧世代响应。",
-        "创建新实例会捕获当前磁盘源码；已有实例不会因此更新。"
+        "创建新实例会捕获当前磁盘源码；已有实例不会因此更新。",
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
       ],
       "examples": [
         {
