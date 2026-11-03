@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """File logging baseline, watched atomic reload and runtime override behavior."""
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / 'build/bin/ws'
+BINARY = default_binary()
 
 class LogConfig(unittest.TestCase):
     def fixture(self, data, code, extension='yaml', logging=True):

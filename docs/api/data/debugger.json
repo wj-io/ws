@@ -75,7 +75,7 @@
         {
           "title": "构建后让外部WS连接统一监听",
           "language": "sh",
-          "code": "python3 tools/build_examples.py --only debugging\n# VSCode: WS: Start Debug Listener\nbuild/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only debugging\n# VSCode: WS: Start Debug Listener\n\"$WS\" --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
         }
       ],
       "status": "implemented",
@@ -139,7 +139,7 @@
         }
       ],
       "notes": [
-        "make vscode-extension生成统一ws-language-0.1.0.vsix及可选兼容Lua扩展，不需安装两个插件才能调试WS。",
+        "make vscode-extension生成统一ws-language-<VERSION>.vsix及可选兼容Lua扩展，不需安装两个插件才能调试WS。",
         "新旧扩展共享宿主监听，新连接优先WS类型，已有Lua会话不变；socket不同不会静默替换。",
         "源码来自所属VM的不可变WS快照，暂停变量只读；业务stdout/stderr不挤入DAP协议。"
       ],
@@ -152,7 +152,7 @@
         {
           "title": "构建和连接",
           "language": "sh",
-          "code": "python3 tools/build_examples.py --only debugging\nbuild/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only debugging\n\"$WS\" --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws"
         }
       ],
       "status": "implemented",
@@ -1028,12 +1028,12 @@
         {
           "title": "启动已构建的WS示例",
           "language": "json",
-          "code": "{\"version\":\"0.2.0\",\"configurations\":[{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS example\",\"wsExecutable\":\"${workspaceFolder}/build/bin/ws\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}]}"
+          "code": "{\"version\":\"0.2.0\",\"configurations\":[{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS example\",\"wsExecutable\":\"${command:wsLanguage.defaultExecutable}\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}]}"
         },
         {
           "title": "准备全部示例",
           "language": "sh",
-          "code": "make examples\n# Install build/extensions/ws-language-0.1.0.vsix, then launch the WS configuration."
+          "code": "WS_VERSION=$(make -s print-version)\nBUILD_DIR=$(make -s print-build-dir)\nmake examples\n# Install \"$BUILD_DIR/extensions/ws-language-$WS_VERSION.vsix\", then launch the WS configuration."
         }
       ],
       "status": "implemented",
@@ -1133,23 +1133,76 @@
       "notes": [
         "compilerPath只表示文件名/路径，不接受附带参数、~或shell/环境展开。",
         "仅test profile显式传--test；文件名本身不会自动授予测试API权限。",
-        "安装统一ws-language VSIX即可包含调试；旧Lua兼容扩展为可选。"
+        "安装统一ws-language VSIX即可包含调试；旧Lua兼容扩展为可选。",
+        "示例中的build/macos-arm64为macOS arm64本机路径；其它平台或显式BUILD请按make -s print-build-dir查询值替换。"
       ],
       "examples": [
         {
           "title": "设置项目编译器",
           "language": "json",
-          "code": "{\"wsLanguage.compilerPath\":\"/absolute/path/to/build/bin/ws\",\"wsLanguage.projectRoot\":\"examples/demo/modules\",\"wsLanguage.buildOutput\":\"../../../build/examples/demo\",\"wsLanguage.profile\":\"server\",\"wsLanguage.checkOnSave\":true}"
+          "code": "{\"wsLanguage.compilerPath\":\"/absolute/path/to/build/macos-arm64/bin/ws\",\"wsLanguage.projectRoot\":\"examples/demo/modules\",\"wsLanguage.buildOutput\":\"../../../build/examples/demo\",\"wsLanguage.profile\":\"server\",\"wsLanguage.checkOnSave\":true}"
         },
         {
           "title": "生成插件",
           "language": "sh",
-          "code": "make vscode-extension\n# Install build/extensions/ws-language-0.1.0.vsix"
+          "code": "WS_VERSION=$(make -s print-version)\nBUILD_DIR=$(make -s print-build-dir)\nmake vscode-extension\n# Install \"$BUILD_DIR/extensions/ws-language-$WS_VERSION.vsix\""
         }
       ],
       "status": "implemented",
       "language": "VSCode",
       "source": "extensions/ws-language/package.json"
+    },
+    {
+      "id": "vscode-native-executable",
+      "name": "wsLanguage.defaultExecutable",
+      "signature": "${command:wsLanguage.defaultExecutable} -> absolute ws path",
+      "category": "IDE 集成",
+      "summary": "为仓库调试配置选择本机平台的WS二进制路径。",
+      "status": "implemented",
+      "language": "VSCode",
+      "source": "extensions/ws-language/controller.js",
+      "description": [
+        "按扩展宿主的os.platform()/os.arch()将darwin规范为macos、x64/amd64规范为x86_64、aarch64规范为arm64，返回工作区build/<host-platform>/bin/ws。仓库F5与launch片段使用此命令变量。",
+        "命令只计算字符串，不运行Make或子进程，不检查文件是否存在，也不查找旧build目录。BUILD自定义时应在wsExecutable/编译器设置中显式填写make -s print-ws-path BUILD=...返回的路径，覆盖值不再拼接平台。",
+        "VSCode命令变量收到的是原始launch配置。多根工作区使用wsProgram中的${workspaceFolder:名称}或绝对路径确定根；仍有歧义时拒绝选择，应显式设置wsExecutable。手动调用且没有launch对象时优先当前文件工作区，再使用首个工作区。",
+        "compilerPath默认仍为PATH中的ws；本命令不改变显式compilerPath或wsExecutable。标准VSCode变量由VSCode替换，插件不执行shell展开。"
+      ],
+      "params": [
+        {
+          "name": "launch configuration",
+          "type": "object|nil",
+          "required": false,
+          "default": "VSCode传入原始launch对象",
+          "description": "可含wsProgram，用于判断本地工作区；多根场景建议使用带名称的workspaceFolder变量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "path",
+          "type": "string",
+          "description": "本机平台在所选工作区下的绝对ws路径；arm64和x86_64的macOS/Linux宿主可自动选择。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "workspace selection error",
+          "description": "未信任、虚拟/缺失本地工作区、多根launch歧义时拒绝。"
+        },
+        {
+          "code": "unsupported automatic host",
+          "description": "其它OS/CPU组合需设置显式可执行文件路径；不会猜测或执行其它平台二进制。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "本机平台launch",
+          "language": "json",
+          "code": "{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS\",\"wsExecutable\":\"${command:wsLanguage.defaultExecutable}\",\"wsProgram\":\"${workspaceFolder}/runtime.ws\"}"
+        }
+      ],
+      "notes": [
+        "变量计算规则见VSCode官方variables reference；它不提供Make BUILD状态的自动推断。"
+      ]
     }
   ]
 }

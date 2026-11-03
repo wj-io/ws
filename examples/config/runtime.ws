@@ -1,5 +1,5 @@
 -- Run from any working directory after make:
--- build/bin/ws examples/config/runtime.ws
+-- "$(make -s print-ws-path)" examples/config/runtime.ws
 -- Edit app.yaml while this process runs; press Ctrl+C to exit.
 return {
     source_root = "../../build/examples/config/current",

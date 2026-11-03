@@ -2,6 +2,7 @@
 """Real-runtime loopback and cross-VM ByteBuf acceptance tests."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class NetworkScenarios(unittest.TestCase):

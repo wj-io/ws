@@ -454,7 +454,7 @@
         {
           "title": "构建带WS来源快照的示例",
           "language": "sh",
-          "code": "python3 tools/build_examples.py --only demo\n# 例如 build/examples/demo/current/room/main.lua.wsmap\nbuild/bin/ws examples/demo/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only demo\n# 例如 build/examples/demo/current/room/main.lua.wsmap\n\"$WS\" examples/demo/runtime.ws"
         }
       ],
       "status": "implemented",

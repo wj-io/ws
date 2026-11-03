@@ -1,0 +1,35 @@
+--- a/src/lobject.c
++++ b/src/lobject.c
+@@ -536,8 +536,12 @@
+ static const char *clearbuff (BuffFS *buff) {
+   lua_State *L = buff->L;
+   const char *res;
+-  if (luaD_rawrunprotected(L, pushbuff, buff) != LUA_OK)  /* errors? */
+-    res = NULL;  /* error message is on the top of the stack */
++  ptrdiff_t oldtop = savestack(L, L->top.p);
++  int status = luaD_rawrunprotected(L, pushbuff, buff);
++  if (status != LUA_OK) {  /* report the error without raising it */
++    luaD_seterrorobj(L, status, restorestack(L, oldtop));
++    res = NULL;
++  }
+   else
+     res = getstr(tsvalue(s2v(L->top.p - 1)));
+   if (buff->b != buff->space)  /* using dynamic buffer? */
+--- a/src/lauxlib.c
++++ b/src/lauxlib.c
+@@ -237,10 +237,13 @@
+ */
+ LUALIB_API int luaL_error (lua_State *L, const char *fmt, ...) {
+   va_list argp;
++  const char *message;
++  luaL_where(L, 1);
+   va_start(argp, fmt);
+-  luaL_where(L, 1);
+-  lua_pushvfstring(L, fmt, argp);
++  message = lua_pushvfstring(L, fmt, argp);
+   va_end(argp);
++  if (message == NULL)  /* preserve a formatting memory error */
++    return lua_error(L);
+   lua_concat(L, 2);
+   return lua_error(L);
+ }

@@ -69,8 +69,31 @@
           "include": "#long-comment"
         },
         {
+          "include": "#documentation-comment"
+        },
+        {
           "include": "#short-comment"
         }
+      ]
+    },
+    "documentation-comment": {
+      "name": "comment.line.documentation.ws",
+      "begin": "^[ \\t]*(---)(?!-)",
+      "beginCaptures": { "1": { "name": "punctuation.definition.comment.ws" } },
+      "end": "$",
+      "patterns": [
+        {
+          "match": "(@(?:param|field))\\s+(?:(public|protected|private)\\s+)?([A-Za-z_]\\w*\\??|\\.\\.\\.)",
+          "captures": { "1": { "name": "storage.type.annotation.ws" }, "2": { "name": "storage.modifier.ws" }, "3": { "name": "variable.parameter.documentation.ws" } }
+        },
+        {
+          "match": "(@(?:class|alias))\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)",
+          "captures": { "1": { "name": "storage.type.annotation.ws" }, "2": { "name": "entity.name.type.documentation.ws" } }
+        },
+        { "name": "storage.type.annotation.ws", "match": "@[A-Za-z_]\\w*" },
+        { "name": "support.type.documentation.ws", "match": "\\b(any|nil|boolean|string|integer|number|table|fun|function|thread|userdata|never|unknown)\\b" },
+        { "name": "string.quoted.documentation.ws", "match": "\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'" },
+        { "name": "punctuation.separator.type.documentation.ws", "match": "[|<>?:,\\[\\]]" }
       ]
     },
     "long-comment": {

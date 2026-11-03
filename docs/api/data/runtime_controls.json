@@ -105,7 +105,7 @@
         {
           "title": "使用示例",
           "language": "shell",
-          "code": "build/bin/ws --log-config examples/log_controls/logging.yaml --log-watch-ms 1000 examples/log_controls/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --log-config examples/log_controls/logging.yaml --log-watch-ms 1000 examples/log_controls/runtime.ws"
         }
       ],
       "source": "src/main.c",
@@ -117,9 +117,11 @@
       "name": "WsRuntimeOptions",
       "signature": "typedef struct WsRuntimeOptions { ... } WsRuntimeOptions",
       "category": "内部 C 接口",
-      "summary": "选择运行时诊断、日志及Lua/ByteBuf池共用的可选分配器。",
+      "summary": "选择运行时诊断、日志、共享分配器及启动内置系统module。",
       "description": [
-        "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。 同一allocator还用于本次ByteBuf原生pool；所有相关owner/view/pin均须在返回前回收，allocator_context至少活到调用返回。"
+        "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。 同一allocator还用于本次ByteBuf原生pool；所有相关owner/view/pin均须在返回前回收，allocator_context至少活到调用返回。",
+        "startup_modules的数组及每个NUL结尾字符串同样在整个run_options调用期间借用，不复制到可提前释放的调用方缓冲。最多128项；只接受内置系统catalog名称，不是动态业务module路径。",
+        "全部启动名称在执行配置前验证；别名及重复项复用同一系统单例，不重复init。无配置时配置基目录是调用cwd，不将cwd捕获为业务源码。系统module使用二进制相邻的固定部署根，独立于用户module_paths.ws。"
       ],
       "params": [
         {
@@ -147,7 +149,7 @@
           "name": "log_config",
           "type": "const char *",
           "required": false,
-          "description": "可选日志数据文件；建议绝对路径，非绝对路径基于CONFIG.lua目录。覆盖logging配置。",
+          "description": "可选日志数据文件；建议绝对路径，非绝对路径基于运行配置目录，无配置系统启动时基于调用cwd。覆盖logging配置。",
           "default": "NULL"
         },
         {
@@ -170,10 +172,29 @@
           "required": false,
           "description": "跨本次Lua VM和ByteBuf原生pool共享的借用上下文；至少活到ws_runtime_run_options返回，回收路径仍会调用它。",
           "default": "NULL"
+        },
+        {
+          "name": "startup_modules",
+          "type": "const char *const *",
+          "required": false,
+          "default": "NULL",
+          "description": "启动内置系统module的借用字符串数组。首版接受telnet_debug及ws.telnet_debug别名，使用module默认参数；只有startup_module_count个元素有效，数组及字符串须存活到run_options返回。"
+        },
+        {
+          "name": "startup_module_count",
+          "type": "size_t",
+          "required": false,
+          "default": "0",
+          "description": "startup_modules的有效项数，0..128；非零时数组及有效名称均须提供。至少一个有效系统module时configuration_path可为NULL。"
         }
       ],
       "returns": [],
-      "errors": [],
+      "errors": [
+        {
+          "code": "INVALID_STARTUP_MODULES / SYSTEM_MODULE_UNKNOWN",
+          "description": "数量超过128、非零count缺少数组、存在NULL元素或未知名称；保护边界中报告，run_options返回1。"
+        }
+      ],
       "notes": [],
       "examples": [
         {
@@ -260,14 +281,16 @@
       "description": [
         "与 ws_runtime_run 使用相同核心；启动配置、VM初始化、任务resume及显式协程close位于可恢复错误边界。配置分配与luaL_openlibs也在首个保护帧内。错误报告使用有界C缓冲，避免分配Lua traceback或调用业务__tostring。",
         "任务错误保留 module、incarnation、task 与可用源码帧；RPC处理器错误由调用方pcall处理，不自动使整个进程失败。__gc错误和新增__close错误进入运行错误报告。单例auto_restart行为保持原规则。",
-        "此函数不安装进程级信号处理器；CLI main先调用ws_fault_install。原生致命错误不在原进程继续运行。调试/profiler控制VM分别有自己的有界分配器。"
+        "此函数不安装进程级信号处理器；CLI main先调用ws_fault_install。原生致命错误不在原进程继续运行。调试/profiler控制VM分别有自己的有界分配器。",
+        "options可请求内置系统module启动；configuration_path为NULL时只启动这些系统module，不读取用户配置。未指定系统module时仍要求有效配置路径。"
       ],
       "params": [
         {
           "name": "configuration_path",
           "type": "const char *",
-          "required": true,
-          "description": "受信任运行配置.ws（隔离单文件编译）或兼容.lua路径，调用期间借用；不代表严格业务编译profile。"
+          "required": false,
+          "description": "受信运行配置.ws或兼容.lua路径，调用期间借用；有有效startup_modules请求时可为NULL以独立启动系统module。配置profile不等价于严格业务编译。",
+          "default": "NULL仅在startup_module_count>0时允许"
         },
         {
           "name": "max_steps",
@@ -298,6 +321,14 @@
         {
           "code": "DAP_ACTIVE",
           "description": "调试连接期间拒绝在线profiler采集请求。"
+        },
+        {
+          "code": "CONFIG_REQUIRED",
+          "description": "configuration_path为NULL且未请求任何系统module。"
+        },
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT / SYSTEM_MODULE_NAME_RESERVED",
+          "description": "内置系统部署代缺失/无效，或配置试图定义保留名称。显式请求系统module启动失败会结束本次运行并非零返回。"
         }
       ],
       "notes": [],
@@ -306,6 +337,11 @@
           "title": "使用示例",
           "language": "c",
           "code": "return ws_runtime_run_options(\"examples/demo/runtime.ws\",1000000,NULL);"
+        },
+        {
+          "title": "独立启动内置管理终端",
+          "language": "c",
+          "code": "const char *modules[]={\"telnet_debug\"};\nWsRuntimeOptions options={.startup_modules=modules,.startup_module_count=1};\nreturn ws_runtime_run_options(NULL,1000000ULL,&options);"
         }
       ],
       "source": "src/runtime.h",

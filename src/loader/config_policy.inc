@@ -51,12 +51,17 @@ static int configuration_delegate(lua_State *L) {
 }
 
 static int configuration_require(lua_State *L) {
-    const char *name = luaL_checkstring(L, 1);
+    luaL_checktype(L, 1, LUA_TSTRING);
+    size_t size;
+    const char *name = luaL_checklstring(L, 1, &size);
+    if (size != strlen(name)) return luaL_error(L, "INVALID_IMPORT_NAME: embedded NUL");
     /* Reject before the standard require can return a cached/preloaded value. */
     if (!strcmp(name, "ws.test")) return luaL_error(L, "TEST_MODE_REQUIRED");
     size_t length=strlen(name);
     if(length>=5&&!strcmp(name+length-5,".test"))return luaL_error(L,"TEST_SOURCE_FORBIDDEN");
     if(length>=4&&!strcmp(name+length-4,".gen"))return luaL_error(L,"GEN_SOURCE_FORBIDDEN");
+    if (ws_lualib_loader_require(L, name, (void *)(uintptr_t)WS_LUALIB_CONFIG))
+        return 1;
     return configuration_delegate(L);
 }
 

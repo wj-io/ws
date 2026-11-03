@@ -200,7 +200,9 @@ static void test_symbol_and_control_output_bounds(void) {
     ws_profiler_destroy(p);
 }
 
+#include "wsio_test.h"
 int main(void) {
+    initialize_test_wsio();
     CHECK(ws_profiler_create("invalid", NULL) == NULL);
     test_samples();
     test_waiting_and_calls();

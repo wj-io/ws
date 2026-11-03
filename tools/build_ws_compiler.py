@@ -7,6 +7,11 @@ from pathlib import Path
 import re
 import tempfile
 import os
+from ws_lualib import discover, catalog_data
+from framework_extensions import discover as discover_framework, catalog_data as framework_data
+
+from build_paths import default_build_dir
+from ws_version import read_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -116,7 +121,7 @@ def literal(text):
     for width in range(20):
         delimiter = "=" * width
         if "]" + delimiter + "]" not in text:
-            return "[" + delimiter + "[" + text + "]" + delimiter + "]"
+            return "[" + delimiter + "[\n" + text + "]" + delimiter + "]"
     raise ValueError("cannot quote trusted compiler source")
 
 def atomic(path, data):
@@ -132,11 +137,26 @@ def atomic(path, data):
         if os.path.exists(temporary):
             os.unlink(temporary)
 
+def lua_data(value):
+    if value is None:
+        return "nil"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return literal(value)
+    if isinstance(value, list):
+        return "{" + ",".join(lua_data(x) for x in value) + "}"
+    return "{" + ",".join("[ " + lua_data(k) + " ]=" + lua_data(v) for k, v in sorted(value.items())) + "}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", default="build")
+    parser.add_argument("--build", default=default_build_dir())
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
+    release_version = read_version(ROOT)
     origin, core = verify()
     if args.verify_only:
         print("WS compiler core verified: " + origin["core_version"] + "; historical base " + origin["upstream"]["commit"])
@@ -144,24 +164,42 @@ def main():
     build = (ROOT / args.build).resolve()
     if ROOT not in build.parents or build.parts[len(ROOT.parts)] != "build":
         raise SystemExit("build directory must be build/ or its subtree")
+    libraries = discover(ROOT)
+    framework = discover_framework(ROOT)
     frontend = ROOT / "src/compiler/frontend.lua"
     sdk_root = ROOT / "language/sdk"
+    sdk_index = sdk_root / "index.json"
+    if not sdk_index.is_file():
+        invalid("SDK index is missing; run make language-sdk before building the compiler")
     if list(sdk_root.rglob("*.d.ws")):
         raise SystemExit("obsolete .d.ws SDK declaration; use .wd")
     declarations = sorted(sdk_root.rglob("*.wd"))
     if not declarations:
         raise SystemExit("ws language SDK has not been generated")
     inputs = {"compiler_core":"ws", "core_version":origin["core_version"], "core_origin":origin["upstream"],
-              "language_version":"0.1.0", "target":"5.5", "profile":"ws-0.1",
+              "language_version":release_version, "target":"5.5", "profile":"ws-0.1",
               "default_initialization":"primitive-zero-v1"}
     driver = ROOT / "src/compiler/driver.lua"
     helpers = sorted(p for p in (ROOT / "src/compiler").glob("*.lua") if p not in {frontend, driver} and p.name != "core_bootstrap.lua")
     own = [frontend, driver, ROOT / "src/compiler/compiler.c", ROOT / "src/compiler/compiler.h", ROOT / "src/common/sha256.inc", Path(__file__).resolve(),
-           ROOT / "src/compiler/core_bootstrap.lua", *helpers, *(ROOT / name for name in origin["maintenance_tools"])]
+           ROOT / "src/compiler/core_bootstrap.lua", ROOT / "VERSION", ROOT / "tools/ws_version.py", ROOT / "tools/build_paths.py", ROOT / "tools/ws_lualib.py", ROOT / "tools/framework_extensions.py", sdk_index,
+           *libraries["source_inputs"], *framework["source_inputs"], *helpers, *(ROOT / name for name in origin["maintenance_tools"])]
     core_files = sorted(p for p in core.rglob("*") if p.is_file())
     # Hash and embed the exact same capture, even when a developer edits core
     # during a build. The build identity must never describe different bytes.
     captured = {p: p.read_bytes() for p in own + declarations + core_files}
+    if captured[ROOT / "VERSION"].decode("ascii").replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n") != release_version:
+        invalid("VERSION changed during compiler capture; retry the build")
+    try:
+        sdk_metadata = json.loads(captured[sdk_index])
+    except (ValueError, UnicodeError):
+        invalid("SDK index is invalid; run make language-sdk before building the compiler")
+    if not isinstance(sdk_metadata, dict) or sdk_metadata.get("ws_version") != release_version:
+        invalid("SDK release version differs from VERSION; run make language-sdk before building the compiler")
+    if any(captured[path] != content for path, content in libraries["captured"].items()):
+        invalid("lualib inputs changed during compiler capture; retry the build")
+    if any(captured[path] != content for path, content in framework["captured"].items()):
+        invalid("framework metadata changed during compiler capture; retry the build")
     if json.loads(captured[core / "ORIGIN.json"]) != origin:
         invalid("ORIGIN.json changed during compiler capture")
     verify_stdlib(core, captured)
@@ -189,12 +227,14 @@ def main():
         module = declaration.relative_to(sdk_root).with_suffix("").as_posix().replace("/", ".")
         lines.append(f"[{json.dumps(module)}]={literal(source_text(declaration))},")
     lines.append("} end")
+    lines.append("package.preload['ws.compiler_libraries']=function() return " + lua_data(catalog_data(libraries)) + " end")
+    lines.append("package.preload['ws.compiler_framework']=function() return " + lua_data(framework_data(framework)) + " end")
     for helper in helpers:
         module = 'ws.compiler.' + helper.stem
         lines.append(f"package.preload[{json.dumps(module)}]=function()\n{source_text(helper)}\nend")
-    lines.append("local frontend=(function()\n" + source_text(frontend) + "\nend)()")
+    lines.append("local frontend=(function(...)\n" + source_text(frontend) + "\nend)({release_version=" + json.dumps(release_version) + "})")
     lines.append("frontend.build_id=" + json.dumps(build_id))
-    lines.append("frontend.language_version='0.1.0'")
+    lines.append("frontend.language_version=" + json.dumps(release_version))
     lines.append("frontend.compiler_core='ws'")
     lines.append("frontend.core_version=" + json.dumps(origin["core_version"]))
     lines.append("frontend.core_origin={" + ",".join(key + "=" + json.dumps(origin["upstream"][key]) for key in ("repository", "commit", "version")) + "}")
@@ -207,7 +247,7 @@ def main():
     atomic(build / "include/ws_compiler_bundle.lua", code)
     encoded = code + b"\0"
     header = ["/* Generated by tools/build_ws_compiler.py. */", "#ifndef WS_COMPILER_BUNDLE_H", "#define WS_COMPILER_BUNDLE_H",
-        f'#define WS_LANGUAGE_VERSION "0.1.0"', f'#define WS_LANGUAGE_COMPILER_BUILD_ID "{build_id}"',
+        f'#define WS_LANGUAGE_VERSION "{release_version}"', f'#define WS_LANGUAGE_COMPILER_BUILD_ID "{build_id}"',
         '#define WS_LANGUAGE_DEFAULT_INITIALIZATION "primitive-zero-v1"',
         '#define WS_LANGUAGE_COMPILER_CORE "ws"',
         f'#define WS_LANGUAGE_COMPILER_CORE_VERSION "{origin["core_version"]}"',

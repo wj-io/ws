@@ -1,12 +1,13 @@
 # 显式代码生成
 
 ```sh
+WS=$(make -s print-ws-path)
 make
-build/bin/ws gen --project examples/generation/modules --list --json
-build/bin/ws gen --project examples/generation/modules --check
-build/bin/ws gen --project examples/generation/modules --module catalog
-build/bin/ws build --project examples/generation/modules --out build/examples/generation
-build/bin/ws examples/generation/runtime.ws
+"$WS" gen --project examples/generation/modules --list --json
+"$WS" gen --project examples/generation/modules --check
+"$WS" gen --project examples/generation/modules --module catalog
+"$WS" build --project examples/generation/modules --out build/examples/generation
+"$WS" examples/generation/runtime.ws
 ```
 
 `schema.gen.ws` 在所属 `package.wd` 目录写入 `generated.ws`，先写临时文件再 rename。生成器在独立工具进程执行，可以读写文件；请只运行可信工具。已提交一份生成结果，普通构建可以直接使用它，且不会执行生成器。生成失败不承诺回滚已经写入的文件。
@@ -16,8 +17,9 @@ build/bin/ws examples/generation/runtime.ws
 `schema.gen.ws` 首行使用 `--ws:gen ws run $WSFILE`：任务发现来自这条注释，该文件不再另外作为旧自动工具执行。也可以直接运行指定脚本：
 
 ```sh
+WS=$(make -s print-ws-path)
 cd examples/generation/modules/catalog
-../../../../build/bin/ws run schema.gen.ws
+../../../../"$WS" run schema.gen.ws
 ```
 
 直接 `ws run` 保留调用 cwd，所以例子先进入 catalog 目录再写入。`ws gen` 则自动把指令 cwd 设置为源文件目录。

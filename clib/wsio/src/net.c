@@ -1,8 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
-#include "net.h"
-#include "buffer/bytebuf.h"
-#include "reactor.h"
+#include "wsio/net.h"
+#include "wsio/bytebuf.h"
+#include "wsio/reactor.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>

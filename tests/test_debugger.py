@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from contextlib import contextmanager
 import json
@@ -16,7 +17,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 BUSINESS = '''local module = require "ws.module"
 local outside = {nested={count=7}}
@@ -235,6 +236,49 @@ end}
             self.assertGreater(time.monotonic() - resumed, 0.3,
                                "paused time must not consume sleep duration")
             self.assertIn("SLEEP_FINISHED", output)
+
+    def test_embedded_ws_and_lua_sources_use_reference_without_project_path(self):
+        body = '''local text = require "example.text"
+local compat = require "example.compat"
+return {init=function()
+    local result = text.greet("debug")
+    local other = compat.label(result)
+    print("LIB_DEBUG_DONE", other)
+end}
+'''
+        with self.server(body) as (source, process, client, _):
+            client.configure(source, 4)
+            thread = self.stopped(client)
+            client.request("setBreakpoints", {"source": {"path": str(source)}, "breakpoints": []})
+            client.request("stepIn", {"threadId": thread})
+            self.assertEqual(self.stopped(client), thread)
+            frame = client.request("stackTrace", {"threadId": thread})["stackFrames"][0]
+            self.assertEqual(frame["line"], 4)
+            embedded = frame["source"]
+            self.assertEqual(embedded["name"], "lualib/example/text.ws")
+            self.assertNotIn("path", embedded)
+            self.assertGreater(embedded["sourceReference"], 0)
+            captured = client.request("source", {"sourceReference": embedded["sourceReference"]})
+            self.assertEqual(captured["mimeType"], "text/x-ws")
+            self.assertEqual(captured["content"], (ROOT / "lualib/example/text.ws").read_text())
+            client.request("stepOut", {"threadId": thread})
+            self.assertEqual(self.stopped(client), thread)
+            caller = client.request("stackTrace", {"threadId": thread})["stackFrames"][0]
+            self.assertEqual(caller["line"], 5)
+            client.request("stepIn", {"threadId": thread})
+            self.assertEqual(self.stopped(client), thread)
+            frame = client.request("stackTrace", {"threadId": thread})["stackFrames"][0]
+            self.assertEqual(frame["line"], 4)
+            embedded = frame["source"]
+            self.assertEqual(embedded["name"], "lualib/example/compat.lua")
+            self.assertNotIn("path", embedded)
+            captured = client.request("source", {"sourceReference": embedded["sourceReference"]})
+            self.assertEqual(captured["mimeType"], "text/x-lua")
+            self.assertEqual(captured["content"], (ROOT / "lualib/example/compat.lua").read_text())
+            client.request("continue", {"threadId": thread})
+            output, error = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, output + error)
+            self.assertIn("LIB_DEBUG_DONE\tcompat:hello debug (2)", output)
 
     def test_nested_ordinary_coroutine_and_rejected_breakpoint_transaction(self):
         body = '''local module = require "ws.module"

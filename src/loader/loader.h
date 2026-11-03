@@ -12,6 +12,26 @@
 typedef struct WsLoader WsLoader;
 typedef int (*WsNativeRequire)(lua_State *L, const char *name, void *context);
 
+/* Immutable embedded-library provenance. Paths are unique virtual identities,
+ * never filesystem capabilities. original/lines are either both present (WS)
+ * or both absent (Lua identity mapping). A zero line means no source mapping.
+ * All storage must remain valid until every attached VM has been closed. */
+typedef struct WsLoaderLibrarySource {
+    const char *chunk_tag;
+    const char *path;
+    const char *executable_path;
+    const unsigned char *source;
+    size_t source_size;
+    const unsigned char *original;
+    size_t original_size;
+    const uint32_t *lines;
+    size_t line_count;
+} WsLoaderLibrarySource;
+typedef const WsLoaderLibrarySource *(*WsLibrarySourceLookup)(
+    const char *path_or_tag, void *context);
+typedef int (*WsLibraryContains)(const char *name, void *context);
+typedef int (*WsLibraryCaller)(lua_State *L);
+
 WsLoader *ws_loader_create(const char *root, const char *definition,
                            char *error, size_t error_capacity);
 /* Explicit generator environment: one .gen entry, ordinary same-owner/public
@@ -30,6 +50,19 @@ int ws_loader_project_package(const char *project,const char *relative_ws,
 void ws_loader_destroy(WsLoader *loader);
 void ws_loader_set_native(WsLoader *loader, WsNativeRequire resolver,
                           void *context);
+/* Optional trusted, statically registered per-VM libraries. The resolver has
+ * the native resolver's contract (one pushed export if found, otherwise zero
+ * and unchanged stack), and raises on denied/failed imports. It must enforce
+ * its profile before returning cached exports. Embedded library callers may
+ * import builtins/catalog entries, never fall through to project sources.
+ * contains/source_lookup/is_caller must not execute Lua or allocate, and must
+ * preserve the stack. The last hook also identifies native factory initialization,
+ * whose Lua caller would otherwise incorrectly appear to be application code.
+ * context and every source descriptor must outlive this loader and its VM. */
+void ws_loader_set_library(WsLoader *loader, WsNativeRequire resolver,
+                           WsLibraryContains contains,
+                           WsLibrarySourceLookup source_lookup,
+                           WsLibraryCaller is_caller, void *context);
 void ws_loader_install(lua_State *L, WsLoader *loader);
 
 /* Success pushes exactly one entry export. Failure pushes an error string.
@@ -43,13 +76,41 @@ void ws_loader_install(lua_State *L, WsLoader *loader);
 int ws_loader_load_entry(lua_State *L, WsLoader *loader,
                           const char *relative_path);
 
+/* Internal management attachment. Must run on the target VM owner thread,
+ * within a protected Lua boundary. anchor_entry is a private original entry
+ * belonging to this loader definition. NULL anchor selects the low-privilege
+ * native-module mode: builtins/linked libraries only, no project imports and
+ * no fabricated package owner. tag is unique =ws.admin/<inc>/<request>.
+ * code and WSMP1 metadata are copied/validated, then only a function is loaded
+ * (never executed); returns Lua status with function or error on stack.
+ * Success retains immutable source/code/maps until VM close and explicit
+ * clear (or loader destruction), including escaped closures. Limits per VM:
+ * 64 attachments/4MiB,
+ * code<=256KiB/map<=1MiB. Failed Lua parsing rolls back the attachment. No
+ * original capture bytes, source counts or entry enumeration are changed. */
+int ws_loader_load_admin(lua_State *L,WsLoader *loader,const char *anchor_entry,
+                          const char *tag,const char *code,size_t code_size,
+                          const char *source_map,size_t source_map_size);
+
+/* Owner-thread lifecycle hook, only AFTER lua_close and diagnostic observer
+ * unregistration for the associated VM. Releases all management attachments
+ * and resets their budget, preserving the immutable original capture. Calling
+ * this while that VM or any of its closures can run is invalid. Borrowed
+ * attachment metadata becomes invalid; old tags become unknown. NULL-safe,
+ * free-only: no allocation, Lua access, or filesystem I/O. */
+void ws_loader_clear_admin(WsLoader *loader);
+
 const char *ws_loader_error(const WsLoader *loader);
 const char *ws_loader_root(const WsLoader *loader);
 /* Map an exact captured chunk tag to its source-root-relative filename.
+ * Embedded libraries return their exact chunk tag to preserve identity across
+ * project paths with identical virtual filenames. A project relative filename
+ * colliding with such a tag likewise returns its own exact captured tag.
  * The borrowed string lives until loader destruction; NULL means unknown.
  * Read-only, does not allocate or call Lua. */
 const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag);
-/* Immutable captured Lua source, by exact chunk tag or root-relative path.
+/* Immutable captured Lua source, by exact chunk tag or root-relative path;
+ * registered embedded libraries additionally accept their virtual identities.
  * Borrowed bytes (not necessarily UTF-8), with explicit length; NULL and zero
  * length for unknown/declaration sources. No filesystem reads or Lua calls.
  * Valid until loader destruction. Never changes a source's import permission. */

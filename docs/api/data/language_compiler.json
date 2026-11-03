@@ -139,13 +139,14 @@
         "128 MiB 默认值只限制编译控制 VM；原生内存和文件数另受捕获/输出上限约束，见编译资源与捕获边界。",
         ".wd可描述SDK、原生绑定及项目类型，但不是C FFI或动态库实现。C库仍需已注册binding、匹配目标ABI与受控加载。当前CLI/业务SDK仅提供固定内置原生模块，没有通用外部库加载或配置机制；内部C扩展已有ws_loader_set_native接点，仍须宿主实现native resolver，声明不会自动注册或加载任意.so。",
         "check package.wd只验证受限元数据，不执行或生成Lua；build仍拒绝把package.wd作为入口。",
-        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。"
+        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。",
+        "language_version取自根VERSION，与ws --version、SDK和插件使用同一发布版本；core_version/core_origin保留独立维护与历史来源值。"
       ],
       "examples": [
         {
           "title": "检查仓库示例",
           "language": "sh",
-          "code": "build/bin/ws check --project examples/ws_language/modules\nbuild/bin/ws check --json --project examples/ws_language/modules client/main.ws\nbuild/bin/ws check --version"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" check --project examples/ws_language/modules\n\"$WS\" check --json --project examples/ws_language/modules client/main.ws\n\"$WS\" check --version"
         }
       ],
       "status": "implemented",
@@ -289,18 +290,19 @@
         "旧 generation 不会自动清理；运行中进程可能仍使用旧代。释放历史目录由外部部署或维护流程负责。",
         "current 的目录项切换是原子的，不表示运行时 VM 已切换，也不提供整个跨文件读取过程的事务保证。需要固定发布版本时使用具体 generation 路径。",
         "发布Lua实现及不可执行的WSMP1来源映射；不把SDK声明、编译器代码或stubs放入生产源码路径。",
-        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。"
+        "--ws:gen为原生注释指令；check/build只检查代码，不执行命令。扫描保留原WS文本与行号，不把字符串中的标记当作任务。",
+        "language_version取自根VERSION，与ws --version、SDK和插件使用同一发布版本；core_version/core_origin保留独立维护与历史来源值。"
       ],
       "examples": [
         {
           "title": "构建后用现有运行配置执行 Lua",
           "language": "sh",
-          "code": "build/bin/ws build --project examples/ws_language/modules --out build/examples/ws_language\nbuild/bin/ws examples/ws_language/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" build --project examples/ws_language/modules --out build/examples/ws_language\n\"$WS\" examples/ws_language/runtime.ws"
         },
         {
           "title": "为外部工具获取发布报告",
           "language": "sh",
-          "code": "build/bin/ws build --json --project examples/ws_language/modules --out build/examples/ws_language --timeout-ms 10000 --max-memory-mb 128"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" build --json --project examples/ws_language/modules --out build/examples/ws_language --timeout-ms 10000 --max-memory-mb 128"
         }
       ],
       "status": "implemented",
@@ -456,7 +458,7 @@
         {
           "title": "请求机器诊断",
           "language": "sh",
-          "code": "build/bin/ws check --json --project examples/ws_language/modules"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" check --json --project examples/ws_language/modules"
         },
         {
           "title": "精简驱动失败结构示意",
@@ -476,7 +478,7 @@
       "summary": "说明编译输出的目录所有权、内容身份、依赖和来源记录。",
       "description": [
         "输出根 .ws-build-root 标记记录格式版本和规范化输入项目根；编译器不接管无匹配标记的非空目录。current 是指向 .ws-generations/BUILD_ID 的相对符号链接；每一代包含自己的完整文件清单和manifest。",
-        "输入清单记录所有捕获的 .ws、.wd 和 package.wd，不限于可达实现；输出清单记录生成的可达实现和保留的包声明。SDK为嵌入内容，其版本由compiler_build_id和Teal溯源字段追踪，不复制进业务目录。",
+        "输入清单记录所有捕获的.ws、.wd和package.wd，不限于可达实现；输出清单记录生成的可达实现和保留的包声明。SDK为嵌入内容，其发布版本与根VERSION一致，由language_version、compiler_build_id和独立核心/来源字段追踪，不复制进业务目录。",
         "manifest描述构建时状态，不是运行时热更新协议。managed_vm=false，hot_reload=experimental-model-only 明确表示完整热更新未落地。旧代和失败构建留下的未激活临时目录不自动回收。",
         "WSMP1 sidecar包含原始.ws完整字节、构建时原始根/相对路径、生成Lua的SHA-256、生成行到WS行的表及source/compiler绑定区间。加载器在捕获时验证结构与生成Lua摘要，之后调试等来源消费者可使用同一不可变版本；各消费者的行映射支持以对应API为准；当前磁盘WS修改不能替代运行中源码。来源元数据不授予导入权限，也不是稳定FunctionID或签名机制。"
       ],
@@ -599,7 +601,7 @@
         {
           "title": "查看已发布manifest",
           "language": "sh",
-          "code": "build/bin/ws build --project examples/ws_language/modules --out build/examples/ws_language\ncat build/examples/ws_language/current/.ws-build.json"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" build --project examples/ws_language/modules --out build/examples/ws_language\ncat build/examples/ws_language/current/.ws-build.json"
         }
       ],
       "status": "implemented",
@@ -717,7 +719,7 @@
         {
           "title": "调整控制VM预算",
           "language": "sh",
-          "code": "build/bin/ws check --json --timeout-ms 5000 --max-memory-mb 64 --project examples/ws_language/modules"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" check --json --timeout-ms 5000 --max-memory-mb 64 --project examples/ws_language/modules"
         }
       ],
       "status": "implemented",
@@ -1139,6 +1141,86 @@
       "status": "internal",
       "language": "C",
       "source": "src/compiler/compiler.h"
+    },
+    {
+      "id": "vscode-code-navigation",
+      "name": "VSCode源码导航与文档注释",
+      "signature": "F12 / Peek Definition; Outline; Go to Symbol; Find References; Hover; Signature Help",
+      "category": "编辑器",
+      "summary": "按源码作用域和静态导入导航到WS函数、类型、字段及SDK声明，读取EmmyLua风格文档。",
+      "status": "implemented",
+      "language": "VSCode",
+      "source": "extensions/ws-language/navigation.js",
+      "description": [
+        "WS Language统一插件为.ws/.wd注册定义跳转（F12、Ctrl/Cmd点击、Peek Definition）、文档大纲/文件符号、工作区符号搜索、引用查找、文档内高亮、悬停、成员/局部符号补全和调用参数提示。标准VSCode菜单与快捷键提供入口，不必增加运行时API。",
+        "词法索引识别局部函数、函数参数、表方法/静态返回表、record/interface/enum/type及字段，保留作用域与遮蔽关系。静态require可跨文件定位；SDK方法可从显式对象类型导航到.wd的成员。字符串和普通注释中的伪函数不作为代码索引。",
+        "导航读取当前未保存文档；文件新增/修改/删除、配置和工作区变化会失效缓存。所有操作只读源码，不启动业务、不执行require和package.wd、不触发生成器。保存后的编译器诊断仍以磁盘文件为准。",
+        "跨文件解析使用wsLanguage.projectRoot与最近package.wd，区分.ws实现和.wd类型导入，检查私有owner、歧义路径及测试/生成器文件角色；不能通过任意同名符号搜索绕过这些规则。",
+        "注释采用相邻连续---摘要与---@param、return、class、field、type、alias、generic、vararg、overload、see、deprecated、private、protected、public、async、nodiscard。补全文档标签、文档片段与---续行可帮助录入；标准SDK声明附有用途、参数、返回和限制说明。",
+        "显式WS类型为编译器契约，注释是编辑器元信息；注释的private/public不替代package.wd权限。动态require、动态键、无法确定的别名/类型不猜测，完整语义LSP、跨项目重命名和调用层次结构尚未实现。"
+      ],
+      "params": [
+        {
+          "name": "wsLanguage.projectRoot",
+          "type": "string",
+          "required": false,
+          "default": "当前文件所属工作区文件夹",
+          "description": "编译与静态require解析的项目根，相对路径基于所属工作区；打开仓库示例时设置为examples/ws_language/modules。"
+        },
+        {
+          "name": "wsLanguage.profile",
+          "type": "server|test|script",
+          "required": false,
+          "default": "server",
+          "description": "沿用编译模式，test互引要求调用者本身为.test.ws；.gen.ws使用工具规则，不把普通业务文件自动变为测试。"
+        },
+        {
+          "name": "source document",
+          "type": ".ws|.wd",
+          "required": true,
+          "description": "本地文件；导航优先当前未保存文本，源码位置使用VSCode UTF-16坐标。"
+        },
+        {
+          "name": "documentation",
+          "type": "--- / ---@tag",
+          "required": false,
+          "description": "与声明相邻、没有空行隔开的文档块；字符串、长注释和已脱离声明的块不附着到函数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "definition / symbols / references",
+          "type": "VSCode locations",
+          "description": "定位到确定的真实声明；无法静态确定时返回无结果，不以同名猜测代替绑定。"
+        },
+        {
+          "name": "hover / signature",
+          "type": "VSCode Markdown / SignatureHelp",
+          "description": "函数的WS签名、参数说明与返回文档；文档文本不授予可信Markdown执行权限。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "no static target",
+          "description": "导入缺失、私有、路径歧义或动态值无法解析时不返回猜测位置；执行ws check获得编译器的具体诊断。"
+        }
+      ],
+      "notes": [
+        "索引有文件数量与大小预算，跳过build、vendor、node_modules、隐藏产物和符号链接目录。它用于编辑体验，不是运行时权限或完整类型证明。",
+        "打包后重新安装按VERSION命名的WS Language VSIX并重新加载VSCode；不需要再安装Lua插件才能导航WS代码。"
+      ],
+      "examples": [
+        {
+          "title": "使用导航示例",
+          "language": "sh",
+          "code": "make vscode-extension\nWS=$(make -s print-ws-path)\n\"$WS\" check --project examples/ws_language/modules client/navigation_demo.ws\n# VSCode设置wsLanguage.projectRoot为examples/ws_language/modules\n# 打开client/navigation_demo.ws，在navigation.greet或finish上使用F12/Peek Definition。"
+        },
+        {
+          "title": "EmmyLua风格的WS文档",
+          "language": "ws",
+          "code": "---计算两个整数的和。\n---@param a integer 第一个整数。\n---@param b integer 第二个整数。\n---@return integer 两数之和。\nlocal function add(a: integer, b: integer): integer\n   return a+b\nend\nreturn {add=add}"
+        }
+      ]
     }
   ]
 }

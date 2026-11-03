@@ -6,8 +6,11 @@
 #define ws_loader_project_package ws_testing_loader_project_package
 #define ws_loader_destroy ws_testing_loader_destroy
 #define ws_loader_set_native ws_testing_loader_set_native
+#define ws_loader_set_library ws_testing_loader_set_library
 #define ws_loader_install ws_testing_loader_install
 #define ws_loader_load_entry ws_testing_loader_load_entry
+#define ws_loader_load_admin ws_testing_loader_load_admin
+#define ws_loader_clear_admin ws_testing_loader_clear_admin
 #define ws_loader_error ws_testing_loader_error
 #define ws_loader_root ws_testing_loader_root
 #define ws_loader_source_path ws_testing_loader_source_path

@@ -4,17 +4,526 @@
   "description": "ws 的进程入口、源码目录约定、module 启动配置和业务回调。此处描述当前 M1 实现；配置文件是受信任的启动代码，业务模块使用受控加载器。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
+      "id": "ws-release-version",
+      "name": "WS统一发布版本",
+      "signature": "VERSION; make version-sync; make check-version; make -s print-version; make test-version",
+      "category": "构建与发布",
+      "summary": "以仓库根VERSION作为WS发布版本的唯一手工维护入口。",
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "VERSION",
+      "description": [
+        "VERSION是单行ASCII语义版本号，允许预发布和构建元数据，例如MAJOR.MINOR.PATCH-dev；当前值通过make -s print-version查询。文件缺失、空白、非法数字或多行内容会让构建与打包失败，不回退到其它版本。",
+        "运行时ws --version、编译器check/build --version及其language_version、SDK index.json的ws_version、两份HTML手册和两个VSCode插件使用同一发布版本。构建时将值嵌入运行时与编译器，部署运行不读取仓库VERSION。",
+        "make native、make language-sdk、make docs和VSIX目标会同步生成的package.json版本字段；make version-sync也可单独同步，make check-version只检查不修复。发布版本不从环境变量、Git标签或旧package.json推断。",
+        "两个VSIX的默认文件名为ws-language-<VERSION>.vsix和ws-lua-debug-<VERSION>.vsix；ZIP内package.json、VSIX XML和VERSION快照一致。打包器直接读取VERSION，自定义输出路径不会改变包内版本，也不会在打包时修改源码。SDK版本不匹配时拒绝打包。",
+        "独立原生能力包的manifest.json与SDK子集写入ws_version，并携带有哈希登记的VERSION快照。provider_version继续表示独立能力库实现版本；ws_version表示本次框架发布版本。",
+        "VERSION进入运行时VMBuildID、编译器compiler_build_id和SDK摘要输入，修改版本后增量构建会重新生成相关身份，不能把旧版本产物冒充新发布。make test-version检查读取规则、版本同步、当前二进制与VSIX打包一致性。"
+      ],
+      "params": [
+        {
+          "name": "VERSION",
+          "type": "ASCII text / SemVer",
+          "required": true,
+          "description": "仓库根文件，至多200字符；一个MAJOR.MINOR.PATCH版本，可带-prerelease及+build标识，末尾可有一个换行。数字主版本和纯数字预发布项不允许多余前导0。"
+        },
+        {
+          "name": "version-sync",
+          "type": "Make target",
+          "required": false,
+          "description": "仅刷新两个扩展package.json的生成version字段，不构建、不安装或发布插件。"
+        },
+        {
+          "name": "check-version",
+          "type": "Make target",
+          "required": false,
+          "description": "校验VERSION格式及两个源manifest生成字段，过期时报错退出，运行make version-sync修复。"
+        },
+        {
+          "name": "print-version",
+          "type": "Make target",
+          "required": false,
+          "description": "仅输出VERSION值和换行，不触发编译。"
+        },
+        {
+          "name": "test-version",
+          "type": "Make target",
+          "required": false,
+          "description": "验证统一版本读取、生成字段、CLI和打包链路；需要本机编译器，可重建当前平台ws。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stdout / artifact metadata",
+          "type": "string / JSON",
+          "description": "print-version输出发布版本；--version首行ws <VERSION>；language_version和ws_version字段保留同一字符串。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "合法且一致为0；格式错误、缺失或检查失败为非0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid/missing VERSION",
+          "description": "版本文件不存在、无法读取或不是支持的单行SemVer时失败，不生成伪造版本。"
+        },
+        {
+          "code": "stale version / SDK mismatch",
+          "description": "检查发现生成字段过期或插件SDK属于另一发布版本；先同步版本并重新生成SDK。"
+        }
+      ],
+      "notes": [
+        "LuaBase、编译器core_version/core_origin、语言profile、ABI、schema_version/format_version及独立provider_version描述各自实现或兼容性，保留实际值；它们不是WS发布版本。",
+        "更新发布版本时只编辑VERSION，再运行make stubs language-sdk docs、make native vscode-extension和make check-version check-stubs check-docs test-version。完整维护流程见docs/versioning.md。"
+      ],
+      "examples": [
+        {
+          "title": "统一升版与核对",
+          "language": "sh",
+          "code": "# 编辑根目录VERSION，例如设置为新的语义版本\nmake version-sync\nmake -s print-version\nmake stubs language-sdk docs\nmake native vscode-extension\nmake check-version check-stubs check-docs test-version\nWS=$(make -s print-ws-path)\n\"$WS\" --version\n\"$WS\" check --version --json"
+        },
+        {
+          "title": "按统一版本定位插件",
+          "language": "sh",
+          "code": "BUILD_DIR=$(make -s print-build-dir)\nWS_VERSION=$(make -s print-version)\n# 安装 \"$BUILD_DIR/extensions/ws-language-$WS_VERSION.vsix\""
+        }
+      ]
+    },
+    {
+      "id": "native-build-layout",
+      "name": "Make本机原生产物与路径查询",
+      "signature": "make [BUILD=DIR]; make build [BUILD=DIR]; make native [BUILD=DIR]; make -s print-platform; make -s print-build-dir; make -s print-ws-path",
+      "category": "构建与发布",
+      "summary": "按真实本机OS/CPU隔离原生产物，并查询精确构建目录。",
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "Makefile",
+      "description": [
+        "默认make等同make build，生成本机完整开发产物；显式make native仅构建原生产物。BUILD默认build/<host-platform>，平台来自当前原生构建环境；Darwin统一macos、aarch64/arm64统一arm64、amd64/x86_64统一x86_64。make all/macos/linux的多系统编排另见双系统构建条目。",
+        "make build是本机完整开发产物的快捷入口，等同native stubs docs vscode-extension：编译ws、独立底层库及C/WS框架module，生成SDK/编辑器声明、API和WS语言HTML文档，并打包两个VSCode扩展。它使用现有增量依赖，可加-j4并行执行；BUILD仍为精确覆盖。",
+        "bin/ws、lib/libwsio.*、原生modules、对象/归档、内部工具、VSIX及原生扩展发布包均在所选BUILD内。build/examples仍是共享的WS/Lua文本构建代，不得放原生产物；language/sdk保存统一声明。",
+        "本机build/native及测试目标的显式BUILD为精确路径覆盖，不额外拼接平台。路径查询传入同一BUILD时返回对应位置；print-platform只报告当前本机平台，另外两个查询返回绝对路径，均不触发构建，也不枚举all的全部目标。",
+        "Make导出WS_BUILD_DIR=所选BUILD的绝对路径，供Python工具/测试内部透传，避免自定义BUILD或sanitizer错误回到默认目录；它不替代Make的BUILD参数，也不选择交叉编译目标。",
+        "本机目录使用.build-platform.json登记身份；不匹配平台、无效标记或旧未标记原生产物拒绝复用。make sanitize使用所选BUILD/sanitize；默认make clean清理全项目标准生成物，显式BUILD和clean-current用于定点清理，详见Make清理生成物条目。",
+        "原生子Make不会仅凭TARGET_OS/TARGET_ARCH变量改变系统；双系统构建通过tools/build_all.py在macOS本机和Linux容器内分别执行native。目标目录名、计划输出与实际二进制/运行测试分别验证。"
+      ],
+      "params": [
+        {
+          "name": "BUILD",
+          "type": "path",
+          "required": false,
+          "default": "build/<host-platform>",
+          "description": "本机build/native及测试目标的原生产物目录，精确覆盖；可使用项目build/树内的相对或绝对路径。不同系统/架构使用独立目录。"
+        },
+        {
+          "name": "WS_BUILD_DIR",
+          "type": "environment path",
+          "required": false,
+          "default": "Make选定BUILD的绝对路径",
+          "description": "内部Make到Python的透传值；直接工具显式--build/--binary继续优先，不能用于声明另一目标OS/CPU。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "print-platform",
+          "type": "string",
+          "description": "本机规范平台名，以换行结束，例如macos-arm64或linux-x86_64。"
+        },
+        {
+          "name": "print-build-dir",
+          "type": "absolute path",
+          "description": "所选BUILD的绝对路径。"
+        },
+        {
+          "name": "print-ws-path",
+          "type": "absolute path",
+          "description": "所选BUILD/bin/ws的绝对路径；查询不保证文件已经构建。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "build platform mismatch",
+          "description": "所选目录已登记为其它OS/CPU，拒绝复用且不删除文件；改用新BUILD或显式清理原目录。"
+        },
+        {
+          "code": "unstamped native build outputs",
+          "description": "旧目录已有未登记原生对象/库/可执行文件，拒绝直接接纳。"
+        },
+        {
+          "code": "unsupported cross-compilation selectors",
+          "description": "TARGET_OS/TARGET_ARCH不改变原生子Make的系统；应使用正式all/macos/linux编排目标和LINUX_ARCH选择，而不是只改目录名。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "一个命令更新本机全部开发产物",
+          "language": "sh",
+          "code": "make\n# 可选并行：make -j4\n# 显式同义入口：make build\n# 若需先清理本机产物：先单独执行make clean-current，再执行make"
+        },
+        {
+          "title": "默认本机目录",
+          "language": "sh",
+          "code": "make -s print-platform\nBUILD_DIR=$(make -s print-build-dir)\nWS=$(make -s print-ws-path)\nmake -j4 native\n\"$WS\" --version\n# VSIX位于 \"$BUILD_DIR/extensions/\"；原生扩展包位于 \"$BUILD_DIR/extensions/native/\""
+        },
+        {
+          "title": "精确覆盖与sanitizer",
+          "language": "sh",
+          "code": "make native BUILD=build/custom-native -j4\nWS=$(make -s print-ws-path BUILD=build/custom-native)\n\"$WS\" --version\nmake BUILD=build/custom-native sanitize\n# sanitizer在build/custom-native/sanitize/，不会再插入平台名"
+        }
+      ],
+      "notes": [
+        "平台路径是产物隔离约定；完整双系统构建与Linux容器参数见multi-system-build条目，不把--plan当作编译完成。"
+      ]
+    },
+    {
+      "id": "make-install",
+      "name": "make install",
+      "signature": "make install [PREFIX=DIR] [BUILD=DIR]; python3 tools/install_ws.py [--build DIR] [--prefix DIR]",
+      "category": "构建与发布",
+      "summary": "将本机ws与配套运行库、系统module安装到用户前缀，提供PATH中的ws入口。",
+      "status": "implemented",
+      "language": "Shell / 安装配置",
+      "source": "tools/install_ws.py",
+      "description": [
+        "make install先完成当前平台的native构建，再调用安装工具。默认前缀为$(HOME)/.local，安装命令入口为PREFIX/bin/ws，运行时存放在PREFIX/share/ws。默认make和make build只生成开发产物，不执行安装。",
+        "部署内容为ws可执行文件、lib/libwsio动态库及modules/c、modules/ws中的具名module，保留原有bin/lib/modules相对布局。编译器和框架SDK已嵌入ws；外置SDK、stubs、HTML及VSIX不属于运行时安装内容。",
+        "安装根使用.ws-install-root.json登记管理身份；每个发布槽使用.install-manifest.json记录ws_version及内容身份。槽名为<VERSION>-<platform>-<包摘要前16位>，源VERSION与二进制/构建信息不一致时拒绝安装，不把另一版本或平台的旧产物包装成当前发布。",
+        "PREFIX/share/ws/releases/<slot>保存独立副本；current为指向releases/<slot>的相对链接。PREFIX/bin/ws相对链接到../share/ws/launcher；POSIX launcher先在子shell中取得current的稳定物理绝对路径，再exec该发布槽的bin/ws，保留参数、调用cwd和PID/信号，避免运行中跨发布槽定位依赖。",
+        "升级在完整发布槽准备并校验后原子切换current，保留旧发布槽。只更新安装器登记管理的入口和链接，遇到未知内容或不安全目标时拒绝覆盖；不把构建目录或源码目录作为安装后的运行依赖。",
+        "安装器不修改shell配置。PREFIX/bin不在PATH时提示需要加入的路径；默认前缀通常使用export PATH=\"$HOME/.local/bin:$PATH\"。业务配置、源码项目及执行cwd仍由应用选择。"
+      ],
+      "params": [
+        {
+          "name": "PREFIX",
+          "type": "filesystem path / Make variable",
+          "required": false,
+          "default": "$(HOME)/.local",
+          "description": "安装前缀。入口在PREFIX/bin/ws，运行时在PREFIX/share/ws；可为当前用户选择其它可写目录。不会改变Make的原生产物BUILD。"
+        },
+        {
+          "name": "BUILD",
+          "type": "filesystem path / Make variable",
+          "required": false,
+          "default": "build/<host-platform>",
+          "description": "待构建并安装的本机精确构建目录；不追加平台名。须与实际平台标记、构建信息和源码VERSION一致。"
+        },
+        {
+          "name": "--prefix",
+          "type": "filesystem path / CLI option",
+          "required": false,
+          "default": "用户主目录下.local",
+          "description": "独立调用tools/install_ws.py时的安装前缀，对应Make的PREFIX。"
+        },
+        {
+          "name": "--build",
+          "type": "filesystem path / CLI option",
+          "required": false,
+          "default": "当前本机构建目录",
+          "description": "独立安装工具读取的既有产物目录；直接调用工具不会代替native构建，先生成配套产物。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "PREFIX/bin/ws",
+          "type": "relative symbolic link",
+          "description": "指向../share/ws/launcher的受管理命令入口；PATH包含PREFIX/bin后可直接调用ws。"
+        },
+        {
+          "name": "PREFIX/share/ws/current",
+          "type": "relative symbolic link",
+          "description": "指向完整releases/<slot>的当前安装版本；升级通过原子替换该链接生效。"
+        },
+        {
+          "name": "release/.install-manifest.json.ws_version",
+          "type": "string",
+          "description": "发布槽中的WS版本，与安装时根VERSION、二进制和构建信息一致。"
+        },
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "构建与安装成功为0；前提、内容校验或文件操作失败为非0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "版本、平台或产物校验失败",
+          "description": "源码VERSION与构建信息/二进制不一致，或运行时、库、module等必需产物缺失、不合法时拒绝安装。"
+        },
+        {
+          "code": "安装路径冲突",
+          "description": "现有入口、安装根、发布槽或链接不属于可安全更新的受管理安装；拒绝覆盖未知内容。"
+        },
+        {
+          "code": "文件系统错误",
+          "description": "权限不足、复制、校验、建目录或原子链接切换失败时返回非0，不伪装安装成功。"
+        }
+      ],
+      "notes": [
+        "默认安装目录独立于项目源码/build，后续make clean不删除默认安装；自定义PREFIX的存放位置由调用方选择。",
+        "升级不会自动重启已有业务进程，也不是运行中代码热更新；旧发布槽保留，不在本接口中自动回收。",
+        "本接口不安装或发布VSCode插件，也不修改PATH或用户的shell启动文件。"
+      ],
+      "examples": [
+        {
+          "title": "安装到当前用户的默认前缀",
+          "language": "sh",
+          "code": "make install\n# 如果当前shell的PATH尚未包含~/.local/bin：\nexport PATH=\"$HOME/.local/bin:$PATH\"\nws --version"
+        },
+        {
+          "title": "自定义前缀与本机构建目录",
+          "language": "sh",
+          "code": "make install PREFIX=\"$HOME/tools/ws\" BUILD=build/custom-native\n\"$HOME/tools/ws/bin/ws\" --version"
+        },
+        {
+          "title": "直接安装已构建的本机产物",
+          "language": "sh",
+          "code": "make native\nBUILD_DIR=$(make -s print-build-dir)\npython3 tools/install_ws.py --build \"$BUILD_DIR\" --prefix \"$HOME/.local\""
+        }
+      ]
+    },
+    {
+      "id": "multi-system-build",
+      "name": "make all / macos / linux",
+      "signature": "make all|macos|linux; python3 tools/build_all.py --target all|macos|linux [options]",
+      "category": "构建与发布",
+      "summary": "用macOS本机与Linux builder容器生成实际双系统产物。",
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "tools/build_all.py",
+      "description": [
+        "默认make等同make build，生成本机完整开发产物；显式make native仅构建原生产物；显式make all编排macOS和Linux两个系统，make macos/make linux可只选一个。默认Linux为arm64，all架构选择会同时生成linux-arm64和linux-x86_64。",
+        "Make的all/macos/linux目标固定使用各目标平台目录，拒绝命令行或环境显式设置BUILD，不默默忽略。需要自定义本机目录时使用native；native/test/clean的精确覆盖语义不变。",
+        "macOS部分必须在macOS上使用本机工具链和Apple SDK。当前不实现远程Mac构建；Linux主机请求all或macos时明确失败，不仅构建Linux后报告全部完成。",
+        "Linux部分始终在Debian bookworm builder容器中执行make native，映射所选linux/arm64或linux/amd64架构。容器执行或模拟能力不足时失败，不静默回退到另一架构。",
+        "auto按Podman、Docker顺序寻找CLI；引擎及VM/daemon需要事先可用，编排器不会自动启动或停止。自动找到的CLI不可用时应修复环境或显式指定另一个引擎。",
+        "首次使用或builder recipe变化时可能联网拉取基础镜像并安装系统构建工具。vendor源码与归档来自当前仓库，不fetch项目源码；实际源码构建容器使用network none，以宿主UID:GID映射同一绝对工作区。Podman运行使用keep-id。",
+        "输出固定按目标系统与架构分目录，每个目标生成bin/ws、lib/libwsio.dylib或.so、具名module与发布包。编排器核对ELF/Mach-O格式、CPU和.build-platform.json，不能改名或复制宿主二进制冒充Linux。",
+        "各系统编译参数通过MACOS_/LINUX_前缀独立传递。宿主CC/AR/CFLAGS/CPPFLAGS/LDFLAGS、SDKROOT及递归Make环境不混传；外层make -j不替代BUILD_JOBS。",
+        "当前各目标按计划顺序构建，BUILD_JOBS控制每个目标内部的Make并行度；一次all请求包含两个系统，不承诺同时运行两个编译器。",
+        "--plan仅返回JSON计划，不探测引擎、不拉镜像、不编译，不构成编译或测试成功。实际构建只有全部请求目标完成并通过产物校验才返回成功；部分产物可能保留，但失败不回滚或冒称全部完成。",
+        "项目清理规则维持make-clean-generated条目；容器镜像、VM与引擎缓存属于用户环境，不在make clean范围内。"
+      ],
+      "params": [
+        {
+          "name": "--target / Make goal",
+          "type": "string",
+          "required": false,
+          "default": "all（Python编排CLI）；Make默认build",
+          "description": "编排目标all、macos或linux。all包含两个系统，不是本机目标的别名。"
+        },
+        {
+          "name": "BUILD",
+          "type": "path",
+          "required": false,
+          "default": "all/macos/linux不允许显式设置",
+          "description": "Make编排目标固定按目标系统和架构分目录；命令行或环境显式设置会拒绝。此限制不改变native/test/clean的精确覆盖。"
+        },
+        {
+          "name": "LINUX_ARCH / --linux-arch",
+          "type": "string",
+          "required": false,
+          "default": "arm64",
+          "description": "arm64、x86_64或all；只作用于Linux目标。对应容器平台linux/arm64、linux/amd64。"
+        },
+        {
+          "name": "CONTAINER_ENGINE / --engine",
+          "type": "string",
+          "required": false,
+          "default": "auto",
+          "description": "auto、podman、docker或绝对CLI路径；不接受附带命令参数的拼接shell字符串。auto优先找到Podman，再找Docker，不负责启停引擎。"
+        },
+        {
+          "name": "BUILD_JOBS / --jobs",
+          "type": "integer",
+          "required": false,
+          "default": "4",
+          "description": "每个目标子Make的并行度，1..1024；不继承外层Make jobserver。"
+        },
+        {
+          "name": "MACOS_CC / LINUX_CC",
+          "type": "command string",
+          "required": false,
+          "default": "cc",
+          "description": "分别为所属系统的C编译器；不是将宿主编译器自动映射进容器。"
+        },
+        {
+          "name": "MACOS_AR / LINUX_AR",
+          "type": "command string",
+          "required": false,
+          "default": "ar",
+          "description": "分别为所属系统的归档工具。"
+        },
+        {
+          "name": "MACOS_CFLAGS / LINUX_CFLAGS",
+          "type": "string",
+          "required": false,
+          "default": "-O2 -g",
+          "description": "所属系统附加编译选项；含空格时按一个Make变量值传入，通用宿主CFLAGS不混传。"
+        },
+        {
+          "name": "MACOS_CPPFLAGS / LINUX_CPPFLAGS",
+          "type": "string",
+          "required": false,
+          "default": "空字符串",
+          "description": "所属系统预处理选项。"
+        },
+        {
+          "name": "MACOS_LDFLAGS / LINUX_LDFLAGS",
+          "type": "string",
+          "required": false,
+          "default": "空字符串",
+          "description": "所属系统链接选项。"
+        },
+        {
+          "name": "--plan",
+          "type": "flag",
+          "required": false,
+          "default": "关闭",
+          "description": "只输出schema_version=1计划JSON，不执行引擎探测、容器构建或编译。参数、目标宿主和recipe有效性仍会检查。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_status",
+          "type": "integer",
+          "description": "0表示全部请求目标实际完成，或成功展示计划；非零表示参数/宿主/引擎/镜像/编译或产物验证失败。计划成功不是编译成功。"
+        },
+        {
+          "name": "--plan JSON",
+          "type": "object",
+          "description": "含schema_version、target、workspace、host_platform、jobs、engine、images、targets，以及首次镜像联网和实际构建network=none的声明；targets含platform/build_dir/binary/provider和argv。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "explicit BUILD rejected",
+          "description": "Make编排目标收到显式BUILD；应使用固定目标目录，或改用native进行精确覆盖的本机构建。"
+        },
+        {
+          "code": "unsupported macOS builder",
+          "description": "非macOS宿主请求macos/all而没有受支持Mac构建环境；当前远程Mac未实现。"
+        },
+        {
+          "code": "container engine unavailable",
+          "description": "找不到CLI、daemon/VM未启动、镜像拉取或架构probe失败；不自动切换架构或启停用户VM。"
+        },
+        {
+          "code": "native build failed",
+          "description": "目标子Make非零，整体失败；可能已留下另一目标的有效产物。"
+        },
+        {
+          "code": "artifact identity mismatch",
+          "description": "缺失或错误的ELF/Mach-O、CPU或平台标记，拒绝报告完整成功。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "一次请求构建两个系统",
+          "language": "sh",
+          "code": "# 先由用户启动Podman或Docker及所需VM\nmake all LINUX_ARCH=arm64 CONTAINER_ENGINE=auto BUILD_JOBS=4\n# 只构建Linux x86_64（需要引擎具备该架构执行能力）\nmake linux LINUX_ARCH=x86_64"
+        },
+        {
+          "title": "全部Linux架构与分目标编译参数",
+          "language": "sh",
+          "code": "make all LINUX_ARCH=all MACOS_CFLAGS=\"-O1 -g\" LINUX_CFLAGS=\"-O2 -g\"\nmake macos"
+        },
+        {
+          "title": "仅展示计划",
+          "language": "sh",
+          "code": "python3 tools/build_all.py --target all --linux-arch arm64 --engine podman --jobs 4 --plan\n# 不执行编译，不能视作双系统产物已经生成"
+        }
+      ],
+      "notes": [
+        "源码归档本地存在不等于首次准备Linux builder完全离线；离线运行需预先具备对应镜像与系统工具。",
+        "原生CI矩阵按各runner执行native/test，单Mac双系统编排是另一个验收环境；构建完成不自动证明完整运行时测试已经通过。",
+        "容器工作区使用绝对路径映射，仓库路径包含冒号、换行或NUL时拒绝计划。"
+      ]
+    },
+    {
+      "id": "make-clean-generated",
+      "name": "Make清理生成物",
+      "signature": "make clean; make clean BUILD=DIR; make clean-current; make clean-all",
+      "category": "构建与发布",
+      "summary": "默认清除全项目标准生成物，并保留显式定点清理入口。",
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "tools/clean.py",
+      "description": [
+        "默认make clean在没有显式BUILD覆盖时执行全项目清理；命令行或环境显式设置BUILD时，只清理项目ROOT/build树内的精确目录，不追加平台。make clean-current只清当前选中的BUILD，默认本机平台目录。make clean-all忽略BUILD选择，总是执行全项目清理。",
+        "全项目清理删除完整ROOT/build，包含旧未分平台布局、所有平台、sanitizer、共享WS/Lua examples、其中的报告、VSIX和原生发布包；还删除clib/<library>/build和clib/<library>/build-*独立库构建目录。",
+        "仓库内.ws-build/.ws-test/.ws-gen/.ws-run缓存只有具备与对应项目根匹配的正规.ws-build-root标记时才删除。同名无标记、无效标记或不匹配目录保留；不会仅凭目录名推断所有内容都是缓存。",
+        "Python __pycache__只删除该目录直接包含的.pyc文件，并在目录为空时删除。未知文件和子目录保留，不泛化为删除全部ignored文件。",
+        "language/sdk、stubs、docs/api与docs/language的HTML/data/assets及所有源码保留，包括ws gen生成的业务源码和未跟踪的新扩展源文件。任意用户--out/--report-dir目录和临时文件不会被猜测扫描删除；已位于上述明确生成目录内的内容仍随目录清理。",
+        "符号链接目标不被递归跟随删除。真实文件系统删除错误报告并返回非零，不静默ignore_errors；清理不是跨目录事务，已经删除的生成物不会自动恢复。"
+      ],
+      "params": [
+        {
+          "name": "BUILD",
+          "type": "path",
+          "required": false,
+          "default": "clean未显式设置时清全项目；clean-current默认build/<host-platform>",
+          "description": "显式覆盖是项目ROOT/build树内的精确目标。对clean/clean-current有效；clean-all忽略该目标选择。"
+        },
+        {
+          "name": "target",
+          "type": "Make goal",
+          "required": true,
+          "description": "clean按是否显式BUILD选范围；clean-current只清所选BUILD；clean-all清全项目标准生成物。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_status",
+          "type": "integer",
+          "description": "0表示成功或没有符合范围的生成物；非零表示参数/路径保护、扫描或删除失败。保留的未知缓存内容不等于被授权删除。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid clean target",
+          "description": "定点路径为空、越出ROOT/build允许范围或指向受保护源码位置时拒绝。"
+        },
+        {
+          "code": "filesystem error",
+          "description": "真实扫描、权限或删除错误不忽略，非零退出；不会将部分成功报告为完整成功。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "清理全部平台及旧布局",
+          "language": "sh",
+          "code": "make clean\n# 即使选择过其它BUILD也要清全部标准生成物：\nmake clean-all BUILD=build/custom-native"
+        },
+        {
+          "title": "只清精确构建目录",
+          "language": "sh",
+          "code": "make clean-current\nmake clean BUILD=build/custom-native\nmake clean-current BUILD=build/custom-native"
+        }
+      ],
+      "notes": [
+        "这是有明确目录和缓存所有权边界的生成物清理，不是git clean；.gitignore本身不授予删除未知文件的权限。",
+        "ROOT/build是标准生成目录，全项目清理会移除其中的所有平台和共享文本产物；需要保留的报告应另行保存。",
+        "容器镜像、VM及容器引擎缓存属于用户环境，不在项目clean范围内。"
+      ]
+    },
+    {
       "id": "cli-run",
       "name": "ws",
-      "signature": "ws [--max-steps N] CONFIG.ws|CONFIG.lua",
+      "signature": "ws [--mod SYSTEM_MODULE ...] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
       "category": "命令行",
-      "summary": "读取配置并运行单 worker、多独立 VM 的框架进程。",
+      "summary": "运行单worker、多独立VM的框架进程，可按需启动内置系统module。",
       "description": [
-        "Lua 5.5.1 已静态链接到 ws。部署只需要 ws、应用源码及配置，不需要系统 Lua 解释器。配置文件通过独立的控制 Lua state 执行，然后创建业务实例。",
-        "当前执行器在任务、等待和队列耗尽后退出，不是持续监听网络的 daemon。--max-steps 限制调度轮次，不限制单个 Lua/C 调用的 CPU 时间，也不能抢占长循环。",
+        "Lua 5.5.1已静态链接到ws，不需要系统Lua解释器。配置文件通过独立控制state执行，然后创建业务实例；指定--mod时可省略配置文件，直接启动所选内置系统module。I/O能力仍依赖部署中的lib/libwsio动态库。",
+        "任务、MQ和等待资源全部耗尽后退出；存在监听accept等网络等待时继续调度，可常驻提供管理终端。--max-steps限制调度轮次，不限制单个Lua/C调用CPU时间，也不能抢占长循环。",
         "生产配置文件自身的文件名或 realpath 后的真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
         "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 .test.ws/.test.lua 及旧 _test.ws/_test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。",
-        "配置路径也拒绝.gen.ws/.gen.lua，require以.test或.gen结尾的保留角色名在查询缓存/preload前拒绝。生成工具只通过ws gen运行。"
+        "配置路径也拒绝.gen.ws/.gen.lua，require以.test或.gen结尾的保留角色名在查询缓存/preload前拒绝。生成工具只通过ws gen运行。",
+        "--mod只选择内置系统catalog中的module，不是任意源码路径、require名或目录module别名；首版仅telnet_debug（等价ws.telnet_debug）。默认不启动，显式请求后使用该系统module默认启动参数。",
+        "启动前先验证全部--mod名称，别名及重复项按同一单例处理，只执行一次init。系统module来自当前二进制旁../modules/ws/telnet_debug/current的真实部署代，与业务module_paths.ws覆盖隔离，不是嵌入二进制的WS源码。",
+        "无CONFIG时使用内存中的空业务定义和启动列表；配置基目录为调用cwd，不捕获cwd为业务源码根。日志配置等相对配置路径与默认execfile根据此定位，系统module单独捕获自己的真实构建代。",
+        "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -22,8 +531,9 @@
         {
           "name": "CONFIG.ws / CONFIG.lua",
           "type": "文件路径",
-          "required": true,
-          "description": "可信运行配置。WS单文件通过隔离ws-config-0.1编译后执行，Lua保留文本兼容；文件名及真实目标不得以.test.ws/.test.lua或旧_test.ws/_test.lua结尾。配置目录决定相对路径，只允许一个配置。"
+          "required": false,
+          "description": "可信运行配置。WS单文件通过隔离ws-config-0.1编译后执行，Lua保留文本兼容；文件名及真实目标不得使用测试/生成角色后缀。最多一个配置；有配置时其目录决定相对配置路径。",
+          "default": "指定至少一个--mod时可省略；否则必填"
         },
         {
           "name": "--max-steps N",
@@ -31,6 +541,13 @@
           "required": false,
           "default": "1000000",
           "description": "最大调度轮次；必须非零且能被 unsigned long long 表示。超限报告 STEP_BUDGET_EXCEEDED 并返回失败。"
+        },
+        {
+          "name": "--mod NAME",
+          "type": "string（可重复）",
+          "required": false,
+          "default": "不加载系统module",
+          "description": "启动内置系统module，首版只接受telnet_debug或ws.telnet_debug。总计最多128项；用于默认参数启动，定制终端args请在应用managed任务内module.load。"
         }
       ],
       "returns": [
@@ -68,11 +585,23 @@
         {
           "code": "TEST_MODE_REQUIRED",
           "description": "生产业务或启动配置 require ws.test；配置中已缓存或预载同名值也不放行。"
+        },
+        {
+          "code": "SYSTEM_MODULE_UNKNOWN / INVALID_STARTUP_MODULES",
+          "description": "系统名称不在内置catalog、C嵌入选项缺少数组，或数量超过128。CLI缺少--mod参数或超过128项为参数错误2；有效形式的未知名称属于运行时启动错误1。"
+        },
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT",
+          "description": "二进制相邻的真实系统module构建代缺失或无效；部署需保留modules/ws/telnet_debug/current及其代目录。"
+        },
+        {
+          "code": "SYSTEM_MODULE_NAME_RESERVED",
+          "description": "运行配置modules试图声明telnet_debug或ws.telnet_debug等保留系统名称，拒绝业务冒名。"
         }
       ],
       "notes": [
         "所有时长单位均为毫秒，sleep 和 RPC 期限采用单调时钟。",
-        "默认 make 仅生成 build/bin/ws。内部解释器 build/tools/lua 仅在测试时按需构建。",
+        "默认make/build生成本机ws、独立I/O库、框架module/发布包、SDK/声明、API与语言HTML以及两个VSIX；make native仅生成原生产物；内部tools/lua供构建与测试使用。make all另行编排macOS和Linux。",
         "启动配置仍是受信任 Lua，保留 io/load 等能力；正常文件入口检查不是操作系统沙箱，不追踪经 io 读取后交给 load(reader) 的源码来源。",
         "业务模块先显式构建；完整WS示例见examples/README.md，运行配置entry_script可引用原.ws并经已验证map定位Lua实现。配置profile保留stdlib/lax，不代表任意可信配置都通过严格业务检查。"
       ],
@@ -80,7 +609,12 @@
         {
           "title": "构建并运行完整示例（仓库根目录）",
           "language": "sh",
-          "code": "make -j4\npython3 tools/build_examples.py --only demo\nbuild/bin/ws examples/demo/runtime.ws\n# 输出 ROOM_CONTINUATION_OK 和 DEMO_OK\n\n# 指定调度轮次上限\nbuild/bin/ws --max-steps 100000 examples/demo/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\nmake -j4\npython3 tools/build_examples.py --only demo\n\"$WS\" examples/demo/runtime.ws\n# 输出 ROOM_CONTINUATION_OK 和 DEMO_OK\n\n# 指定调度轮次上限\n\"$WS\" --max-steps 100000 examples/demo/runtime.ws"
+        },
+        {
+          "title": "独立管理终端或随应用启动",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 或随应用配置启动：\n\"$WS\" --mod telnet_debug examples/demo/runtime.ws"
         }
       ],
       "source": "src/main.c"
@@ -125,7 +659,7 @@
         {
           "title": "查询帮助",
           "language": "sh",
-          "code": "build/bin/ws --help\nbuild/bin/ws -h"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --help\n\"$WS\" -h"
         }
       ],
       "source": "src/main.c"
@@ -137,7 +671,8 @@
       "category": "命令行",
       "summary": "查询 ws、Lua 基线、补丁和构建身份。",
       "description": [
-        "与配置文件分开使用。版本信息区分运行时版本、LuaBase、PatchSetID、VMBuildID、VM_ABI、HostABI 和 CompilerABI。当前 ManagedVM=false，HotReload=experimental-model-only。"
+        "与配置文件分开使用。版本信息区分运行时版本、LuaBase、PatchSetID（上游修复）、LocalPatchSetID（WS 本地修复）、PatchSummary、VMBuildID、VM_ABI、HostABI 和 CompilerABI。当前 ManagedVM=false，HotReload=experimental-model-only。",
+        "WS发布版本与编译器language_version、SDK/发布包ws_version及插件版本一致；LuaBase、core_version和ABI仍保留各自实际版本。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -153,7 +688,7 @@
         {
           "name": "stdout",
           "type": "text",
-          "description": "首行为 ws 0.1.0-dev，后续逐行列出实际构建字段。"
+          "description": "首行为 ws <VERSION>，VERSION来自仓库根统一版本文件并在构建时嵌入；后续逐行列出实际构建字段。"
         },
         {
           "name": "exit_code",
@@ -163,13 +698,14 @@
       ],
       "errors": [],
       "notes": [
-        "实验模型能力不等于业务 VM 已支持完整热更新。"
+        "实验模型能力不等于业务 VM 已支持完整热更新。",
+        "当前基线为 Lua 5.5.1 + 4 项上游修复 + 1 项独立锁定的 WS 本地 OOM 修复；VM_ABI=lua55-ws-runtime-v1，HostABI=ws-native-sdk-v1。官方 vendor 保持不变，本地修复不冒充已提交或已采纳的上游补丁。"
       ],
       "examples": [
         {
           "title": "核对部署版本",
           "language": "sh",
-          "code": "build/bin/ws --version\n# LuaBase=5.5.1\n# ManagedVM=false"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --version\n# LuaBase=5.5.1\n# ManagedVM=false"
         }
       ],
       "source": "src/runtime.c"
@@ -184,7 +720,9 @@
         "配置文件必须返回table，运行于受信任控制state；.ws由隔离编译器的ws-config-0.1单文件profile编译，.lua为文本兼容。编译期不执行导入，标准库和宽松Lua类型边界保留，宏禁用。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。",
         "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。",
         "生产配置的 require/loadfile/dofile 正常文件加载入口同样禁止请求路径或真实路径的文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾；配置 require ws.test 在读取 package.loaded/package.preload 前拒绝。",
-        "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。"
+        "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。",
+        "module_paths提供C/WS目录module根；按需使用module.load等待READY。显式定义可native_library替代entry_script，动态库不是普通require共享函数。",
+        "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -200,7 +738,7 @@
           "name": "modules",
           "type": "table<string, ModuleDefinition>",
           "required": true,
-          "description": "按定义名索引模块配置。定义名为不超过 80 字节的 ASCII 字母、数字、_、.、-，不能包含 # 或 NUL。"
+          "description": "按定义名索引模块配置。定义名为不超过 80 字节的 ASCII 字母、数字、_、.、-，不能包含 # 或 NUL。 telnet_debug及ws.telnet_debug是保留系统名称，不能在此声明；通过--mod或module.load启动。"
         },
         {
           "name": "start",
@@ -228,6 +766,20 @@
           "required": false,
           "default": "256",
           "description": "实例记录数上限；停止后名称仍保留并计数，当前没有 remove API。"
+        },
+        {
+          "name": "admin_modules",
+          "type": "string[]",
+          "required": false,
+          "default": "{}",
+          "description": "自定义管理module的ws.admin精确实例名数组；多例需带#id，不接受组名授权全部实例。最多128个，重复或非数组拒绝；只能由可信启动配置授权。真实内置ws.telnet_debug自动授权，不依赖此名单；业务不能通过同名或load选项冒充。"
+        },
+        {
+          "name": "admin_script_root",
+          "type": "string",
+          "required": false,
+          "default": "配置文件真实路径所在目录；无配置启动时为调用cwd",
+          "description": "仅供可选admin.exec_file读取文件的已有目录；相对配置目录解析，真实文件路径必须留在该根内。单行/多行admin.exec直接提交源码不需要设置此字段，也不需要开启统计。"
         }
       ],
       "returns": [
@@ -294,8 +846,8 @@
         {
           "name": "entry_script",
           "type": "string",
-          "required": true,
-          "description": "source_root内入口身份，如room/main.ws（通过已验证WSMP1原始路径定位实际Lua）或兼容room/main.lua。不是简单改后缀；映射缺失时报SOURCE_MISSING。入口owner必须等于定义名，不能public；生产.test.ws/.test.lua、旧_test.ws/_test.lua及.gen.ws/.gen.lua均禁止。"
+          "required": false,
+          "description": "source_root内入口身份，如room/main.ws（通过已验证WSMP1原始路径定位实际Lua）或兼容room/main.lua。不是简单改后缀；映射缺失时报SOURCE_MISSING。入口owner必须等于定义名，不能public；生产.test.ws/.test.lua、旧_test.ws/_test.lua及.gen.ws/.gen.lua均禁止。 与native_library恰好选择一项；原生module不需要WS入口。"
         },
         {
           "name": "instance_mode",

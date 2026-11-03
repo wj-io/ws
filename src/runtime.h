@@ -17,6 +17,11 @@ typedef struct WsRuntimeOptions {
     unsigned log_watch_ms;
     WsRuntimeAllocator allocator;
     void *allocator_context;
+    /* Built-in system modules requested at startup. Names and array are
+     * borrowed until run_options returns; at most 128 entries. A NULL config
+     * path is allowed when at least one system module is requested. */
+    const char *const *startup_modules;
+    size_t startup_module_count;
 } WsRuntimeOptions;
 
 int ws_runtime_run_options(const char *configuration_path,

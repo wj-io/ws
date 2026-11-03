@@ -11,7 +11,50 @@ local generator = require("ws.compiler.generator")
 local directives = require("ws.compiler.directives")
 local traversal = require("ws.compiler.core.traversal")
 
-local M = { version = "0.1.0", profile = "ws-0.1", target = "5.5", compiler_core = "ws", core_version = core.version(), default_initialization = "primitive-zero-v1" }
+-- Production receives the captured release value from the bundle generator.
+-- Direct source loading is for development and resolves VERSION beside this
+-- source tree, independently of the caller's working directory. require may
+-- pass a module name as its first argument; only the bundle's table is input.
+local release_options = ...
+local release_version = type(release_options) == "table" and release_options.release_version or nil
+local function semantic_version(value)
+   if type(value) ~= "string" or #value > 200 then return false end
+   local function identifiers(text, prerelease)
+      if text == "" or text:sub(1, 1) == "." or text:sub(-1) == "." or text:find("..", 1, true) then return false end
+      for part in text:gmatch("[^.]+") do
+         if not part:match("^[0-9A-Za-z-]+$") or
+            (prerelease and part:match("^[0-9]+$") and #part > 1 and part:sub(1, 1) == "0") then return false end
+      end
+      return true
+   end
+   local main, build = value:match("^([^+]+)%+(.+)$")
+   if value:find("+", 1, true) and (not build or not identifiers(build, false)) then return false end
+   main = main or value
+   local base, prerelease = main:match("^([^-]+)%-(.+)$")
+   if main:find("-", 1, true) and (not prerelease or not identifiers(prerelease, true)) then return false end
+   base = base or main
+   local major, minor, patch = base:match("^([0-9]+)%.([0-9]+)%.([0-9]+)$")
+   if not major then return false end
+   for _, component in ipairs({major, minor, patch}) do
+      if #component > 1 and component:sub(1, 1) == "0" then return false end
+   end
+   return true
+end
+if release_version == nil then
+   local source = debug.getinfo(1, "S").source
+   local directory = source:match("^@(.*[/\\])frontend%.lua$")
+   assert(directory, "WS release version: source location is unavailable")
+   local file, message = io.open(directory .. "../../VERSION", "rb")
+   assert(file, "WS release version: " .. tostring(message))
+   local text = file:read("a")
+   file:close()
+   release_version = text and text:gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("\n$", "")
+end
+assert(semantic_version(release_version), "WS release version: VERSION must contain one semantic version")
+
+local M = { version = release_version, language_version = release_version, profile = "ws-0.1", target = "5.5", compiler_core = "ws", core_version = core.version(), default_initialization = "primitive-zero-v1" }
+
+local admin_token = {} -- never exposed by normal CLI/project compilation
 
 local function sorted_keys(t)
    local keys = {}
@@ -286,6 +329,7 @@ function M.compile(input)
       return finish()
    end
    if input.options ~= nil and type(input.options) ~= "table" then diagnostic(nil, nil, "INVALID_COMPILER_INPUT", "options must be a table"); return finish() end
+   local admin_profile = input.__admin_token == admin_token
    local mode = input.mode or "production"
    local config_profile = input.options and input.options.profile == "config"
    local gen_profile = input.options and input.options.profile == "gen"
@@ -295,6 +339,7 @@ function M.compile(input)
       diagnostic(nil, nil, "INVALID_COMPILER_PROFILE", "profile must be business, config, gen or run")
       return finish()
    end
+   if admin_profile then output.profile = "ws-admin-dynamic-0.1" end
    if config_profile then output.profile = "ws-config-0.1" end
    if gen_profile then output.profile = "ws-gen-0.1" end
    if run_profile then output.profile = "ws-run-0.1" end
@@ -347,7 +392,68 @@ function M.compile(input)
       end
    end
    local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true,
-      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.test"] = mode == "test" }
+      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.admin"] = true, ["ws.test"] = mode == "test" }
+   -- Only the immutable build catalog can grant SDK declarations value-import
+   -- authority. A project .wd remains type-only even with a matching name.
+   local library_profiles = {}
+   local active_profile = config_profile and "config" or gen_profile and "gen" or run_profile and "run" or mode == "test" and "test" or "server"
+   if input.options and input.options.library_profile then
+      local requested = input.options.library_profile
+      if requested ~= "server" and requested ~= "test" and requested ~= "run" and requested ~= "gen" and requested ~= "config" then
+         diagnostic(nil,nil,"INVALID_LIBRARY_PROFILE","invalid linked implementation profile"); return finish()
+      end
+      active_profile = requested
+   end
+   local framework_profiles = {}
+   if input.framework ~= nil then
+      -- Metadata only identifies factories already implemented in the host.
+      -- New pure-C capabilities or WD files do not create Lua require APIs.
+      native["ws.net"], native["ws.bytebuf"] = nil, nil
+      if type(input.framework) ~= "table" or input.framework.schema_version ~= 1 or type(input.framework.exports) ~= "table" then
+         diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","trusted framework catalog requires schema_version 1 and exports")
+         return finish()
+      end
+      local count = 0
+      for _, binding in ipairs(input.framework.exports) do
+         if type(binding) ~= "table" or (binding.name ~= "ws.net" and binding.name ~= "ws.bytebuf") or
+            binding.provider_id ~= "wsio" or binding.adapter ~= "wsio-v1" or binding.kind ~= "host-adapter" or
+            binding.descriptor_abi ~= 1 or binding.host_abi ~= 1 or type(binding.profiles) ~= "table" or
+            framework_profiles[binding.name] ~= nil then
+            diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","no implemented host adapter for framework binding")
+         else
+            local allowed = false
+            for _, profile in ipairs(binding.profiles) do
+               if profile ~= "server" and profile ~= "test" then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","wsio-v1 only supports server/test") end
+               if profile == active_profile then allowed = true end
+            end
+            framework_profiles[binding.name] = allowed
+            native[binding.name] = allowed
+            count = count + 1
+            if not input.sdk[binding.name] then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","framework binding has no captured declaration: " .. binding.name) end
+         end
+      end
+      if count ~= 0 and count ~= 2 then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","wsio-v1 requires both host bindings") end
+      if has_errors(output) then return finish() end
+   end
+   if input.libraries ~= nil then
+      if type(input.libraries) ~= "table" or input.libraries.schema_version ~= 1 or type(input.libraries.exports) ~= "table" then
+         diagnostic(nil,nil,"INVALID_LIBRARY_CATALOG","trusted library catalog requires schema_version 1 and exports")
+         return finish()
+      end
+      for _, library in ipairs(input.libraries.exports) do
+         if type(library) ~= "table" or not module_path(library.name) or library.name:match("^ws%.") or
+            type(library.profiles) ~= "table" or library_profiles[library.name] ~= nil then
+            diagnostic(nil,nil,"INVALID_LIBRARY_CATALOG","invalid or duplicate linked library export")
+         else
+            local allowed = false
+            for _, profile in ipairs(library.profiles) do if profile == active_profile then allowed = true end end
+            library_profiles[library.name] = allowed
+            native[library.name] = allowed
+            if not input.sdk[library.name] then diagnostic(nil,nil,"INVALID_LIBRARY_CATALOG","linked library has no captured declaration: " .. library.name) end
+         end
+      end
+      if has_errors(output) then return finish() end
+   end
    local sdk_path = {}
    for name, source in pairs(input.sdk) do
       local path = "@sdk/" .. name:gsub("%.", "/") .. ".wd"
@@ -371,8 +477,28 @@ function M.compile(input)
          diagnostic(from, import.token, "TEST_MODE_REQUIRED", "ws.test requires a .test.ws caller and the test profile")
          return nil
       end
+      if library_profiles[import.name] == false and not import.type_only then
+         diagnostic(from,import.token,"LUALIB_PROFILE_FORBIDDEN","linked library " .. import.name .. " is unavailable in " .. active_profile .. " profile")
+         return nil
+      end
+      if framework_profiles[import.name] == false and not import.type_only then
+         diagnostic(from,import.token,"FRAMEWORK_PROFILE_FORBIDDEN","framework binding " .. import.name .. " is unavailable in " .. active_profile .. " profile")
+         return nil
+      end
       if sdk_path[import.name] then
-         if tool_profile and import.name ~= "ws.types" then diagnostic(from,import.token,run_profile and "RUN_NATIVE_API_FORBIDDEN" or "GEN_NATIVE_API_FORBIDDEN","standalone tool code cannot import ws business native APIs");return nil end
+         if library_profiles[import.name] ~= nil and not import.type_only then
+            local own = ownership(from)
+            local name = module_path(import.name)
+            local a,b = candidates(own and own.directory or "",name)
+            local c,d = candidates("",name)
+            for _, list in ipairs({a,b,c,d}) do
+               for _, candidate in ipairs(list) do
+                  diagnostic(from,import.token,"LUALIB_NAME_CONFLICT","project source conflicts with linked library " .. import.name .. ": " .. candidate)
+                  return nil
+               end
+            end
+         end
+         if tool_profile and import.name:match("^ws%.") and import.name ~= "ws.types" then diagnostic(from,import.token,run_profile and "RUN_NATIVE_API_FORBIDDEN" or "GEN_NATIVE_API_FORBIDDEN","standalone tool code cannot import ws business native APIs");return nil end
          if not import.type_only and not native[import.name] then
             diagnostic(from, import.token, "DECLARATION_WITHOUT_IMPLEMENTATION", "SDK module " .. import.name .. " is type-only; use local type ... = require(...)")
             return nil
@@ -381,6 +507,16 @@ function M.compile(input)
       end
       local name = module_path(import.name)
       if not name then diagnostic(from, import.token, "INVALID_IMPORT_NAME", "invalid static module name"); return nil end
+      if admin_profile then
+         if import.name == "package" or import.name:match("%.package$") then
+            diagnostic(from,import.token,"PACKAGE_METADATA_NOT_SCRIPT","package.wd is metadata, not executable code"); return nil
+         end
+         if is_test(name .. ".ws") then diagnostic(from,import.token,"TEST_SOURCE_FORBIDDEN","admin scripts cannot import test sources"); return nil end
+         if is_gen(name .. ".ws") then diagnostic(from,import.token,"GEN_SOURCE_FORBIDDEN","admin scripts cannot import generator sources"); return nil end
+         -- A management snippet sees the live target's loader at runtime. Its
+         -- immutable source capture is never read or executed by this checker.
+         return "@runtime/" .. import.name
+      end
       local own = ownership(from)
       local a, b = candidates(own and own.directory or "", name)
       local c, d = candidates("", name)
@@ -479,6 +615,12 @@ function M.compile(input)
       graph[path] = {}
       for _, import in ipairs(imports[path]) do
          if config_profile then
+            if library_profiles[import.name] == false and not import.type_only then
+               diagnostic(path,import.token,"LUALIB_PROFILE_FORBIDDEN","linked library " .. import.name .. " is unavailable in config profile")
+            end
+            if framework_profiles[import.name] == false and not import.type_only then
+               diagnostic(path,import.token,"FRAMEWORK_PROFILE_FORBIDDEN","framework binding " .. import.name .. " is unavailable in config profile")
+            end
             -- Configuration is trusted runtime code. Resolve its imports only
             -- in the protected configuration loader, never in this compiler.
             output.dependencies[#output.dependencies + 1] = {from = path, to = "@runtime/" .. import.name,
@@ -493,7 +635,7 @@ function M.compile(input)
                seen_dependencies[key] = true
                output.dependencies[#output.dependencies + 1] = {from = path, to = target, name = import.name, type_only = import.type_only}
             end
-            visit(target)
+            if target:sub(1,9) ~= "@runtime/" then visit(target) end
             if import.implementation then implementation_roots[import.implementation] = true; visit(import.implementation) end
          end
          end
@@ -525,6 +667,13 @@ function M.compile(input)
             env.globals[library],env.modules[library]=variable,variable.t
          end
       end
+      if admin_profile then
+         -- Lax dynamic globals must not turn removed capabilities into unknown
+         -- globals. Known nil reflects the actual business VM environment.
+         for _,name in ipairs({"io","os","package","debug","load","loadfile","dofile","_G","_ENV"}) do
+            env.globals[name] = {t=types.a_type({f="@admin",y=1,x=1},"nil",{})}
+         end
+      end
       -- Upstream's precompiled stdlib is shared; clone this branch before
       -- removing a field, rather than modifying it for later compilations.
       local string_var = copy(env.globals.string)
@@ -551,7 +700,22 @@ function M.compile(input)
          local result
          if #errs == 0 then
             capture_origins(ast, path)
-            result = checker.check(ast, env, config_profile and (path .. ".lua") or path)
+            if admin_profile and path:sub(1,5) ~= "@sdk/" then
+               local function check_pragmas(node)
+                  if type(node) ~= "table" then return end
+                  if node.kind == "pragma" and node.pkey == "arity" and node.pvalue ~= "on" then
+                     diagnostic(path,node,"ADMIN_ARITY_REQUIRED","admin snippets require known function arity checking")
+                  end
+                  for key,child in pairs(node) do
+                     if key ~= "_ws_origin" and type(child) == "table" then check_pragmas(child) end
+                  end
+               end
+               check_pragmas(ast)
+               -- Reuse the core's existing non-emitting arity mechanism after
+               -- source origins are captured; original WS bytes/maps stay exact.
+               table.insert(ast,1,{kind="pragma",pkey="arity",pvalue="on",y=1,x=1,f=path})
+            end
+            result = checker.check(ast, env, (config_profile or (admin_profile and path:sub(1,5) ~= "@sdk/")) and (path .. ".lua") or path)
             result.syntax_errors = errs
             compat.apply(result)
          end
@@ -619,6 +783,9 @@ function M.compile(input)
          if config_profile then return types.a_type({f = current, x = 1, y = 1}, "unknown", {}), nil end
          local target = current and graph[current] and graph[current][name]
          if not target then return nil end -- Never fall back to compiler paths or disk.
+         if admin_profile and target:sub(1,9) == "@runtime/" then
+            return types.a_type({f=current,x=1,y=1},"unknown",{}), target
+         end
          local result = load_source(target)
          return result.type, target
       end
@@ -648,6 +815,23 @@ function M.compile(input)
       output.sources[#output.sources + 1] = {path = path, declaration = is_declaration(path), sdk = path:sub(1, 5) == "@sdk/", owner = own and own.owner, public = own and own.public or false}
    end
    return finish()
+end
+
+
+-- Internal, non-CLI control-plane entry. Dynamic target globals/project
+-- imports have unknown types; SDK declarations and explicit types are checked.
+-- Known function arity is checked; dynamic boundaries still cannot provide
+-- production type completeness.
+function M.compile_admin(request)
+   if type(request) ~= "table" or type(request.source) ~= "string" or #request.source > 65536 or
+      type(request.name) ~= "string" or #request.name > 512 or not valid_path(request.name) or
+      not request.name:match("%.ws$") or request.name:match("%.d%.ws$") or is_test(request.name) or is_gen(request.name) then
+      return {ok=false,diagnostics={{file="<admin>",line=1,column=1,severity="error",code="ADMIN_SOURCE_INVALID",message="admin source requires one ordinary relative .ws name and at most 64 KiB"}},outputs={},mappings={}}
+   end
+   return M.compile({root="/@ws-admin", mode="production", files={
+      ["package.wd"]="return { public = true }",[request.name]=request.source},
+      entries={request.name},sdk=request.sdk or {},libraries=request.libraries,framework=request.framework,
+      __admin_token=admin_token,options={target="5.5"}})
 end
 
 return M

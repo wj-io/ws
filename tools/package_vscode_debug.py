@@ -4,12 +4,14 @@
 Container layout and XML metadata follow microsoft/vscode-vsce src/package.ts:
 https://github.com/microsoft/vscode-vsce/blob/main/src/package.ts
 """
+from build_paths import default_build_dir
 import argparse
 import json
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from ws_version import read_version
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSION = ROOT / "extensions/ws-lua-debug"
@@ -25,7 +27,9 @@ def xml_bytes(root, namespace):
 
 def build(output=None):
     package = json.loads((EXTENSION / "package.json").read_text())
-    for key in ("name", "version", "publisher"):
+    # Always stamp the artifact from VERSION, without editing the source tree.
+    package["version"] = read_version(ROOT)
+    for key in ("name", "publisher"):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", package[key]):
             raise ValueError(f"invalid package {key}")
     if package.get("dependencies") or package.get("devDependencies"):
@@ -56,9 +60,12 @@ def build(output=None):
     content_types = ET.Element("Types", xmlns=CONTENT_NS)
     for suffix, content in {"json": "application/json", "js": "application/javascript", "md": "text/markdown", "vsixmanifest": "text/xml"}.items():
         ET.SubElement(content_types, "Default", Extension=suffix, ContentType=content)
+    ET.SubElement(content_types, "Override", PartName="/extension/VERSION", ContentType="text/plain")
     members = {"extension.vsixmanifest": xml_bytes(root, VSIX_NS), "[Content_Types].xml": xml_bytes(content_types, CONTENT_NS)}
     members.update({"extension/" + name: (EXTENSION / name).read_bytes() for name in FILES})
-    output = output or ROOT / f"build/extensions/{package['name']}-{package['version']}.vsix"
+    members["extension/package.json"] = (json.dumps(package, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    members["extension/VERSION"] = (package["version"] + "\n").encode("utf-8")
+    output = output or default_build_dir() / f"extensions/{package['name']}-{package['version']}.vsix"
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in sorted(members.items()):
@@ -81,7 +88,12 @@ def build(output=None):
             if asset.attrib["Path"] not in archive.namelist():
                 raise ValueError("missing VSIX asset")
         ET.fromstring(archive.read("[Content_Types].xml"))
-        if json.loads(archive.read("extension/package.json"))["main"].removeprefix("./") not in FILES:
+        bundled = json.loads(archive.read("extension/package.json"))
+        if bundled["version"] != package["version"]:
+            raise ValueError("VSIX package version differs from VERSION")
+        if archive.read("extension/VERSION") != (package["version"] + "\n").encode("utf-8"):
+            raise ValueError("VSIX VERSION snapshot differs from package version")
+        if bundled["main"].removeprefix("./") not in FILES:
             raise ValueError("missing extension entry point")
     print(f"VSIX built and verified: {output.relative_to(ROOT) if output.is_relative_to(ROOT) else output}")
     return output

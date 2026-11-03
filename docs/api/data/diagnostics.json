@@ -74,7 +74,7 @@
         {
           "title": "测试性能采集",
           "language": "sh",
-          "code": "build/bin/ws test --config examples/testing/ws.tests.ws --profile lua-samples\n# 显式保存火焰图/函数曲线等报告\nbuild/bin/ws test --config examples/testing/ws.tests.ws --profile calls --report-dir build/calls-report"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" test --config examples/testing/ws.tests.ws --profile lua-samples\n# 显式保存火焰图/函数曲线等报告\n\"$WS\" test --config examples/testing/ws.tests.ws --profile calls --report-dir build/calls-report"
         }
       ],
       "status": "implemented",
@@ -249,7 +249,7 @@
         {
           "title": "显式报告",
           "language": "sh",
-          "code": "build/bin/ws test --config examples/testing/ws.tests.ws --profile lua-samples --report-dir build/test-report\n# 离线打开 build/test-report/index.html"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" test --config examples/testing/ws.tests.ws --profile lua-samples --report-dir build/test-report\n# 离线打开 build/test-report/index.html"
         }
       ],
       "status": "implemented",
@@ -303,7 +303,7 @@
         {
           "title": "启用控制入口",
           "language": "sh",
-          "code": "build/bin/ws --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --admin-socket /tmp/ws-app.sock examples/monitoring/runtime.ws"
         }
       ],
       "status": "implemented",
@@ -441,12 +441,12 @@
         {
           "title": "按需采集与报告",
           "language": "sh",
-          "code": "build/bin/ws monitor --socket /tmp/ws-app.sock --duration-ms 1000\nbuild/bin/ws monitor --socket /tmp/ws-app.sock --profile calls \\\n  --max-cpu-percent 90 --max-rss-mb 512 --max-profile-mb 16 \\\n  --report-dir build/online-profile"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" monitor --socket /tmp/ws-app.sock --duration-ms 1000\n\"$WS\" monitor --socket /tmp/ws-app.sock --profile calls \\\n  --max-cpu-percent 90 --max-rss-mb 512 --max-profile-mb 16 \\\n  --report-dir build/online-profile"
         },
         {
           "title": "查找慢函数",
           "language": "sh",
-          "code": "build/bin/ws monitor --socket /tmp/ws-app.sock --slow-ms 10 --duration-ms 1000\n# 自动calls；如需保存再加--report-dir build/slow-profile"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" monitor --socket /tmp/ws-app.sock --slow-ms 10 --duration-ms 1000\n# 自动calls；如需保存再加--report-dir build/slow-profile"
         }
       ],
       "status": "implemented",
@@ -1562,7 +1562,7 @@
         "RUN/BASE可为报告目录（读取summary.json）或JSON文件。只解析数据，不执行业务Lua。默认只输出终端摘要/比较，不写新文件；显式--report-dir才写新的HTML/JSON。不复制原case/profile目录；重渲染显示source_run，指向不存在或不安全URL的artifact不生成链接。",
         "严格UTF-8 JSON：文件≤16MiB、单字符串≤4MiB、深度≤48、节点≤1000000；拒绝重复对象键、非有限数、非法转义和Lua源码。验证schema_version=1和最多10000条结果，不把数据当HTML或脚本执行。",
         "按benchmark ID去掉repeat后缀分组，至少3次独立repetition，比较中位数与范围。环境OS/CPU/编译标志/worker/seed/GC日志策略一致且profile=off；场景、配置和fixture数据摘要一致才自动比较。缺失/不同数据、无基准或样本不足输出INCONCLUSIVE并返回3。",
-        "默认compare-variable=code只允许业务源码作为变化因素，ws/Lua/VM ABI与二进制指纹需一致；显式runtime允许ws/Lua实现版本变化，但其余环境/场景仍需一致。未配置门槛仅COMPARABLE，不宣称性能达标。",
+        "默认compare-variable=code只允许业务源码作为变化因素，ws/Lua/VM ABI、ws_binary_fingerprint（可执行文件）与wsio_binary_fingerprint（配套I/O动态库）的指纹需一致且可用；显式runtime允许这些实现指纹变化，但仍要求字段存在，其余环境/场景需一致。旧报告缺少库指纹时为INCONCLUSIVE。未配置门槛仅COMPARABLE，不宣称性能达标。",
         "门禁必须同时给百分比和绝对ns门槛，目前仅micro ns/op。两种差值都严格超过预算且repetition范围未超过相应噪声预算才判REGRESSION；噪声过大或用ns门槛比较RPC为INCONCLUSIVE。原测试/测量错误仍失败，不被比较成功覆盖。"
       ],
       "params": [
@@ -1646,13 +1646,14 @@
       ],
       "notes": [
         "首次要用ws bench --report-dir显式保存无profiler实验，才能作为以后baseline。",
-        "当前使用中位数/范围与保守噪声检查，不提供统计置信区间、自动硬件隔离或coordinated-omission修正。"
+        "当前使用中位数/范围与保守噪声检查，不提供统计置信区间、自动硬件隔离或coordinated-omission修正。",
+        "报告环境中的wsio_binary_fingerprint与可执行文件指纹使用同一FNV-1a算法，对实际可执行文件相对lib目录中的库字节计算；读取失败记unavailable，不装载/执行原生库。发布包manifest另使用SHA-256完整性锁。"
       ],
       "examples": [
         {
           "title": "只读对比与显式门禁",
           "language": "sh",
-          "code": "build/bin/ws report build/bench-current --baseline build/bench-baseline\n# 显式生成比较页\nbuild/bin/ws report build/bench-current --baseline build/bench-baseline --report-dir build/compare\n# 只有两个阈值都满足才确认micro回归\nbuild/bin/ws report build/bench-current --baseline build/bench-baseline \\\n  --max-regression-percent 5 --min-regression-ns 100"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" report build/bench-current --baseline build/bench-baseline\n# 显式生成比较页\n\"$WS\" report build/bench-current --baseline build/bench-baseline --report-dir build/compare\n# 只有两个阈值都满足才确认micro回归\n\"$WS\" report build/bench-current --baseline build/bench-baseline \\\n  --max-regression-percent 5 --min-regression-ns 100"
         }
       ],
       "status": "implemented",

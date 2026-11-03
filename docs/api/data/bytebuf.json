@@ -1,7 +1,7 @@
 {
   "system": "字节缓冲区系统",
   "module": "ws.bytebuf",
-  "description": "原生有界ByteBuf与只读零拷贝快照；支持跨module MQ，源修改采用COW。索引为0-based，与Lua table的1-based不同。",
+  "description": "原生有界ByteBuf与只读零拷贝快照；支持跨module MQ，源修改采用COW。索引为0-based，与Lua table的1-based不同。 原生核心独立维护于clib/wsio；动态C宿主通过版本化WsIoApiV1调用，WS继续使用本页的ws.*接口。",
   "entries": [
     {
       "id": "bytebuf-alloc",
@@ -1575,9 +1575,9 @@
       "description": [
         "写入完整默认限制结构；无内存分配，调用者必须提供非NULL输出。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "limits",
@@ -1594,7 +1594,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1614,9 +1615,9 @@
       "description": [
         "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "limits",
@@ -1651,7 +1652,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1671,9 +1673,9 @@
       "description": [
         "返回引用计数pool；allocator context必须活到最后一个owner/view/pin释放。创建失败NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "limits",
@@ -1720,7 +1722,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1740,9 +1743,9 @@
       "description": [
         "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pool",
@@ -1759,7 +1762,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1779,9 +1783,9 @@
       "description": [
         "丢弃一个pool引用；最后一个引用释放时，所有owner/view/pin必须已释放。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pool",
@@ -1798,7 +1802,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1818,9 +1823,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pool",
@@ -1837,7 +1842,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1857,9 +1863,9 @@
       "description": [
         "把完整全pool计数写入stats；owner非NULL时同时填当前owner_bytes/owner_views/owner_pins，否则owner字段为0。不得把累计copied计数当存活内存。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pool",
@@ -1888,7 +1894,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1908,9 +1915,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pool",
@@ -1945,7 +1952,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1965,9 +1973,9 @@
       "description": [
         "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -1984,7 +1992,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2004,9 +2013,9 @@
       "description": [
         "禁止该owner继续访问/分配，不撤销其他owner通过pin导入的快照；不等同release。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -2023,7 +2032,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2043,9 +2053,9 @@
       "description": [
         "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -2062,7 +2072,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2082,9 +2093,9 @@
       "description": [
         "把owner所属pool的完整限制快照写入limits，不分配，不改变配置。owner与limits必须有效。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -2107,7 +2118,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2127,9 +2139,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -2182,7 +2194,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2202,9 +2215,9 @@
       "description": [
         "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2221,7 +2234,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2241,9 +2255,9 @@
       "description": [
         "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2260,7 +2274,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2280,9 +2295,9 @@
       "description": [
         "查询当前逻辑容量，不等同writer或实际backing容量。 参数必须为仍有效的buffer，不得传NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2305,7 +2320,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2325,9 +2341,9 @@
       "description": [
         "查询该buffer最大逻辑容量，不访问或分配storage。 参数必须为仍有效的buffer，不得传NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2350,7 +2366,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2370,9 +2387,9 @@
       "description": [
         "查询0-based读索引。 参数必须为仍有效的buffer，不得传NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2395,7 +2412,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2415,9 +2433,9 @@
       "description": [
         "查询0-based写索引，不能经此API任意前移。 参数必须为仍有效的buffer，不得传NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2440,7 +2458,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2460,9 +2479,9 @@
       "description": [
         "查询writer-reader可读逻辑字节数。 参数必须为仍有效的buffer，不得传NULL。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2485,7 +2504,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2505,9 +2525,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2548,7 +2568,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2568,9 +2589,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2605,7 +2626,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2625,9 +2647,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2674,7 +2696,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2694,9 +2717,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2749,7 +2772,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2769,9 +2793,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2824,7 +2848,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2844,9 +2869,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -2899,7 +2924,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2919,9 +2945,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -2974,7 +3000,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2994,9 +3021,9 @@
       "description": [
         "同步原生缓冲区操作；0-based范围，读/切片不暴露writer以外容量；失败返回0并填error，成功返回1，输出引用归调用者。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -3049,7 +3076,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3069,9 +3097,9 @@
       "description": [
         "独占接收预留；之后只能commit，即使recv失败也必须commit(0)。不得在预留期间执行Lua或其他buffer操作。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -3118,7 +3146,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3138,9 +3167,9 @@
       "description": [
         "提交<=reserved字节并结束预留；不分配，成功后推进writer。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -3181,7 +3210,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3201,9 +3231,9 @@
       "description": [
         "内部接收结果冻结：要求独占view引用，把已提交字节变为只读并去掉未使用可写空间，不分配；成功1/失败0。业务Lua没有对应方法。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -3238,7 +3268,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3258,9 +3289,9 @@
       "description": [
         "为指定范围建立不可变pin；不consume来源。源后续写COW，close/restart不破坏pin。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "buffer",
@@ -3313,7 +3344,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3333,9 +3365,9 @@
       "description": [
         "增加一个原生引用；调用者必须为每个retain配对release，不能复活已释放指针。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pin",
@@ -3352,7 +3384,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3372,9 +3405,9 @@
       "description": [
         "丢弃一个原生引用；最后一个引用释放其拥有的storage/owner引用，不调用Lua。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pin",
@@ -3391,7 +3424,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3411,9 +3445,9 @@
       "description": [
         "返回pin的逻辑可见字节数，供MQ/max_payload/网络写预算计费。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pin",
@@ -3436,7 +3470,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3456,9 +3491,9 @@
       "description": [
         "返回该pin保留的原生backing容量，区别逻辑长度，防小slice绕过预算。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pin",
@@ -3481,7 +3516,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3501,9 +3537,9 @@
       "description": [
         "借用iov基址只在pin有效期间可用；返回写入vectors的段数，bytes输出本批总字节。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "pin",
@@ -3550,7 +3586,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3570,9 +3607,9 @@
       "description": [
         "为目标owner创建只读view；共享storage零负载复制，并给目标owner保守计费。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [
         {
           "name": "owner",
@@ -3619,7 +3656,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3923,9 +3961,9 @@
         "WsBufAllocator回调遵守(void*context,void*pointer,size_t old_size,size_t new_size)->void*；new_size0释放、old_size精确，不调用Lua/重入/抛错。",
         "WsNetAddress.family=4/6、port为host-order、scope_id用于IPv6、bytes按网络地址字节；WsNetError.code为稳定code、system_error为errno，仅失败时使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/buffer/bytebuf.h",
+      "source": "clib/wsio/include/wsio/bytebuf.h",
       "params": [],
       "returns": [],
       "errors": [
@@ -3935,7 +3973,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {

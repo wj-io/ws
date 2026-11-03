@@ -209,6 +209,8 @@ static int operation(lua_State *L) {
     }
     lua_setfield(L,input,"entries");
     lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_sdk");lua_call(L,1,1);lua_setfield(L,input,"sdk");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_libraries");lua_call(L,1,1);lua_setfield(L,input,"libraries");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_framework");lua_call(L,1,1);lua_setfield(L,input,"framework");
     lua_newtable(L);set_string(L,-1,"target","5.5");if(v->gen)set_string(L,-1,"profile","gen");else if(v->script)set_string(L,-1,"profile","run");lua_pushboolean(L,!v->build);lua_setfield(L,-2,"allow_declaration_entries");lua_setfield(L,input,"options");
     lua_getfield(L,frontend,"compile");lua_pushvalue(L,input);lua_call(L,1,1);int result=lua_gettop(L);
     lua_getfield(L,result,"ok");bool ok=lua_toboolean(L,-1);lua_pop(L,1);
@@ -481,7 +483,9 @@ static int config_compile_operation(lua_State *L) {
     set_string(L,input,"root",v->root);set_string(L,input,"mode","production");
     lua_newtable(L);lua_pushlstring(L,(const char *)v->sources->bytes,v->sources->size);lua_setfield(L,-2,v->sources->path);lua_setfield(L,input,"files");
     lua_newtable(L);lua_pushstring(L,v->sources->path);lua_rawseti(L,-2,1);lua_setfield(L,input,"entries");
-    lua_newtable(L);lua_setfield(L,input,"sdk");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_sdk");lua_call(L,1,1);lua_setfield(L,input,"sdk");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_libraries");lua_call(L,1,1);lua_setfield(L,input,"libraries");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_framework");lua_call(L,1,1);lua_setfield(L,input,"framework");
     lua_newtable(L);set_string(L,-1,"profile","config");set_string(L,-1,"target","5.5");lua_setfield(L,input,"options");
     lua_getfield(L,frontend,"compile");lua_pushvalue(L,input);lua_call(L,1,1);int result=lua_gettop(L);
     lua_getfield(L,result,"ok");bool ok=lua_toboolean(L,-1);lua_pop(L,1);
@@ -665,4 +669,110 @@ int ws_compiler_build_project(const char *project,const char *out,const char *co
     char *report=NULL;size_t size=0;
     int result=ws_compiler_build_project_report(project,out,entries,count,profile,&report,&size,error,error_size);
     free(report);return result;
+}
+
+
+void ws_compiler_admin_clear(WsAdminCompiled *result) {
+    if (!result) return;
+    free(result->code);free(result->source_map);free(result->diagnostics_json);
+    memset(result,0,sizeof *result);
+}
+
+static void admin_first_diagnostic(lua_State *L,int result,Invocation *v) {
+    int top=lua_gettop(L);
+    lua_getfield(L,result,"diagnostics");
+    if(lua_istable(L,-1))for(size_t i=1;i<=lua_rawlen(L,-1);i++){
+        lua_rawgeti(L,-1,(lua_Integer)i);
+        lua_getfield(L,-1,"severity");const char *severity=lua_tostring(L,-1);
+        bool is_error=severity&&!strcmp(severity,"error");lua_pop(L,1);
+        if(is_error){
+            lua_getfield(L,-1,"file");const char *file=lua_tostring(L,-1);lua_pop(L,1);
+            lua_getfield(L,-1,"line");lua_Integer line=lua_tointeger(L,-1);lua_pop(L,1);
+            lua_getfield(L,-1,"column");lua_Integer column=lua_tointeger(L,-1);lua_pop(L,1);
+            lua_getfield(L,-1,"code");const char *code=lua_tostring(L,-1);lua_pop(L,1);
+            lua_getfield(L,-1,"message");const char *message=lua_tostring(L,-1);lua_pop(L,1);
+            const char *prefix=file&&file[0]!='@'&&file[0]!='/'?"/@ws-admin/":"";
+            snprintf(v->error,sizeof v->error,"ADMIN_COMPILE_DIAGNOSTICS: %s%.512s:%lld:%lld: %.96s: %.3000s",
+                     prefix,file?file:"<admin>",(long long)(line>0?line:1),(long long)(column>0?column:1),
+                     code?code:"WS_ERROR",message?message:"source checks failed");
+            break;
+        }
+        lua_pop(L,1);
+    }
+    lua_settop(L,top);
+}
+
+static int admin_compile_operation(lua_State *L) {
+    Invocation *v=lua_touserdata(L,1);
+    luaL_openlibs(L);
+    if(luaL_loadbufferx(L,(const char *)ws_compiler_bundle,sizeof ws_compiler_bundle-1,"@builtin/ws/compiler.lua","t")!=LUA_OK)return lua_error(L);
+    lua_call(L,0,1);int frontend=lua_gettop(L);
+    lua_newtable(L);int request=lua_gettop(L);
+    set_string(L,request,"name",v->sources->path);
+    lua_pushlstring(L,(const char *)v->sources->bytes,v->sources->size);lua_setfield(L,request,"source");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_sdk");lua_call(L,1,1);lua_setfield(L,request,"sdk");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_libraries");lua_call(L,1,1);lua_setfield(L,request,"libraries");
+    lua_getglobal(L,"require");lua_pushliteral(L,"ws.compiler_framework");lua_call(L,1,1);lua_setfield(L,request,"framework");
+    lua_getfield(L,frontend,"compile_admin");lua_pushvalue(L,request);lua_call(L,1,1);int result=lua_gettop(L);
+    lua_getfield(L,result,"ok");bool accepted=lua_toboolean(L,-1);lua_pop(L,1);
+    if(!accepted)admin_first_diagnostic(L,result,v);
+    lua_newtable(L);int input=lua_gettop(L);
+    set_string(L,input,"root","/@ws-admin");set_string(L,input,"mode","production");
+    lua_newtable(L);lua_pushlstring(L,(const char *)v->sources->bytes,v->sources->size);lua_setfield(L,-2,v->sources->path);lua_setfield(L,input,"files");
+    lua_newtable(L);lua_pushstring(L,v->sources->path);lua_rawseti(L,-2,1);lua_setfield(L,input,"entries");
+    lua_getfield(L,frontend,"driver");lua_getfield(L,-1,"finalize");
+    lua_pushvalue(L,frontend);lua_pushvalue(L,input);lua_pushvalue(L,result);lua_pushcfunction(L,hash_api);lua_call(L,4,3);
+    size_t report_size;const char *report=luaL_checklstring(L,-2,&report_size);
+    v->report_json=malloc(report_size+1);if(!v->report_json)return luaL_error(L,"COMPILER_OUT_OF_MEMORY");
+    memcpy(v->report_json,report,report_size);v->report_json[report_size]=0;v->report_json_size=report_size;
+    if(accepted){
+        char code_name[520],map_name[530];size_t size=strlen(v->sources->path);
+        memcpy(code_name,v->sources->path,size-3);memcpy(code_name+size-3,".lua",5);
+        snprintf(map_name,sizeof map_name,"%s.wsmap",code_name);
+        lua_getfield(L,result,"outputs");
+        const char *names[]={code_name,map_name};const size_t limits[]={256u*1024u,1024u*1024u};
+        for(unsigned i=0;i<2;i++){
+            lua_getfield(L,-1,names[i]);size_t bytes;const char *data=luaL_checklstring(L,-1,&bytes);
+            if(bytes>limits[i])return luaL_error(L,"ADMIN_OUTPUT_LIMIT");
+            Blob *blob=blob_new(names[i],data,bytes);if(!blob)return luaL_error(L,"COMPILER_OUT_OF_MEMORY");
+            blob->next=v->outputs;v->outputs=blob;lua_pop(L,1);
+        }
+    }
+    lua_pushboolean(L,accepted);return 1;
+}
+
+int ws_compiler_compile_admin(const char *name,const char *source,size_t size,
+                              WsAdminCompiled *out,char *error,size_t error_size) {
+    if(error_size)error[0]=0;
+    if(out)memset(out,0,sizeof *out);
+    size_t name_size=name?strlen(name):0;
+    if(!out||!name||name_size>512||name_size<4||!safe_relative(name)||!utf8_path(name)||
+       strcmp(name+name_size-3,".ws")||test_name(name)||gen_name(name)||
+       (name_size>=5&&!strcmp(name+name_size-5,".d.ws"))||(!source&&size)||size>65536){
+        if(error_size)snprintf(error,error_size,"ADMIN_SOURCE_INVALID: one ordinary .ws identity and source <=64KiB required");return 2;
+    }
+    Invocation v={.timeout_ms=1000,.memory_limit=128u*1024u*1024u};
+    v.sources=blob_new(name,source?source:"",size);lua_State *L=NULL;int outcome=2;
+    if(!v.sources){fail(&v,"COMPILER_OUT_OF_MEMORY","admin source capture");goto done;}
+    L=lua_newstate(allocate,&v,0);if(!L){fail(&v,"COMPILER_OUT_OF_MEMORY","admin compiler VM");goto done;}
+    lua_atpanic(L,ws_fault_lua_panic);*(Invocation **)lua_getextraspace(L)=&v;
+    v.deadline=milliseconds()+v.timeout_ms;lua_sethook(L,timeout_hook,LUA_MASKCOUNT,10000);
+    lua_pushcfunction(L,admin_compile_operation);lua_pushlightuserdata(L,&v);
+    int status=lua_pcall(L,1,1,0);lua_sethook(L,NULL,0,0);
+    if(status!=LUA_OK){ws_fault_lua_error(L,v.error,sizeof v.error);goto done;}
+    outcome=lua_toboolean(L,-1)?0:1;
+    lua_close(L);L=NULL;
+    out->diagnostics_json=v.report_json;out->diagnostics_size=v.report_json_size;v.report_json=NULL;
+    if(outcome==0){
+        Blob *map=v.outputs,*code=map?map->next:NULL;
+        if(!map||!code){fail(&v,"ADMIN_OUTPUT_MISSING","compiler returned no code/map");outcome=2;goto done;}
+        out->code=code->bytes;out->code_size=code->size;code->bytes=NULL;
+        out->source_map=map->bytes;out->source_map_size=map->size;map->bytes=NULL;
+    }
+done:
+    if(L)lua_close(L);
+    if(outcome&&error_size)snprintf(error,error_size,"%s",v.error[0]?v.error:"ADMIN_COMPILE_DIAGNOSTICS");
+    blobs_free(v.sources);blobs_free(v.outputs);free(v.report_json);
+    if(outcome==2)ws_compiler_admin_clear(out);
+    return outcome;
 }

@@ -1,0 +1,504 @@
+/* Framework extension catalogs. Search roots are deployment configuration,
+ * names never grant arbitrary filesystem or dynamic-loader access. */
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#include <sys/stat.h>
+
+static bool native_regular(const char *path) {
+    struct stat status;
+    return !stat(path, &status) && S_ISREG(status.st_mode);
+}
+static bool native_below(const char *root, const char *path) {
+    size_t n = strlen(root);
+    return n && !strncmp(root, path, n) && (root[n - 1] == '/' || path[n] == '/');
+}
+static void native_default_roots(lua_State *L, Runtime *rt) {
+    char executable[PATH_MAX], resolved[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t capacity = sizeof executable;
+    if (_NSGetExecutablePath(executable, &capacity))
+        luaL_error(L, "INVALID_CONFIG: executable path too long");
+#else
+    ssize_t size =
+        readlink("/proc/self/exe", executable, sizeof executable - 1);
+    if (size < 0 || (size_t)size >= sizeof executable - 1)
+        luaL_error(L, "INVALID_CONFIG: executable path");
+    executable[size] = 0;
+#endif
+    if (!realpath(executable, resolved))
+        luaL_error(L, "INVALID_CONFIG: executable path");
+    char *slash = strrchr(resolved, '/');
+    if (!slash)
+        luaL_error(L, "INVALID_CONFIG: executable directory");
+    *slash = 0;
+    if (snprintf(rt->module_c_root, sizeof rt->module_c_root, "%s/../modules/c",
+                 resolved) >= (int)sizeof rt->module_c_root ||
+        snprintf(rt->module_ws_root, sizeof rt->module_ws_root,
+                 "%s/../modules/ws",
+                 resolved) >= (int)sizeof rt->module_ws_root)
+        luaL_error(L, "INVALID_CONFIG: module_paths too long");
+    /* A deployment search override must never replace privileged shipped
+     * code. Keep its executable-relative origin before applying overrides. */
+    snprintf(rt->system_ws_root, sizeof rt->system_ws_root, "%s", rt->module_ws_root);
+}
+static void configure_module_paths(lua_State *L, Runtime *rt, int config) {
+    native_default_roots(L, rt);
+    lua_getfield(L, config, "module_paths");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        const char *keys[] = {"c", "ws"};
+        char *outputs[] = {rt->module_c_root, rt->module_ws_root};
+        for (int i = 0; i < 2; i++) {
+            lua_getfield(L, -1, keys[i]);
+            if (!lua_isnil(L, -1)) {
+                size_t size;
+                luaL_checktype(L, -1, LUA_TSTRING);
+                const char *value = lua_tolstring(L, -1, &size);
+                if (!size || memchr(value, 0, size))
+                    luaL_error(L, "INVALID_CONFIG: module_paths.%s", keys[i]);
+                int n = snprintf(outputs[i], PATH_MAX, "%s%s%s",
+                                 value[0] == '/' ? "" : rt->config_directory,
+                                 value[0] == '/' ? "" : "/", value);
+                if (n < 0 || n >= PATH_MAX)
+                    luaL_error(L, "INVALID_CONFIG: module_paths.%s too long",
+                               keys[i]);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+static void native_resolve_config_library(lua_State *L, Runtime *rt,
+                                          Definition *d) {
+    char path[PATH_MAX], resolved[PATH_MAX];
+    const char *value = d->native_library;
+    int n = snprintf(path, sizeof path, "%s%s%s",
+                     value[0] == '/' ? "" : rt->config_directory,
+                     value[0] == '/' ? "" : "/", value);
+    if (!*value || n < 0 || n >= (int)sizeof path ||
+        !realpath(path, resolved) || !native_regular(resolved))
+        luaL_error(
+            L, "INVALID_CONFIG: native_library must name a regular library");
+    char *copy = strdup(resolved);
+    if (!copy)
+        luaL_error(L, "OUT_OF_MEMORY");
+    free(d->native_library);
+    d->native_library = copy;
+}
+
+typedef struct SystemBuiltin {
+    const char *alias, *name, *directory;
+    enum SystemRole role;
+} SystemBuiltin;
+
+static const SystemBuiltin system_builtins[] = {
+    {"telnet_debug", "ws.telnet_debug", "telnet_debug", SYSTEM_TELNET_DEBUG}
+};
+
+static const SystemBuiltin *system_builtin(const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < sizeof system_builtins / sizeof *system_builtins; ++i) {
+        const SystemBuiltin *builtin = &system_builtins[i];
+        if (!strcmp(name, builtin->name) || !strcmp(name, builtin->alias)) return builtin;
+    }
+    return NULL;
+}
+
+static void system_validate_startup(lua_State *L, Runtime *rt) {
+    if (rt->options.startup_module_count > 128 ||
+        (rt->options.startup_module_count && !rt->options.startup_modules))
+        luaL_error(L, "INVALID_STARTUP_MODULES: expected at most 128 names");
+    for (size_t i = 0; i < rt->options.startup_module_count; ++i) {
+        const char *name = rt->options.startup_modules[i];
+        if (!name || !system_builtin(name))
+            luaL_error(L, "SYSTEM_MODULE_UNKNOWN: %s", name ? name : "(null)");
+    }
+}
+
+/* No Lua allocation occurs while arguments are borrowed here. The definition
+ * is linked only after every allocation succeeds, so its role cannot survive
+ * a rejected or incomplete trusted-origin resolution. */
+static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
+                                     const WsPayload *arguments, bool restart,
+                                     char *error, size_t error_cap) {
+    Definition *existing = find_definition(rt, builtin->name);
+    if (existing) {
+        if (existing->system_role == builtin->role) return existing;
+        copy_error(error, error_cap, "MODULE_NAME_CONFLICT");
+        return NULL;
+    }
+    char root[PATH_MAX], folder[PATH_MAX], resolved[PATH_MAX], entry[PATH_MAX];
+    int length;
+    if (!realpath(rt->system_ws_root, root) ||
+        (length = snprintf(folder, sizeof folder, "%s/%s", root, builtin->directory)) < 0 ||
+        length >= (int)sizeof folder || !realpath(folder, resolved) || !native_below(root, resolved) ||
+        (length = snprintf(folder, sizeof folder, "%s/current", resolved)) < 0 ||
+        length >= (int)sizeof folder || !realpath(folder, entry) || !native_below(resolved, entry)) {
+        copy_error(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: ws.telnet_debug");
+        return NULL;
+    }
+    struct stat status;
+    if (stat(entry, &status) || !S_ISDIR(status.st_mode)) {
+        copy_error(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: ws.telnet_debug");
+        return NULL;
+    }
+    Definition *d = calloc(1, sizeof *d);
+    if (d) {
+        d->name = strdup(builtin->name);
+        d->startup = strdup("init");
+        d->dispatch = strdup("dispatch");
+        d->source_root = strdup(entry);
+        d->entry = strdup("main.ws");
+    }
+    if (!d || !d->name || !d->startup || !d->dispatch || !d->source_root || !d->entry ||
+        !payload_copy(&d->startup_args, arguments)) {
+        if (d) {
+            free(d->name); free(d->startup); free(d->dispatch);
+            free(d->source_root); free(d->entry);
+            ws_payload_clear(&d->startup_args);
+            free(d);
+        }
+        copy_error(error, error_cap, "OUT_OF_MEMORY");
+        return NULL;
+    }
+    d->extension = true;
+    d->system_role = builtin->role;
+    d->auto_restart = restart;
+    d->mq_capacity = 128;
+    d->mq_bytes = 1024 * 1024;
+    d->max_active = 64;
+    d->max_sessions = 128;
+    d->max_payload = 65536;
+    d->next_number = 1;
+    d->restart_delay = 20;
+    d->restart_max_delay = 1000;
+    d->restart_limit = 5;
+    d->next = rt->definitions;
+    rt->definitions = d;
+    return d;
+}
+
+static void system_prepare_startup(lua_State *L, Runtime *rt) {
+    for (size_t i = 0; i < rt->options.startup_module_count; ++i) {
+        const SystemBuiltin *builtin = system_builtin(rt->options.startup_modules[i]);
+        Definition *d = find_definition(rt, builtin->name);
+        if (!d) {
+            lua_newtable(L);
+            WsPayload arguments = {0};
+            char error[512];
+            int encoded = ws_payload_encode(L, -1, 1, 65536, &arguments, error, sizeof error);
+            lua_pop(L, 1);
+            if (!encoded) luaL_error(L, "%s", error);
+            d = system_definition(rt, builtin, &arguments, false, error, sizeof error);
+            ws_payload_clear(&arguments);
+            if (!d) luaL_error(L, "%s", error);
+        }
+        if (d->system_role != builtin->role) luaL_error(L, "MODULE_NAME_CONFLICT");
+        d->startup_required = true;
+    }
+}
+
+static void system_start_modules(lua_State *L, Runtime *rt) {
+    for (size_t i = 0; i < rt->options.startup_module_count; ++i) {
+        const SystemBuiltin *builtin = system_builtin(rt->options.startup_modules[i]);
+        Definition *d = find_definition(rt, builtin->name);
+        char error[512];
+        /* create_instance reuses the canonical singleton, including aliases
+         * and repeated --mod flags, without scheduling another init. */
+        if (!create_instance(rt, d, 0, &d->startup_args, error, sizeof error))
+            luaL_error(L, "%s", error);
+    }
+}
+
+static Task *native_startup_task(Runtime *rt, Module *module) {
+    if (!module || module->state == M_READY || module->fatal)
+        return NULL;
+    for (Task *task = rt->tasks; task; task = task->next)
+        if (task->module == module && task->kind == K_STARTUP &&
+            task->state != T_DONE)
+            return task;
+    return NULL;
+}
+static bool native_load_cycle(Runtime *rt, Task *caller, Module *target) {
+    size_t count = 0;
+    for (Task *task = rt->tasks; task; task = task->next)
+        ++count;
+    Task *needed = native_startup_task(rt, target);
+    for (size_t depth = 0; needed && depth <= count; ++depth) {
+        if (needed == caller)
+            return true;
+        Task *next = NULL;
+        if (needed->state == T_LOAD)
+            next = native_startup_task(rt, needed->load_target);
+        else if (needed->state == T_RPC && needed->waiting) {
+            for (Task *server = rt->tasks; server; server = server->next)
+                if (server->reply == needed->waiting &&
+                    server->state != T_DONE) {
+                    next = server;
+                    break;
+                }
+        }
+        needed = next;
+    }
+    return needed != NULL;
+}
+static int native_load_continue(lua_State *L, int status,
+                                lua_KContext context) {
+    (void)status;
+    (void)context;
+    Task *task = *(Task **)lua_getextraspace(L);
+    Module *target = task->load_target;
+    task->load_target = NULL;
+    lua_settop(L, 0);
+    if (task->load_error[0])
+        return luaL_error(L, "%s", task->load_error);
+    if (!target || target->incarnation != task->load_incarnation ||
+        target->state != M_READY || target->fatal)
+        return luaL_error(L, "MODULE_START_FAILED");
+    lua_pushstring(L, target->name);
+    return 1;
+}
+static void native_load_option_unknown(lua_State *L, int options) {
+    static const char *allowed[] = {"instance_mode", "id",         "args",
+                                    "auto_restart",  "timeout_ms", NULL};
+    lua_pushnil(L);
+    while (lua_next(L, options)) {
+        if (lua_type(L, -2) != LUA_TSTRING)
+            luaL_error(L, "INVALID_LOAD_OPTIONS");
+        size_t length;
+        const char *key = lua_tolstring(L, -2, &length);
+        bool known = false;
+        if (memchr(key, 0, length))
+            luaL_error(L, "INVALID_LOAD_OPTIONS: NUL key");
+        for (const char **p = allowed; *p; p++)
+            known |= !strcmp(*p, key);
+        if (!known)
+            luaL_error(L, "INVALID_LOAD_OPTIONS: %s", key);
+        lua_pop(L, 1);
+    }
+}
+static int api_load(lua_State *L) {
+    Module *caller = api_module(L);
+    test_wait_guard(L, caller);
+    Task *task = api_task(L, caller);
+    if (!lua_isyieldable(L))
+        return luaL_error(L, "NOT_YIELDABLE: module.load");
+    if (caller->state == M_QUIESCING || caller->fatal)
+        return luaL_error(L, "MODULE_STOPPING");
+    const char *name = checked_name(L, 1);
+    bool is_c = !strncmp(name, "c.", 2), is_ws = !strncmp(name, "ws.", 3);
+    const char *base = name + (is_c ? 2 : is_ws ? 3 : 0);
+    if ((!is_c && !is_ws) || !*base || *base == '.' ||
+        !valid_definition_name(base))
+        return luaL_error(L,
+                          "INVALID_EXTENSION_NAME: expected c.NAME or ws.NAME");
+    if (lua_isnoneornil(L, 2)) {
+        lua_settop(L, 1);
+        lua_newtable(L);
+    }
+    luaL_checktype(L, 2, LUA_TTABLE);
+    if (lua_getmetatable(L, 2))
+        return luaL_error(L, "INVALID_LOAD_OPTIONS: plain table required");
+    native_load_option_unknown(L, 2);
+    bool mode_given = false, multiple = false, restart_given = false,
+         restart = false;
+    lua_getfield(L, 2, "instance_mode");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TSTRING);
+        size_t length;
+        const char *mode = lua_tolstring(L, -1, &length);
+        if (memchr(mode, 0, length))
+            return luaL_error(L, "INVALID_LOAD_OPTIONS: instance_mode");
+        mode_given = true;
+        if (!strcmp(mode, "multiple"))
+            multiple = true;
+        else if (strcmp(mode, "singleton"))
+            return luaL_error(L, "INVALID_LOAD_OPTIONS: instance_mode");
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "auto_restart");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        restart_given = true;
+        restart = lua_toboolean(L, -1);
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "id");
+    lua_Integer id = lua_isnil(L, -1) ? 0 : luaL_checkinteger(L, -1);
+    if (!lua_isnil(L, -1) && id <= 0)
+        return luaL_error(L, "INVALID_INSTANCE_NUMBER");
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "timeout_ms");
+    lua_Integer timeout = lua_isnil(L, -1)
+                              ? (lua_Integer)caller->rt->default_timeout
+                              : luaL_checkinteger(L, -1);
+    if (timeout <= 0 || timeout > 3600000)
+        return luaL_error(L, "INVALID_LOAD_OPTIONS: timeout_ms");
+    lua_pop(L, 1);
+    Definition *d = find_definition(caller->rt, name);
+    const SystemBuiltin *builtin = system_builtin(name);
+    if (builtin && multiple)
+        return luaL_error(L, "SYSTEM_MODULE_MODE_CONFLICT: singleton required");
+    if (d) {
+        if (builtin && d->system_role != builtin->role)
+            return luaL_error(L, "MODULE_NAME_CONFLICT");
+        if (!!d->native_library != is_c)
+            return luaL_error(L, "MODULE_NAME_CONFLICT");
+        if (mode_given && multiple != d->multiple)
+            return luaL_error(L, "MODULE_MODE_CONFLICT");
+        multiple = d->multiple;
+        if (restart_given && restart != d->auto_restart)
+            return luaL_error(L, "MODULE_MODE_CONFLICT");
+    }
+    if (id && !multiple)
+        return luaL_error(L, "SINGLETON_INSTANCE_NUMBER");
+    if (restart && multiple)
+        return luaL_error(
+            L, "INVALID_LOAD_OPTIONS: auto_restart requires singleton");
+    lua_getfield(L, 2, "args");
+    WsPayload arguments = {0};
+    char error[512] = {0};
+    if (lua_isnil(L, -1) && d) {
+        if (!payload_copy(&arguments, &d->startup_args))
+            return luaL_error(L, "OUT_OF_MEMORY");
+    } else {
+        if (lua_isnil(L, -1)) {
+            lua_pop(L, 1);
+            lua_newtable(L);
+        }
+        luaL_checktype(L, -1, LUA_TTABLE);
+        if (lua_getmetatable(L, -1))
+            return luaL_error(
+                L, "INVALID_LOAD_OPTIONS: args must be a plain table");
+        if (!ws_payload_encode_ex(L, -1, 1, true, d ? d->max_payload : 65536,
+                                  &arguments, error, sizeof error))
+            return luaL_error(L, "%s", error);
+    }
+    lua_pop(L, 1);
+    if (caller->state == M_QUIESCING || caller->fatal || caller->closing) {
+        ws_payload_clear(&arguments);
+        return luaL_error(L, "MODULE_STOPPING");
+    }
+    if (!d && builtin) {
+        d = system_definition(caller->rt, builtin, &arguments, restart, error, sizeof error);
+        if (!d) {
+            ws_payload_clear(&arguments);
+            return luaL_error(L, "%s", error);
+        }
+    }
+    if (!d) {
+        char root[PATH_MAX], folder[PATH_MAX], resolved[PATH_MAX],
+            entry[PATH_MAX];
+        const char *configured =
+            is_c ? caller->rt->module_c_root : caller->rt->module_ws_root;
+        if (!realpath(configured, root) ||
+            snprintf(folder, sizeof folder, "%s/%s", root, base) >=
+                (int)sizeof folder ||
+            !realpath(folder, resolved) || !native_below(root, resolved)) {
+            ws_payload_clear(&arguments);
+            return luaL_error(L, "EXTENSION_NOT_FOUND: %s", name);
+        }
+        if (is_c) {
+#ifdef __APPLE__
+            const char *suffix = "module.dylib";
+#else
+            const char *suffix = "module.so";
+#endif
+            if (snprintf(folder, sizeof folder, "%s/%s", resolved, suffix) >=
+                    (int)sizeof folder ||
+                !realpath(folder, entry) || !native_below(root, entry) ||
+                !native_regular(entry)) {
+                ws_payload_clear(&arguments);
+                return luaL_error(L, "EXTENSION_NOT_FOUND: %s", name);
+            }
+        } else {
+            if (snprintf(folder, sizeof folder, "%s/current", resolved) >=
+                    (int)sizeof folder ||
+                !realpath(folder, entry) || !native_below(root, entry)) {
+                ws_payload_clear(&arguments);
+                return luaL_error(L, "EXTENSION_NOT_BUILT: %s", name);
+            }
+        }
+        d = calloc(1, sizeof *d);
+        if (!d) {
+            ws_payload_clear(&arguments);
+            return luaL_error(L, "OUT_OF_MEMORY");
+        }
+        d->name = strdup(name);
+        d->startup = strdup("init");
+        d->dispatch = strdup("dispatch");
+        if (is_c) {
+            d->native_library = strdup(entry);
+            /* A system-only Runtime has no business capture. Native catalog
+             * actors still need a loader for builtins/diagnostics, rooted at
+             * their trusted library directory rather than the caller's cwd. */
+            if (!caller->rt->source_root[0]) d->source_root = strdup(resolved);
+        } else {
+            d->source_root = strdup(entry);
+            d->entry = strdup("main.ws");
+        }
+        if (!d->name || !d->startup || !d->dispatch ||
+            (is_c ? (!d->native_library || (!caller->rt->source_root[0] && !d->source_root)) :
+                    (!d->source_root || !d->entry)) ||
+            !payload_copy(&d->startup_args, &arguments)) {
+            free(d->name);
+            free(d->startup);
+            free(d->dispatch);
+            free(d->native_library);
+            free(d->entry);
+            free(d->source_root);
+            free(d);
+            ws_payload_clear(&arguments);
+            return luaL_error(L, "OUT_OF_MEMORY");
+        }
+        d->multiple = multiple;
+        d->auto_restart = restart;
+        d->extension = true;
+        d->mq_capacity = 128;
+        d->mq_bytes = 1024 * 1024;
+        d->max_active = 64;
+        d->max_sessions = 128;
+        d->max_payload = 65536;
+        d->next_number = 1;
+        d->restart_delay = 20;
+        d->restart_max_delay = 1000;
+        d->restart_limit = 5;
+        d->next = caller->rt->definitions;
+        caller->rt->definitions = d;
+    }
+    Module *target = NULL;
+    if (!multiple || id) {
+        char exact[128];
+        if (multiple)
+            snprintf(exact, sizeof exact, "%s#%" PRIu64, name, (uint64_t)id);
+        else
+            snprintf(exact, sizeof exact, "%s", name);
+        target = find_module(caller->rt, exact);
+        if (target &&
+            (target->state == M_CLOSED || target->state == M_FAILED)) {
+            ws_payload_clear(&arguments);
+            return luaL_error(L, "INSTANCE_RESERVED: use module.restart");
+        }
+    }
+    if (!target)
+        target = create_instance(caller->rt, d, (uint64_t)id, &arguments, error,
+                                 sizeof error);
+    ws_payload_clear(&arguments);
+    if (!target)
+        return luaL_error(L, "%s", error[0] ? error : "MODULE_START_FAILED");
+    if (target->state != M_READY && native_load_cycle(caller->rt, task, target))
+        return luaL_error(L, "MODULE_DEPENDENCY_CYCLE");
+    if (target->fatal || target->state == M_QUIESCING)
+        return luaL_error(L, "MODULE_STOPPING");
+    task->load_target = target;
+    task->load_incarnation = target->incarnation;
+    task->load_error[0] = 0;
+    task->deadline =
+        deadline_after(runtime_clock_ms(caller->rt), (uint64_t)timeout);
+    if (target->state == M_READY)
+        return native_load_continue(L, LUA_OK, 0);
+    task->state = T_LOAD;
+    lua_settop(L, 0);
+    return lua_yieldk(L, 0, 0, native_load_continue);
+}

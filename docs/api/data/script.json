@@ -93,12 +93,12 @@
         {
           "title": "运行无包声明的独立脚本",
           "language": "sh",
-          "code": "build/bin/ws run examples/scripts/hello.ws -- Alice"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" run examples/scripts/hello.ws -- Alice"
         },
         {
           "title": "显式选择项目与执行配额",
           "language": "sh",
-          "code": "build/bin/ws run --project examples/generation/modules --timeout-ms 10000 --memory-mb 64 catalog/schema.gen.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" run --project examples/generation/modules --timeout-ms 10000 --memory-mb 64 catalog/schema.gen.ws"
         }
       ],
       "status": "implemented",

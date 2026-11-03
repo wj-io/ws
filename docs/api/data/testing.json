@@ -103,7 +103,7 @@
         {
           "title": "终端执行与显式报告",
           "language": "sh",
-          "code": "build/bin/ws test --project examples/testing/modules --module app\nbuild/bin/ws test --project examples/testing/modules --module app --filter \"*::计算金额\"\nbuild/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws --report-dir build/test-report"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" test --project examples/testing/modules --module app\n\"$WS\" test --project examples/testing/modules --module app --filter \"*::计算金额\"\n\"$WS\" test --project examples/testing/modules --config examples/testing/ws.tests.ws --report-dir build/test-report"
         }
       ],
       "status": "implemented",
@@ -247,7 +247,7 @@
         {
           "title": "完整WS测试构建与清单入口",
           "language": "sh",
-          "code": "python3 tools/build_examples.py --only testing\nbuild/bin/ws test --config examples/testing/ws.tests.ws\nbuild/bin/ws bench --config examples/testing/ws.tests.ws"
+          "code": "WS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only testing\n\"$WS\" test --config examples/testing/ws.tests.ws\n\"$WS\" bench --config examples/testing/ws.tests.ws"
         },
         {
           "title": "测试代清单配置（可信WS）",
@@ -509,7 +509,7 @@
         {
           "title": "运行并按需报告",
           "language": "sh",
-          "code": "build/bin/ws bench --config examples/testing/ws.tests.ws\nbuild/bin/ws bench --config examples/testing/ws.tests.ws --report-dir build/bench-report"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" bench --config examples/testing/ws.tests.ws\n\"$WS\" bench --config examples/testing/ws.tests.ws --report-dir build/bench-report"
         }
       ],
       "status": "implemented",

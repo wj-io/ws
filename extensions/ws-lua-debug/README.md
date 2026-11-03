@@ -7,18 +7,21 @@ WS Language 扩展现已包含 `type: "ws"` 的 WS 调试能力，WS 用户只�
 ## 本地使用
 
 1. 在 WS 仓库根目录运行 `python3 tools/package_vscode_debug.py`。
-2. 在 VSCode 中执行 **Extensions: Install from VSIX...**，选择 `build/extensions/ws-lua-debug-0.1.0.vsix`，然后按提示重新加载窗口。这里只安装自己生成的本地开发插件，不需要发布到 Marketplace。
+2. 在 VSCode 中执行 **Extensions: Install from VSIX...**，选择 `build/<platform>/extensions/ws-lua-debug-<VERSION>.vsix`，然后按提示重新加载窗口。`<VERSION>` 使用根目录 [`VERSION`](../../VERSION) 的值，可用 `make -s print-version` 查询。这里只安装自己生成的本地开发插件，不需要发布到 Marketplace。
 3. 打开受信任的项目目录，执行 **WS: Start Lua Debug Listener**。输出面板 **WS Lua Debug** 会显示 socket 的完整路径和启动命令。
 4. 在 Lua 源码中设置断点，然后在两个终端分别运行以下命令，将 `SOCKET` 替换为输出面板显示的路径：
 
 ```sh
-build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.lua
-build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.lua
+WS=$(make -s print-ws-path)
+"$WS" --debug-connect SOCKET --debug-wait examples/debugging/runtime.lua
+"$WS" --debug-connect SOCKET --debug-wait examples/debugging/runtime.lua
 ```
 
 `--debug-wait` 等待 VSCode 配置断点完成后运行应用；省略它可直接运行应用并接受调试请求。两个 PID 会显示为两个独立会话。默认断点会应用到两个进程；在 Call Stack 中选择一个会话执行暂停、继续、单步或停止。
 
 开发插件本身也可以用 `code --extensionDevelopmentPath=/绝对路径/wslua/extensions/ws-lua-debug /绝对路径/wslua` 启动 Extension Development Host，免去安装步骤。插件采用 workspace extension host；Remote SSH 中监听端与 `ws` 应位于同一远程系统。
+
+本扩展与 WS Language 使用同一 WS 发布版本。源码清单由 `make version-sync` 同步，打包工具直接读取 `VERSION` 并生成一致的包内清单和 VSIX 元数据；升级步骤见 [版本号维护说明](../../docs/versioning.md)。
 
 ## 配置与生命周期
 
@@ -37,4 +40,4 @@ WS 主动连接后先发送一行 UTF-8 `WSDBG1 {"pid":123,"configuration":"/pat
 node --test tests/test_vscode_debug.js
 ```
 
-测试使用 VSCode API 替身和真实本机 Unix socket，覆盖多会话隔离、分片和 Unicode、路径保护及 `0600` 权限；有 `build/bin/ws` 时还通过真实 WS 进程验证握手、会话创建、断点暂停、栈回读、继续和退出。设置 `WS_BINARY=/path/to/ws` 可复用其他构建。这里验证插件 API 和协议链路，尚未执行真实 VSCode 界面的人工交互验收。打包脚本只使用 Python 标准库，按照 [官方 vsce 的 VSIX 布局](https://github.com/microsoft/vscode-vsce/blob/main/src/package.ts) 生成并重新打开 ZIP/XML 校验文件清单、CRC、身份、入口和 assets；不执行安装或发布。
+测试使用 VSCode API 替身和真实本机 Unix socket，覆盖多会话隔离、分片和 Unicode、路径保护及 `0600` 权限；有 `build/<platform>/bin/ws` 时还通过真实 WS 进程验证握手、会话创建、断点暂停、栈回读、继续和退出。设置 `WS_BINARY=/path/to/ws` 可复用其他构建。这里验证插件 API 和协议链路，尚未执行真实 VSCode 界面的人工交互验收。打包脚本只使用 Python 标准库，按照 [官方 vsce 的 VSIX 布局](https://github.com/microsoft/vscode-vsce/blob/main/src/package.ts) 生成并重新打开 ZIP/XML 校验文件清单、CRC、身份、入口和 assets；不执行安装或发布。

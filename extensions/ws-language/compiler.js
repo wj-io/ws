@@ -2,10 +2,55 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 
 const MAX_OUTPUT = 2 * 1024 * 1024;
 const MAX_STDERR = 128 * 1024;
+const SDK_MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+function hostBuildPlatform(platform = os.platform(), architecture = os.arch()) {
+    const system = { darwin: 'macos', macos: 'macos', linux: 'linux' }[platform];
+    const machine = { arm64: 'arm64', aarch64: 'arm64', x64: 'x86_64', x86_64: 'x86_64', amd64: 'x86_64' }[architecture];
+    if (typeof system !== 'string' || typeof machine !== 'string') throw new Error('Automatic WS binary selection requires a supported macOS/Linux arm64 or x86_64 host; set an explicit WS executable');
+    return system + '-' + machine;
+}
+
+function defaultWorkspaceBinary(workspace, platform, architecture) {
+    if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || workspace.includes('\0')) throw new Error('WS workspace directory must be absolute');
+    return path.join(workspace, 'build', hostBuildPlatform(platform, architecture), 'bin', 'ws');
+}
+
+function safeSdkPath(relative) {
+    return typeof relative === 'string' && relative.endsWith('.wd') &&
+        /^[A-Za-z0-9_./-]+$/.test(relative) &&
+        relative.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function normalizeSdkIndex(value) {
+    if (!value || typeof value !== 'object' || !value.modules) throw new Error('SDK index has no modules');
+    const original = Array.isArray(value.modules) ? value.modules : Object.entries(value.modules).map(([name, item]) => ({ name, ...item }));
+    if (!original.length) throw new Error('SDK index has no modules');
+    const names = new Set(); const paths = new Set(); const spellings = new Set();
+    const modules = original.map(module => {
+        const name = module?.name || module?.module;
+        if (typeof name !== 'string' || !SDK_MODULE_NAME.test(name) || names.has(name.toLowerCase())) throw new Error('SDK index has an invalid or duplicate module name');
+        if (!safeSdkPath(module.path) || spellings.has(module.path.toLowerCase())) throw new Error('SDK index has an unsafe or conflicting declaration path');
+        names.add(name.toLowerCase()); paths.add(module.path); spellings.add(module.path.toLowerCase());
+        const apis = module.apis || module.entries || (value.apis || []).filter(api => api.module === name);
+        if (!Array.isArray(apis)) throw new Error('SDK index has invalid members');
+        return { ...module, name, apis };
+    });
+    const apiNames = new Set();
+    for (const module of modules) for (const api of module.apis) {
+        if (!api || typeof api.name !== 'string' || !api.name || apiNames.has(api.name) ||
+            (api.member !== undefined && !/^[A-Za-z_]\w*$/.test(api.member)) ||
+            (api.path !== undefined && !paths.has(api.path)) ||
+            (api.line !== undefined && (!Number.isSafeInteger(api.line) || api.line < 1))) throw new Error('SDK API index has a duplicate member or unregistered declaration target');
+        apiNames.add(api.name);
+    }
+    return modules;
+}
 
 function inside(directory, file) {
     const relative = path.relative(directory, file);
@@ -36,14 +81,17 @@ function invocation({ command, project, file, executable = 'ws', output = '', pr
 
 function sdkDiagnosticFile(file, sdkRoot) {
     const relative = file.slice('@sdk/'.length);
-    if (!sdkRoot || !relative.startsWith('ws/') || !relative.endsWith('.wd') ||
-        !/^[A-Za-z0-9_./-]+$/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) {
+    if (!file.startsWith('@sdk/') || !sdkRoot || !safeSdkPath(relative)) {
         throw new Error('WS compiler returned an unsafe or unresolved SDK diagnostic path');
     }
     try {
         const root = fs.realpathSync(sdkRoot);
-        const resolved = fs.realpathSync(path.resolve(root, relative));
-        if (!inside(root, resolved) || !fs.statSync(resolved).isFile()) throw new Error('outside SDK');
+        const index = JSON.parse(fs.readFileSync(path.join(root, 'index.json'), 'utf8'));
+        const registered = normalizeSdkIndex(index);
+        if (!registered.some(module => module.path === relative)) throw new Error('unregistered SDK declaration');
+        const expected = path.resolve(root, relative);
+        const resolved = fs.realpathSync(expected);
+        if (!inside(root, resolved) || expected !== resolved || !fs.statSync(resolved).isFile()) throw new Error('outside SDK');
         return resolved;
     } catch {
         throw new Error(`WS compiler SDK diagnostic declaration is unavailable: ${relative}`);
@@ -67,10 +115,11 @@ function parseResult(stdout, code, project, sdkRoot, generation = false) {
             (item.end_column !== undefined && (!Number.isSafeInteger(item.end_column) || item.end_column < 1))) {
             throw new Error('Invalid WS compiler diagnostic');
         }
-        if (item.file.startsWith('@sdk/')) item.file = sdkDiagnosticFile(item.file, sdkRoot);
+        const sdkDiagnostic = item.file.startsWith('@sdk/');
+        if (sdkDiagnostic) item.file = sdkDiagnosticFile(item.file, sdkRoot);
         else if (item.file.startsWith('@')) throw new Error('WS compiler returned an unknown virtual diagnostic path');
         else item.file = path.resolve(project, item.file);
-        if (!inside(project, item.file) && !item.file.endsWith('.wd')) throw new Error('WS compiler returned an out-of-project diagnostic');
+        if (!sdkDiagnostic && !inside(project, item.file)) throw new Error('WS compiler returned an out-of-project diagnostic');
     }
     return result;
 }
@@ -133,4 +182,4 @@ function runCompiler(settings, spawnProcess = spawn) {
     return { promise, cancel: () => stop(Object.assign(new Error('WS compiler request cancelled'), { cancelled: true })) };
 }
 
-module.exports = { invocation, parseResult, runCompiler, inside, sdkDiagnosticFile, MAX_OUTPUT, MAX_STDERR };
+module.exports = { invocation, parseResult, runCompiler, inside, sdkDiagnosticFile, normalizeSdkIndex, safeSdkPath, SDK_MODULE_NAME, hostBuildPlatform, defaultWorkspaceBinary, MAX_OUTPUT, MAX_STDERR };

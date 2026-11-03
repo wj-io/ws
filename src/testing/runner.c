@@ -995,6 +995,36 @@ static bool status_success(lua_State *L, int table) {
     return !strcmp(status, "PASS") || !strcmp(status, "SKIP") || !strcmp(status, "MEASURED");
 }
 
+static bool environment_file_fingerprint(const char *path,char result[32]) {
+    snprintf(result,32,"unavailable");
+    if(!path||!*path)return false;
+    int fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return false;
+    struct stat before,after,named;
+    bool valid=!fstat(fd,&before)&&S_ISREG(before.st_mode);
+    uint64_t hash=UINT64_C(14695981039346656037);unsigned char bytes[8192];
+    while(valid){
+        ssize_t count=read(fd,bytes,sizeof bytes);
+        if(count>0)hash_bytes(&hash,bytes,(size_t)count);
+        else if(!count)break;
+        else if(errno!=EINTR)valid=false;
+    }
+    valid=valid&&!fstat(fd,&after)&&!stat(path,&named)&&before.st_dev==after.st_dev&&before.st_ino==after.st_ino&&
+        before.st_size==after.st_size&&before.st_dev==named.st_dev&&before.st_ino==named.st_ino&&before.st_size==named.st_size;
+#if defined(__APPLE__)
+    valid=valid&&before.st_mtimespec.tv_sec==after.st_mtimespec.tv_sec&&before.st_mtimespec.tv_nsec==after.st_mtimespec.tv_nsec&&
+        before.st_ctimespec.tv_sec==after.st_ctimespec.tv_sec&&before.st_ctimespec.tv_nsec==after.st_ctimespec.tv_nsec&&
+        before.st_mtimespec.tv_sec==named.st_mtimespec.tv_sec&&before.st_mtimespec.tv_nsec==named.st_mtimespec.tv_nsec;
+#else
+    valid=valid&&before.st_mtim.tv_sec==after.st_mtim.tv_sec&&before.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
+        before.st_ctim.tv_sec==after.st_ctim.tv_sec&&before.st_ctim.tv_nsec==after.st_ctim.tv_nsec&&
+        before.st_mtim.tv_sec==named.st_mtim.tv_sec&&before.st_mtim.tv_nsec==named.st_mtim.tv_nsec;
+#endif
+    close(fd);
+    if(valid)snprintf(result,32,"%016" PRIx64,hash);
+    return valid;
+}
+
 static void add_environment(lua_State *L, int summary, const Options *options) {
     summary = lua_absindex(L, summary);
     lua_newtable(L); int environment = lua_gettop(L);
@@ -1015,16 +1045,30 @@ static void add_environment(lua_State *L, int summary, const Options *options) {
     if (_NSGetExecutablePath(executable, &executable_size)) executable[0] = 0;
 #elif defined(__linux__)
     ssize_t executable_size = readlink("/proc/self/exe", executable, sizeof executable - 1);
-    if (executable_size > 0) executable[executable_size] = 0;
+    if (executable_size > 0 && (size_t)executable_size < sizeof executable - 1) executable[executable_size] = 0;
+    else executable[0] = 0;
 #endif
-    FILE *binary = executable[0] ? fopen(executable, "rb") : NULL;
-    if (binary) {
-        uint64_t hash = UINT64_C(14695981039346656037); unsigned char bytes[8192]; size_t count;
-        while ((count = fread(bytes, 1, sizeof bytes, binary))) hash_bytes(&hash, bytes, count);
-        bool valid = !ferror(binary); fclose(binary);
-        char fingerprint[32]; snprintf(fingerprint, sizeof fingerprint, "%016" PRIx64, hash);
-        set_string(L, environment, "ws_binary_fingerprint", valid ? fingerprint : "unavailable");
-    } else set_string(L, environment, "ws_binary_fingerprint", "unavailable");
+    char canonical[PATH_MAX]="",provider[PATH_MAX]="",fingerprint[32];
+    if(executable[0]&&!realpath(executable,canonical))canonical[0]=0;
+    (void)environment_file_fingerprint(canonical,fingerprint);
+    set_string(L,environment,"ws_binary_fingerprint",fingerprint);
+    if(canonical[0]){
+        char *slash=strrchr(canonical,'/');
+        if(slash){
+            *slash=0;
+#if defined(__APPLE__)
+            const char *filename="libwsio.dylib";
+#else
+            const char *filename="libwsio.so";
+#endif
+            int length=snprintf(provider,sizeof provider,"%s/../lib/%s",canonical,filename);
+            if(length<0||(size_t)length>=sizeof provider)provider[0]=0;
+        }
+    }
+    /* Disk identity only: the parent runner must not initialize/dlopen a
+     * provider merely to collect benchmark metadata. */
+    (void)environment_file_fingerprint(provider,fingerprint);
+    set_string(L,environment,"wsio_binary_fingerprint",fingerprint);
     struct utsname system;
     if (!uname(&system)) {
         set_string(L, environment, "os", system.sysname);

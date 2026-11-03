@@ -1,0 +1,946 @@
+{
+  "system": "框架扩展系统",
+  "module": "动态纯C能力与wsio provider",
+  "description": "启动装载独立共享引擎；现有WS Lua/Task/MQ绑定保留宿主薄桥，不是actor module或任意Lua插件SPI。",
+  "entries": [
+    {
+      "id": "extension-descriptor",
+      "name": "WsExtensionV1",
+      "signature": "WsExtensionV1 { abi_major, struct_size, id, version, host_abi, lua_abi, capabilities, capability_count, dependencies, dependency_count }",
+      "category": "框架扩展 / C SDK",
+      "summary": "描述纯C框架能力provider及依赖。",
+      "description": [
+        "这是进程框架能力ABI，与原生actor module的WsNativeModuleV1以及静态luaopen类库分开。当前只提供纯C capability查询及wsio-v1现有host适配器；没有通用第三方Lua factory、Task await或任意ws.*注册SPI。",
+        "descriptor、数组、API表及函数地址由provider静态持有且不可变。ABI1允许descriptor追加尾字段，host只读取已知前缀；能力/依赖数组按各记录struct_size前进。不得借此改变既有字段布局。",
+        "entry只返回元数据；不得初始化VM、启动worker或调用host。动态装载器仍可能执行C/C++构造器，库是受信任原生代码，接口验证不是沙箱。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/ws_extension.h",
+      "params": [
+        {
+          "name": "abi_major",
+          "type": "uint32_t",
+          "required": true,
+          "description": "必须WS_EXTENSION_ABI_V1=1；破坏性布局变化需新major。"
+        },
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "描述符字节数，至少sizeof(WsExtensionV1)。"
+        },
+        {
+          "name": "id",
+          "type": "const char *",
+          "required": true,
+          "description": "provider标识，1..128字节，仅小写ASCII字母/数字/下划线/点/连字符。进程内同id仅接纳一个规范实现路径。"
+        },
+        {
+          "name": "version",
+          "type": "const char *",
+          "required": true,
+          "description": "1..128字节版本token，允许ASCII大小写字母/数字/下划线/点/连字符/+；宿主可要求精确匹配，不自动解释版本范围。"
+        },
+        {
+          "name": "host_abi",
+          "type": "uint32_t",
+          "required": true,
+          "description": "必须WS_EXTENSION_HOST_ABI_V1=1；不表示已实现Lua/调度插件SPI。"
+        },
+        {
+          "name": "lua_abi",
+          "type": "const char * | NULL",
+          "required": false,
+          "description": "NULL或空串表示无直接Lua ABI依赖；非空必须与requirements.lua_abi逐字相等。纯C wsio为NULL。",
+          "default": "NULL"
+        },
+        {
+          "name": "capabilities / capability_count",
+          "type": "const WsExtensionCapabilityV1 * / size_t",
+          "required": true,
+          "description": "非空数组，1..64项；每个能力id必须唯一。"
+        },
+        {
+          "name": "dependencies / dependency_count",
+          "type": "const WsExtensionDependencyV1 * / size_t",
+          "required": false,
+          "description": "0..64项；非零时数组非NULL，引用的provider/能力必须已接纳；不自动寻找或装载依赖。",
+          "default": "NULL / 0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "descriptor",
+          "type": "const WsExtensionV1 *",
+          "description": "由ws_extension_entry_v1返回的不可变借用对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_DESCRIPTOR_ABI / EXTENSION_HOST_ABI / EXTENSION_METADATA",
+          "description": "ABI、尺寸、标识、数量或元数据错误时拒绝，注册表保持原状态。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "static const WsExtensionV1 descriptor = {\n .abi_major=WS_EXTENSION_ABI_V1, .struct_size=sizeof(WsExtensionV1),\n .id=\"example\", .version=\"1.0.0\", .host_abi=WS_EXTENSION_HOST_ABI_V1,\n .capabilities=caps, .capability_count=1\n};"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-capability",
+      "name": "WsExtensionCapabilityV1",
+      "signature": "WsExtensionCapabilityV1 { struct_size, id, abi_major, abi_minor, api_size, api }",
+      "category": "框架扩展 / C SDK",
+      "summary": "发布一个版本化的只读C函数表。",
+      "description": [
+        "API具体参数、线程、资源所有权由该能力版本定义；不能把任意表强制转换成别的接口。API函数地址和所有不透明对象依赖provider存活。",
+        "数组记录struct_size至少当前类型尺寸，最多4096字节且满足该类型对齐；host按该尺寸定位下一项，以容纳未来尾部元数据。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/ws_extension.h",
+      "params": [
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "sizeof(WsExtensionCapabilityV1)或兼容追加后的记录尺寸，字节。"
+        },
+        {
+          "name": "id",
+          "type": "const char *",
+          "required": true,
+          "description": "1..128字节小写ASCII能力token，字符范围同provider id；如wsio.core。"
+        },
+        {
+          "name": "abi_major",
+          "type": "uint32_t",
+          "required": true,
+          "description": "正整数；query要求精确major。"
+        },
+        {
+          "name": "abi_minor",
+          "type": "uint32_t",
+          "required": true,
+          "description": "兼容性minor元数据；新增函数还需通过api_size/表内struct_size确认。"
+        },
+        {
+          "name": "api_size",
+          "type": "size_t",
+          "required": true,
+          "description": "API对象的有效字节数，必须>0。"
+        },
+        {
+          "name": "api",
+          "type": "const void *",
+          "required": true,
+          "description": "非NULL、只读进程寿命API表；不是所有权转移。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "api",
+          "type": "const void *",
+          "description": "query成功后返回同一借用表。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_CAPABILITY_METADATA / EXTENSION_CAPABILITY_DUPLICATE",
+          "description": "非法字段或同provider重复能力id导致整个provider拒绝。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "static const WsExtensionCapabilityV1 caps[] = {\n { sizeof(WsExtensionCapabilityV1), \"example.math\", 1, 0, sizeof(MathApi), &math_api }\n};"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-dependency",
+      "name": "WsExtensionDependencyV1",
+      "signature": "WsExtensionDependencyV1 { struct_size, provider_id, capability_id, abi_major, min_api_size }",
+      "category": "框架扩展 / C SDK",
+      "summary": "声明必须预先装载的能力依赖。",
+      "description": [
+        "仅查询已经接纳的provider，不解析磁盘依赖路径；调用方负责可信顺序装载。任何依赖失败都不注册当前provider。记录尺寸按能力记录同样规则验证。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/ws_extension.h",
+      "params": [
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "当前记录sizeof或兼容尾扩展尺寸，<=4096并满足对齐。"
+        },
+        {
+          "name": "provider_id",
+          "type": "const char *",
+          "required": true,
+          "description": "依赖provider id，1..128字节小写ASCII token。"
+        },
+        {
+          "name": "capability_id",
+          "type": "const char *",
+          "required": true,
+          "description": "依赖能力id，token范围相同。"
+        },
+        {
+          "name": "abi_major",
+          "type": "uint32_t",
+          "required": true,
+          "description": "要求的精确能力major，>0。"
+        },
+        {
+          "name": "min_api_size",
+          "type": "size_t",
+          "required": true,
+          "description": "要求的API最小字节数，>0。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted dependency",
+          "type": "borrowed capability",
+          "description": "只验证依赖，不额外创建引擎、VM或worker。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_DEPENDENCY_METADATA / EXTENSION_DEPENDENCY_MISSING / EXTENSION_CAPABILITY_*",
+          "description": "依赖声明无效、尚未加载或接口不匹配。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "static const WsExtensionDependencyV1 deps[] = {\n { sizeof(WsExtensionDependencyV1), \"wsio\", \"wsio.core\", 1, sizeof(WsIoApiV1) }\n};"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-entry",
+      "name": "ws_extension_entry_v1",
+      "signature": "const WsExtensionV1 *ws_extension_entry_v1(void);",
+      "category": "框架扩展 / C SDK",
+      "summary": "动态库唯一约定的descriptor入口。",
+      "description": [
+        "使用C linkage和WS_EXTENSION_EXPORT导出，返回只读静态descriptor。普通check/build、SDK索引和WS语言检查不调用它。",
+        "共享core函数默认隐藏；wsio额外导出ws_io_get_api_v1。不要依靠主程序全局导出私有WS符号，也不要在扩展里链接另一份Lua。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/ws_extension.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "descriptor",
+          "type": "const WsExtensionV1 *",
+          "description": "非NULL进程寿命静态元数据，不得返回栈上对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_ENTRY_MISSING / EXTENSION_DESCRIPTOR_ABI",
+          "description": "缺入口、返回NULL或不兼容descriptor时拒绝。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "WS_EXTENSION_EXPORT const WsExtensionV1 *ws_extension_entry_v1(void) {\n return &descriptor;\n}"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-requirements",
+      "name": "WsExtensionRequirements",
+      "signature": "WsExtensionRequirements { id, version, lua_abi, validate, validation_context }",
+      "category": "框架扩展 / C SDK",
+      "summary": "设置宿主装载校验，不提供Lua绑定权限。",
+      "description": [
+        "未指定expected id/version时接受任意合法provider；wsio宿主明确要求id=wsio、version=1.0.0。校验回调在common metadata验证之后、canonical注册之前执行；失败不会占据该provider id。",
+        "validate只能读取/query候选表，不得执行能力、初始化资源或递归加载provider。context仅在此次load期间借用，不被provider保留。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "id / version",
+          "type": "const char * | NULL",
+          "required": false,
+          "description": "可选精确标识/版本要求；NULL不限制。",
+          "default": "NULL / NULL"
+        },
+        {
+          "name": "lua_abi",
+          "type": "const char * | NULL",
+          "required": false,
+          "description": "descriptor直接依赖Lua时要求逐字匹配；NULL不能接纳非空Lua ABI声明。",
+          "default": "NULL"
+        },
+        {
+          "name": "validate",
+          "type": "int (*)(const WsExtensionProvider *, void *, char *, size_t)",
+          "required": false,
+          "description": "可选API特定校验，返回1接纳、0拒绝；候选provider可调用ws_extension_query。error可写失败原因。",
+          "default": "NULL"
+        },
+        {
+          "name": "validation_context",
+          "type": "void *",
+          "required": false,
+          "description": "传给validate的借用上下文，不跨出load调用。",
+          "default": "NULL"
+        }
+      ],
+      "returns": [
+        {
+          "name": "validation",
+          "type": "1 / 0",
+          "description": "成功继续canonical注册；失败由load返回NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_PROVIDER_MISMATCH / EXTENSION_LUA_ABI / EXTENSION_API_REJECTED",
+          "description": "精确要求不符、Lua ABI不匹配或API校验失败；回调写入的具体EXTENSION_WSIO_*错误会保留。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "WsExtensionRequirements wanted={.id=\"example\",.version=\"1.0.0\"};"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-load",
+      "name": "ws_extension_load",
+      "signature": "const WsExtensionProvider *ws_extension_load(const char *path, const WsExtensionRequirements *requirements, char *error, size_t capacity);",
+      "category": "框架扩展 / C SDK",
+      "summary": "显式加载受信任能力库并登记canonical provider。",
+      "description": [
+        "path必须可realpath为现存regular文件；允许部署中的版本化库软链接。使用RTLD_NOW|RTLD_LOCAL，不搜索项目目录，不读取环境变量，不调用shell。",
+        "线程安全。入口及回调验证在注册前完成；同id同规范路径和版本返回已接纳对象，不同路径或版本报冲突。能力信息复制为宿主只读元数据，函数表由库静态持有。",
+        "已接纳句柄驻留至进程退出，无release/dlclose/热卸载接口。不同Runtime共用同一API实现，但各自创建pool/reactor状态。被拒绝或重复的额外dlopen引用会释放。",
+        "C入口或构造器是受信任原生代码，Lua预算/指令hook不能隔离其崩溃或阻塞。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "共享库显式路径；不是module名字，路径由可信宿主选择。"
+        },
+        {
+          "name": "requirements",
+          "type": "const WsExtensionRequirements * | NULL",
+          "required": false,
+          "description": "可选宿主要求及API校验回调；NULL只做通用ABI检查。",
+          "default": "NULL"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": false,
+          "description": "调用方错误缓冲；capacity=0时不访问。",
+          "default": "NULL（capacity=0）"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": false,
+          "description": "error容量，单位字节；0禁止写入，正数含末尾NUL空间。",
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "provider",
+          "type": "const WsExtensionProvider * | NULL",
+          "description": "成功借用进程寿命不透明句柄；调用方不得free。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_* / NULL",
+          "description": "失败返回NULL并在capacity>0时写入截断、NUL结尾的error；不yield，不抛Lua错误。error缓冲区在capacity>0时必须有效。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "char error[1024];\nWsExtensionRequirements wanted={.id=\"example\",.version=\"1.0.0\"};\nconst WsExtensionProvider *p=ws_extension_load(\"/opt/ws/lib/libexample.so\",&wanted,error,sizeof error);\nif(!p) { fprintf(stderr,\"%s\\n\",error); return 1; }"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-query",
+      "name": "ws_extension_query",
+      "signature": "const void *ws_extension_query(const WsExtensionProvider *provider, const char *capability, uint32_t abi_major, size_t min_api_size, char *error, size_t capacity);",
+      "category": "框架扩展 / C SDK",
+      "summary": "查询兼容能力表，不执行表中函数。",
+      "description": [
+        "只读、无分配、无Lua、无文件IO、不yield。精确major匹配且实际api_size>=min_api_size才返回表；minor字段不替代必要的表尺寸检查。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "provider",
+          "type": "const WsExtensionProvider * | NULL",
+          "required": true,
+          "description": "借用已接纳的进程级provider；NULL按未知处理，不释放，不跨进程使用。"
+        },
+        {
+          "name": "capability",
+          "type": "const char * | NULL",
+          "required": true,
+          "description": "能力标识，逐字匹配；NULL按缺失。"
+        },
+        {
+          "name": "abi_major",
+          "type": "uint32_t",
+          "required": true,
+          "description": "要求的精确major。"
+        },
+        {
+          "name": "min_api_size",
+          "type": "size_t",
+          "required": true,
+          "description": "宿主使用字段所需的最小字节数；0允许任意非空API。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": false,
+          "description": "调用方错误缓冲；capacity=0时不访问。",
+          "default": "NULL（capacity=0）"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": false,
+          "description": "error容量，单位字节；0禁止写入，正数含末尾NUL空间。",
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "api",
+          "type": "const void * | NULL",
+          "description": "只读借用表，进程寿命有效。须按已匹配的具体API类型转换。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_CAPABILITY_MISSING / EXTENSION_CAPABILITY_ABI / EXTENSION_CAPABILITY_SIZE",
+          "description": "provider或能力不存在、major不符或尺寸不足；返回NULL。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const MathApi *math=ws_extension_query(p,\"example.math\",1,sizeof(MathApi),error,sizeof error);\nif(!math) return 1;\nprintf(\"%d\\n\",math->add(19,23));"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-provider-id",
+      "name": "ws_extension_provider_id",
+      "signature": "const char *ws_extension_provider_id(const WsExtensionProvider *provider);",
+      "category": "框架扩展 / C SDK",
+      "summary": "读取已接纳provider的标识。",
+      "description": [
+        "只读、无分配，不执行扩展；返回宿主持有的NUL结尾借用字符串。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "provider",
+          "type": "const WsExtensionProvider * | NULL",
+          "required": true,
+          "description": "借用已接纳的进程级provider；NULL按未知处理，不释放，不跨进程使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "id",
+          "type": "const char * | NULL",
+          "description": "进程寿命有效；provider=NULL返回NULL，禁止free或修改。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL provider",
+          "description": "返回NULL，不写日志、不抛错误。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const char *value=ws_extension_provider_id(p);\nif(value) puts(value);"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-provider-version",
+      "name": "ws_extension_provider_version",
+      "signature": "const char *ws_extension_provider_version(const WsExtensionProvider *provider);",
+      "category": "框架扩展 / C SDK",
+      "summary": "读取已接纳provider的版本。",
+      "description": [
+        "只读、无分配，不执行扩展；返回宿主持有的NUL结尾借用字符串。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "provider",
+          "type": "const WsExtensionProvider * | NULL",
+          "required": true,
+          "description": "借用已接纳的进程级provider；NULL按未知处理，不释放，不跨进程使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "version",
+          "type": "const char * | NULL",
+          "description": "进程寿命有效；provider=NULL返回NULL，禁止free或修改。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL provider",
+          "description": "返回NULL，不写日志、不抛错误。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const char *value=ws_extension_provider_version(p);\nif(value) puts(value);"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-provider-path",
+      "name": "ws_extension_provider_path",
+      "signature": "const char *ws_extension_provider_path(const WsExtensionProvider *provider);",
+      "category": "框架扩展 / C SDK",
+      "summary": "读取已接纳provider的规范库路径。",
+      "description": [
+        "只读、无分配，不执行扩展；返回宿主持有的NUL结尾借用字符串。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [
+        {
+          "name": "provider",
+          "type": "const WsExtensionProvider * | NULL",
+          "required": true,
+          "description": "借用已接纳的进程级provider；NULL按未知处理，不释放，不跨进程使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "path",
+          "type": "const char * | NULL",
+          "description": "进程寿命有效；provider=NULL返回NULL，禁止free或修改。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL provider",
+          "description": "返回NULL，不写日志、不抛错误。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const char *value=ws_extension_provider_path(p);\nif(value) puts(value);"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "io-initialize",
+      "name": "ws_io_initialize",
+      "signature": "int ws_io_initialize(char *error, size_t capacity);",
+      "category": "框架扩展 / C SDK",
+      "summary": "按可执行文件位置初始化必需的wsio provider。",
+      "description": [
+        "生产/测试Runtime必须在任何buf/net/reactor core调用前完成。Linux通过/proc/self/exe、macOS通过_NSGetExecutablePath取得实际可执行文件，再定位../lib/libwsio.so或libwsio.dylib；不依赖cwd或环境变量。",
+        "要求provider wsio、版本1.0.0、capability wsio.core ABI1，校验完整WsIoApiV1尺寸、各公开C结构布局、指针宽度及全部函数非NULL。失败没有静态回退。",
+        "初始化成功后线程安全地发布同一只读API；后续Runtime复用。check/build与ws --version不必加载库。默认位置当前仅实现Linux/macOS。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/io_dispatch.h",
+      "params": [
+        {
+          "name": "error",
+          "type": "char *",
+          "required": false,
+          "description": "调用方错误缓冲；capacity=0时不访问。",
+          "default": "NULL（capacity=0）"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": false,
+          "description": "error容量，单位字节；0禁止写入，正数含末尾NUL空间。",
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted",
+          "type": "int",
+          "description": "1成功，0失败；capacity>0时error保留具体原因。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_EXECUTABLE_PATH / EXTENSION_LIBRARY_PATH / EXTENSION_PLATFORM / EXTENSION_*",
+          "description": "定位失败、库缺失、平台未实现、ABI或API不匹配。正常Runtime在core调用前报告并退出，不使用旧实现。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "char error[1024];\nif(!ws_io_initialize(error,sizeof error)){fprintf(stderr,\"%s\\n\",error);return 1;}\nWsBufLimits limits; ws_buf_limits_default(&limits);"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "io-initialize-at",
+      "name": "ws_io_initialize_at",
+      "signature": "int ws_io_initialize_at(const char *path, char *error, size_t capacity);",
+      "category": "框架扩展 / C SDK",
+      "summary": "由C宿主或测试明确选择wsio共享库路径。",
+      "description": [
+        "与默认初始化使用同一canonical provider注册及完整API校验；调用不创建pool/VM/socket。坏API在注册前拒绝，因此同一进程后续仍可装载正确实现。成功后不支持切换到另一实现路径或卸载。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/io_dispatch.h",
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "可信显式regular共享库路径；可为相对路径，按本次C调用cwd解释，区别于默认初始化。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": false,
+          "description": "调用方错误缓冲；capacity=0时不访问。",
+          "default": "NULL（capacity=0）"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": false,
+          "description": "error容量，单位字节；0禁止写入，正数含末尾NUL空间。",
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted",
+          "type": "int",
+          "description": "1成功，0失败；成功只发布API，不自动调用引擎功能。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_WSIO_ABI / EXTENSION_WSIO_LAYOUT / EXTENSION_WSIO_FUNCTION / EXTENSION_*",
+          "description": "表版本/布局/必需函数不符或通用装载失败。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "if(!ws_io_initialize_at(\"/opt/ws/lib/libwsio.so\",error,sizeof error)) return 1;"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "io-api",
+      "name": "ws_io_api",
+      "signature": "const WsIoApiV1 *ws_io_api(void);",
+      "category": "框架扩展 / C SDK",
+      "summary": "取得已经初始化的canonical wsio函数表。",
+      "description": [
+        "无分配、不执行装载、不yield；每个ws_buf/ws_net/ws_reactor宿主转发函数使用这张表。必须先initialize成功。失败初始化期间，NULL对象的retain/release/close/destroy等明确生命周期no-op仍可调用；不借此运行core或提供静态回退。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/io_dispatch.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "api",
+          "type": "const WsIoApiV1 *",
+          "description": "只读进程寿命表，不能free或替换。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_NOT_INITIALIZED",
+          "description": "未初始化时属于C宿主编程错误，打印原因并abort；业务Runtime先显式initialize，避免进入该路径。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const WsIoApiV1 *api=ws_io_api();\nWsBufLimits limits; api->ws_buf_limits_default(&limits);"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "io-api-v1",
+      "name": "WsIoApiV1",
+      "signature": "WsIoApiV1 { abi_major, struct_size, version, pointer_bits, buf_limits_size, buf_stats_size, net_limits_size, net_address_size, net_error_size, net_stats_size, reactor_event_size, ws_buf_*/ws_net_*/ws_reactor_* }",
+      "category": "框架扩展 / C SDK",
+      "summary": "wsio纯C引擎的版本化函数表及布局证明。",
+      "description": [
+        "函数清单的规范来源是clib/wsio/include/wsio/api.def。现有函数签名、owner/线程、预算、零拷贝及取消语义沿用对应C接口文档；表转发不改变这些约定。",
+        "API只使用公开纯C类型，无Lua/Runtime/Task/Module私有布局。shared library隐藏core直接符号，通过表调用；可选静态.a供独立C测试/使用，不被WS用作动态失败回退。",
+        "对象与函数表不可混用；一个进程的WS实例通过同一provider创建各自pool，跨VM pins/网络发送仍共享各自Runtime的canonical pool。所有provider句柄必须活到最后一个pool/owner/pin/op/回调结束，本实现直接驻留到进程退出。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/api.h",
+      "params": [
+        {
+          "name": "abi_major / struct_size / version",
+          "type": "uint32_t / size_t / const char *",
+          "required": true,
+          "description": "当前1、至少sizeof(WsIoApiV1)、1.0.0；新增尾函数需更大struct_size，破坏性参数/布局变化升major。"
+        },
+        {
+          "name": "pointer_bits",
+          "type": "uint32_t",
+          "required": true,
+          "description": "必须等于sizeof(void*)*CHAR_BIT。"
+        },
+        {
+          "name": "*_size",
+          "type": "size_t",
+          "required": true,
+          "description": "各字段分别等于sizeof对应WsBufLimits/WsBufStats/WsNetLimits/WsNetAddress/WsNetError/WsNetStats/WsReactorEvent)，字节，任一不符拒绝。"
+        },
+        {
+          "name": "function fields",
+          "type": "versioned C function pointers",
+          "required": true,
+          "description": "api.def全部必需指针非NULL；所有资源只能通过所属表操作/释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "table",
+          "type": "const WsIoApiV1 *",
+          "description": "由query或ws_io_get_api_v1借用，调用方不得直接修改、free或跨库混用对象。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "EXTENSION_WSIO_ABI / EXTENSION_WSIO_LAYOUT / EXTENSION_WSIO_FUNCTION",
+          "description": "host在发布前验证不兼容布局、尺寸、版本及缺失函数。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const WsIoApiV1 *io=ws_extension_query(p,\"wsio.core\",WS_IO_ABI_V1,sizeof(WsIoApiV1),error,sizeof error);\n/* 必须额外核对表内布局与函数；宿主通常直接调用ws_io_initialize。 */"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "io-get-api-v1",
+      "name": "ws_io_get_api_v1",
+      "signature": "const WsIoApiV1 *ws_io_get_api_v1(void);",
+      "category": "框架扩展 / C SDK",
+      "summary": "从wsio库实例直接借用静态API表。",
+      "description": [
+        "由共享库导出或独立静态core客户端链接；不分配、不读盘、不启动线程、不接触Lua、不初始化任何pool。此函数不等于宿主ws_io_api，也不执行宿主ABI验证。",
+        "独立动态C客户端应保持library handle存活，并先验证ABI、struct_size及布局后调用表。WS服务应使用framework manager和ws_io_initialize，不能额外装载第二套provider混合对象。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/api.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "api",
+          "type": "const WsIoApiV1 *",
+          "description": "非NULL、借用当前库实例的静态表；库卸载后指针和函数都失效。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "caller validation failure",
+          "description": "查询本身不报告失败；ABI/布局验证由使用者负责。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "#include \"wsio/api.h\"\nconst WsIoApiV1 *io=ws_io_get_api_v1();\nif(io->abi_major!=WS_IO_ABI_V1 || io->struct_size<sizeof *io) return 1;\n/* 再检查pointer_bits和各*_size，保持库实例存活。 */"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-type-wsextensionprovider",
+      "name": "WsExtensionProvider",
+      "signature": "typedef struct WsExtensionProvider WsExtensionProvider;",
+      "category": "框架扩展 / C SDK",
+      "summary": "宿主登记的进程寿命不透明provider句柄。",
+      "description": [
+        "由ws_extension_load借用返回，宿主保存规范路径、复制的标识/能力元数据和驻留库引用。不可按私有布局解引用、free或跨进程传输；没有卸载接口。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/loader.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "borrowed value",
+          "type": "WsExtensionProvider",
+          "description": "遵守provider进程寿命与不可变descriptor约定，不发生Lua调用或所有权转移。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid native pointer / ABI",
+          "description": "调用者必须先通过装载与ABI验证；无效原生地址不提供内存隔离或自动恢复保证。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "const WsExtensionProvider *provider=ws_extension_load(path,NULL,error,sizeof error);\nif(!provider) return 1;"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    },
+    {
+      "id": "extension-type-wsextensionentryv1",
+      "name": "WsExtensionEntryV1",
+      "signature": "typedef const WsExtensionV1 *(*WsExtensionEntryV1)(void);",
+      "category": "框架扩展 / C SDK",
+      "summary": "共享库descriptor入口的C函数指针类型。",
+      "description": [
+        "manager只通过dlsym查找固定ws_extension_entry_v1，并按该签名调用。函数须返回静态只读descriptor，不能返回栈地址或执行VM/资源初始化；不向其传入私有host结构。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/extension/ws_extension.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "borrowed value",
+          "type": "WsExtensionEntryV1",
+          "description": "遵守provider进程寿命与不可变descriptor约定，不发生Lua调用或所有权转移。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "invalid native pointer / ABI",
+          "description": "调用者必须先通过装载与ABI验证；无效原生地址不提供内存隔离或自动恢复保证。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C用法",
+          "language": "c",
+          "code": "WS_EXTENSION_EXPORT const WsExtensionV1 *ws_extension_entry_v1(void) { return &descriptor; }"
+        }
+      ],
+      "notes": [
+        "本项属于已实现的C宿主/框架扩展接口，不是WS业务代码可直接调用的Lua API。"
+      ]
+    }
+  ]
+}

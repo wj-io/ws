@@ -1,11 +1,12 @@
 # 独立 WS 脚本
 
 ```sh
+WS=$(make -s print-ws-path)
 make
-build/bin/ws run examples/scripts/hello.ws -- Alice
+"$WS" run examples/scripts/hello.ws -- Alice
 # Hello, Alice
-build/bin/ws gen --project examples/scripts --list --json
-build/bin/ws gen --project examples/scripts
+"$WS" gen --project examples/scripts --list --json
+"$WS" gen --project examples/scripts
 # Hello, generated
 ```
 

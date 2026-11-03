@@ -5,8 +5,9 @@
 在仓库根目录运行：
 
 ```sh
-build/bin/ws build --project examples/network/modules --out build/examples/network
-build/bin/ws examples/network/runtime.ws
+WS=$(make -s print-ws-path)
+"$WS" build --project examples/network/modules --out build/examples/network
+"$WS" examples/network/runtime.ws
 ```
 
 成功输出 `NETWORK_EXAMPLE_OK` 及实际后端（macOS `kqueue`、Linux `epoll`）。所有网络副作用位于 `init`/框架子任务；业务不持有原生 fd、不直接加载生成 Lua。数字 IP 不执行 DNS。

@@ -3,7 +3,7 @@ static _Thread_local Runtime *observed_runtime;
 static const char observed_coroutines_key;
 
 static void runtime_diagnostic_enter(Runtime *rt, lua_State *co) {
-    if (!rt->monitor && !rt->profiler && !rt->debugger) return;
+    if (!rt->monitor && !rt->profiler && !rt->debugger && !rt->admin_running) return;
     observed_runtime = rt;
     if (rt->diagnostic_depth < 128) rt->diagnostic_stack[rt->diagnostic_depth++] = co;
     if (rt->profiler) ws_profiler_resume(rt->profiler, co);
@@ -22,6 +22,11 @@ static const char *runtime_profile_source(void *context, const char *tag) {
 static void runtime_diagnostic_hook(lua_State *L, lua_Debug *event) {
     Runtime *rt = observed_runtime;
     if (!rt) return;
+    if (admin_hook(rt, L, event)) return;
+    if (!rt->monitor && !rt->profiler && !rt->debugger && !rt->admin_running) {
+        lua_sethook(L, NULL, 0, 0);
+        return;
+    }
     if (rt->profiler) ws_profiler_hook(rt->profiler, L, event);
     /* The collector's hook has returned before polling can retire it. */
     if (rt->monitor) runtime_monitor_poll(rt);
@@ -31,6 +36,11 @@ static void runtime_diagnostic_hook(lua_State *L, lua_Debug *event) {
 static void runtime_set_diagnostic_hook(Runtime *rt, lua_State *co) {
     int mask = rt->profiler ? ws_profiler_hook_mask(rt->profiler) : 0;
     int count = rt->profiler ? ws_profiler_hook_count(rt->profiler) : 0;
+    int admin_count = admin_hook_count(rt, co);
+    if (admin_count) {
+        mask |= LUA_MASKCOUNT;
+        if (!count || count > admin_count) count = admin_count;
+    }
     if (rt->debugger) {
         mask |= ws_debugger_hook_mask(rt->debugger);
         int debug_count = ws_debugger_hook_count(rt->debugger);
@@ -45,7 +55,7 @@ static void runtime_set_diagnostic_hook(Runtime *rt, lua_State *co) {
 
 static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id) {
     Runtime *rt = m->rt;
-    if (!rt->monitor && !rt->profiler && !rt->debugger) return;
+    if (!rt->monitor && !rt->profiler && !rt->debugger && !admin_hook_count(rt, co)) return;
     lua_rawgetp(caller, LUA_REGISTRYINDEX, &observed_coroutines_key);
     if (!lua_istable(caller, -1)) {
         lua_pop(caller, 1);

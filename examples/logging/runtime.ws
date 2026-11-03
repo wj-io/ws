@@ -1,5 +1,5 @@
 -- Run from the repository root after make:
--- build/bin/ws examples/logging/runtime.ws
+-- "$(make -s print-ws-path)" examples/logging/runtime.ws
 return {
     source_root = "../../build/examples/logging/current",
     modules = {

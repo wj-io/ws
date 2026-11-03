@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { runCompiler, inside } = require('./compiler');
+const { runCompiler, inside, defaultWorkspaceBinary } = require('./compiler');
 
 function utf16Column(text, line, byteColumn) {
     const value = text.split(/\r?\n/)[line - 1] || '';
@@ -25,6 +25,23 @@ function createController(vscode, runner = runCompiler, sdkRoot) {
     const jobs = new Map();
     const groups = new Map();
     let disposed = false;
+
+    function workspaceExecutable(configuration) {
+        if (!vscode.workspace.isTrusted) throw new Error('Trust this workspace before selecting its WS executable');
+        const program = configuration?.wsProgram;
+        const document = vscode.window.activeTextEditor?.document;
+        const folders = vscode.workspace.workspaceFolders || [];
+        const scoped = typeof program === 'string' && /^\$\{workspaceFolder:([^}]+)\}(?:[\\/]|$)/.exec(program);
+        const absolute = typeof program === 'string' && path.isAbsolute(program);
+        const selected = scoped ? folders.find(folder => folder.name === scoped[1]) :
+            absolute ? vscode.workspace.getWorkspaceFolder(vscode.Uri.file(program)) : undefined;
+        // Command variables receive the original, unsubstituted launch object.
+        // Do not silently borrow another root's binary for an ambiguous launch.
+        if (program && folders.length > 1 && !selected) throw new Error('A multi-root WS launch needs a scoped ${workspaceFolder:NAME} in wsProgram or an explicit wsExecutable');
+        const folder = selected || (document && vscode.workspace.getWorkspaceFolder(document.uri)) || folders[0];
+        if (!folder || folder.uri.scheme !== 'file') throw new Error('Open a local workspace folder to select its WS executable');
+        return defaultWorkspaceBinary(folder.uri.fsPath);
+    }
 
     function refreshDiagnostics() {
         diagnostics.clear();
@@ -211,6 +228,7 @@ function createController(vscode, runner = runCompiler, sdkRoot) {
     }
 
     const subscriptions = [diagnostics, output, generatorOutput,
+        vscode.commands.registerCommand('wsLanguage.defaultExecutable', workspaceExecutable),
         vscode.commands.registerCommand('wsLanguage.check', check),
         vscode.commands.registerCommand('wsLanguage.build', build),
         vscode.commands.registerCommand('wsLanguage.runCurrentGenerator', () => generate(true)),

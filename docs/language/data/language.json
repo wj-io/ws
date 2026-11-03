@@ -1,6 +1,5 @@
 {
   "format_version": 1,
-  "version": "0.1.0",
   "entries": [
     {
       "id": "language-foundation",
@@ -41,8 +40,8 @@
       "description": [
         "可达.ws实现编译为同相对路径的.lua及.lua.wsmap，后者保存原始WS快照/行映射；例如app/main.ws对应app/main.lua和app/main.lua.wsmap。package.wd保留为运行时目录元数据。",
         ".wd 是唯一的声明后缀，可用于复用 record、enum、类型别名，以及描述已存在的 SDK/原生绑定接口。它不生成 Lua，也不作为业务模块执行。旧 .d.ws 不兼容接收，编译器会明确要求更名为 .wd。",
-        "项目的值导入必须有实际 .ws 实现，不能用声明文件掩盖实现中的类型错误；只有受信任的内置 SDK 声明代表已注册的原生或框架实现。项目 .wd 可以通过 local type T = require(...) 做仅类型导入。",
-        ".wd 不是 C FFI 实现。C 库还需要已注册的 binding、匹配的目标 ABI 和受控加载能力；单独写一个 .wd 不能让任意 .so 运行。当前 CLI/业务 SDK 只提供固定内置原生模块，没有通用外部库加载或配置机制。已有内部 C native-resolver 接点 ws_loader_set_native，仍须宿主实现适配；声明不会自动注册或加载原生库。",
+        "项目的值导入必须有实际.ws实现，不能用声明文件掩盖实现中的类型错误。内置SDK及lualib/library.json可信catalog登记的扩展声明可代表已注册实现；项目.wd仍只能通过local type做类型导入。",
+        ".wd不是C FFI实现。当前VM直接调用的类库在lualib中显式注册：C标准luaopen_*入口静态链接，WS实现严格检查并嵌入，Lua兼容源码解析后嵌入；声明自动汇总进SDK/VSIX。具名native module另用版本化host函数表，在独立VM/MQ实例中运行，ws native export生成.wd/typed RPC代理/schema。普通check/build不调用类库入口或装载原生module；任意C ABI FFI和在线C卸载未提供。",
         "编译器先捕获源文件，再解析依赖；一次编译的检查和生成使用同一个捕获内容。整个可达图有语法、类型或 WS 规则错误时不返回可发布代码。独立 .wd 可作为 check 入口，不能作为 build 的可执行入口。",
         "保留名称package.wd例外：它是目录归属元数据，使用return {module=\"name\"}或return {public=true}的受限字面量语法，不是普通类型声明；不能require或作为执行入口。旧package.lua必须迁移。*.test.ws与*.gen.ws分别为测试和生成工具入口。"
       ],
@@ -113,6 +112,45 @@
       ],
       "sources": [
         "https://github.com/teal-language/tl/blob/28b9e8148adf3aaec029c753c96034adcfd86c6b/docs/src/grammar.md"
+      ]
+    },
+    {
+      "id": "language-documentation-comments",
+      "title": "EmmyLua风格的文档注释",
+      "section": "语言基础",
+      "status": "implemented",
+      "summary": "使用连续---与---@标签说明函数、参数、返回值和类型，供编辑器展示与导航。",
+      "description": [
+        "文档块由紧邻声明的连续---行组成，中间不留空行。普通说明使用--，文档标签使用---@param等形式，生成指令仍为--ws:gen。字符串、长注释或普通--中的伪标签不会附着到声明。",
+        "函数使用@param name TYPE @说明、@return TYPE @说明、@vararg TYPE @说明；类型与字段使用@class、@field、@type、@alias。描述前的@可明确区分类型与说明；类型文本可包含联合、数组、可空、table<K,V>和fun(...)。",
+        "解析器还保留@generic、@overload、@see、@deprecated、@private、@protected、@public、@async和@nodiscard。泛型/重载标记属于文档元数据，不表示已实现注释驱动的实例化、重载选择或效果检查。",
+        "WS源码中的函数签名、record/type、<T>泛型仍是编译契约，显式类型优先。文档注释补充编辑器信息，不替代类型声明、不改变执行行为，也不会把EmmyLua类型语法加入WS类型检查器。",
+        "公开函数、方法、类型和字段需要摘要与参数/返回值说明；涉及单位、范围、nil、错误、yield、资源所有权和释放时机时写明约定。@field private等可见性标签是文档，不替代package.wd的module/public隔离。",
+        "插件提供wsdoc、wsdocfunction、wsdocclass、wsdocparam、wsdocreturn、wsdoctype和wsdocgeneric片段。真实---文档行按Enter续写---；普通--和--ws:gen不触发该规则。"
+      ],
+      "examples": [
+        {
+          "title": "函数摘要、参数及返回值",
+          "language": "ws",
+          "expect": "pass",
+          "code": "--- 为指定名称生成问候语。\n---@param name string @用于显示的名称。\n---@return string @问候语。\nlocal function greet(name: string): string\n   return \"Hello, \" .. name\nend\n\nreturn {greet=greet}"
+        },
+        {
+          "title": "记录与字段保持真实WS声明",
+          "language": "ws",
+          "expect": "pass",
+          "code": "--- 导航示例的用户。\n---@class User\n---@field id integer @用户编号。\n---@field name string @显示名称。\nlocal record User\n   id: integer\n   name: string\nend\n\n--- 创建一个用户。\n---@param id integer @用户编号。\n---@param name string @显示名称。\n---@return User @新的记录。\nlocal function create_user(id: integer, name: string): User\n   return {id=id, name=name}\nend\n\nreturn {create_user=create_user}"
+        }
+      ],
+      "notes": [
+        "空白行会断开文档与后续声明；未识别的动态类型不能仅凭注释被当作完整编译保证。",
+        "EmmyLua与LuaLS存在不同扩展标签，当前支持范围以上述实用标签为准，不承诺完整兼容其它分析器。"
+      ],
+      "sources": [
+        "https://emmylua.github.io/annotations/param.html",
+        "https://emmylua.github.io/annotations/return.html",
+        "https://emmylua.github.io/annotations/class.html",
+        "https://emmylua.github.io/annotations/field.html"
       ]
     },
     {
@@ -606,7 +644,7 @@
       "status": "implemented",
       "summary": "继续使用 Lua 协程及 WS 托管任务，不新增第二套协程或 Go 风格 chan。",
       "description": [
-        "module 内直接函数调用；跨 module 使用 ws.module.call/send，通过 MQ 复制受支持的数据。每个 module 实例仍是独立 Lua VM。",
+        "module 内直接函数调用；跨 module 使用 ws.module.call/send，通过 MQ 传递受支持的数据。每个 module 实例仍是独立 Lua VM；普通值按 codec 编解码复制，ByteBuf 则保留不可变 pin，并在接收 VM 建立共享底层字节的只读视图，不复制字节负载。发送方后续修改使用写时复制（COW），双方包装独立释放并分别受资源预算约束。",
         "module.sleep/call 会挂起当前托管任务；spawn_child 创建当前 VM 内的子任务。使用这些能力需要处于框架允许的任务阶段，不能在源码加载顶层产生业务副作用。",
         "编译器检查函数参数、API 名称和已声明的选项类型，不执行完整的 effect/yield 分析，也不证明不会死锁、超时、饥饿或触发 MQ 背压。"
       ],
@@ -682,7 +720,7 @@
       "summary": "原始.ws与构建代一起封存，统一WS Language插件提供WS行断点、单步、捕获源码和只读变量。",
       "description": [
         "每个生成实现带.lua.wsmap二进制WSMP1，记录原始WS路径/完整字节、生成Lua SHA-256、生成行到WS行及source/compiler绑定区间。加载器校验并捕获后，显示来源使用该不可变版本，不重新读取当前磁盘WS。",
-        "source_map_kind=ws-source-map-v1。未知行用0表示，不猜测第1行；没有映射的纯类型行不自动移位。局部变量和表有界只读查看，编译器临时绑定依据明确来源过滤，保留同名用户变量；不执行__index、__tostring或任意evaluate。",
+        "source_map_kind=ws-source-map-v1。未知行用0表示，不猜测第1行；没有映射的纯类型行不自动移位。局部变量和表有界只读查看，编译器临时绑定依据明确来源过滤，保留同名用户变量；DAP变量查看不执行__index、__tostring，也不支持任意表达式evaluate。Telnet管理终端的exec是独立的目标VM任务能力。",
         "安装一个WS Language VSIX即可同时获得语言工具和type=ws调试。launch可先build业务再拥有一个子进程；attach共享本机监听，多个外部ws独立连接。停止launch会话终止其子进程，分离外部attach只恢复与断开对应进程。",
         "运行配置runtime.ws与测试清单ws.tests.ws使用可信控制面单文件profile，保留stdlib和lax边界；业务模块仍走严格check/build。生产配置的loadfile/dofile/require继续禁止.test.ws/_test.lua与ws.test，缓存和preload不能绕过。"
       ],
@@ -690,17 +728,17 @@
         {
           "title": "构建WS示例和统一VSIX",
           "language": "sh",
-          "code": "make examples vscode-extension\n# Install build/extensions/ws-language-0.1.0.vsix\n# Open examples/debugging/modules/demo/main.ws and set a mapped line breakpoint."
+          "code": "WS_VERSION=$(make -s print-version)\nBUILD_DIR=$(make -s print-build-dir)\nmake examples vscode-extension\n# Install \"$BUILD_DIR/extensions/ws-language-$WS_VERSION.vsix\"\n# Open examples/debugging/modules/demo/main.ws and set a mapped line breakpoint."
         },
         {
           "title": "一个WS launch会话",
           "language": "json",
-          "code": "{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS demo\",\"wsExecutable\":\"${workspaceFolder}/build/bin/ws\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}"
+          "code": "{\"type\":\"ws\",\"request\":\"launch\",\"name\":\"WS demo\",\"wsExecutable\":\"${command:wsLanguage.defaultExecutable}\",\"wsProgram\":\"${workspaceFolder}/examples/debugging/runtime.ws\",\"cwd\":\"${workspaceFolder}\",\"project\":\"${workspaceFolder}/examples/debugging/modules\",\"buildOutput\":\"${workspaceFolder}/build/examples/debugging\"}"
         }
       ],
       "notes": [
         "来源显示不授予导入权限；原始.ws入口根据真实map定位实现，不是直接改后缀。",
-        "当前支持行与绑定区间，不承诺完整列级/表达式映射、任意求值、写变量或活栈热更新。",
+        "当前支持行与绑定区间；DAP调试尚不支持任意表达式求值或写变量，不承诺完整列级/表达式映射或活栈热更新。",
         "稳定ScriptID/FunctionID/VarID和持久Cell热更新协议仍为后续设计。",
         "WS日志上下文已映射原文件/行；profiler图表目前仍显示生成代码位置，完整采集/报告来源映射继续演进。"
       ],
@@ -744,7 +782,7 @@
         "已前移：已知依赖是否存在、导入路径歧义、package.wd 语法及私有包隔离、生产测试禁令、业务缺失全局、宏禁令、API 参数类型和参数数量、record 字段拼写，以及日志等级、当前消息协议等有限枚举值。",
         "部分可检查：配置选项结构、RPC 顶层参数类别和函数返回形状。动态变参的日志键值配对、conf.load 分段配对、record 必填与空值并未得到完整证明；table 嵌套内容仍需运行时验证。",
         "保留运行时：实际 VM 归属、实例存在与路由选择、MQ 容量和背压、超时及 yield 阶段、codec 环/深度/大小、共享发布权限与版本 CAS、租约释放、文件变化、故障恢复、诊断采集预算和外部配置验证。",
-        "后续可扩展：明确协议 schema 的类型化 RPC 代理、真正的只读视图、effect/yield标记和完整列/表达式源码映射。它们需要新的语言及运行时契约，首版不把候选设计写成已实现能力。"
+        "ws native export已可从原生module显式接口元数据生成.wd、类型化RPC代理与schema。面向普通业务module的通用协议schema和代理生成、真正的只读视图、effect/yield标记及完整列/表达式源码映射仍待扩展，需要相应语言及运行时契约。"
       ],
       "examples": [],
       "notes": [
@@ -815,7 +853,7 @@
         {
           "title": "独立脚本的显式生成命令",
           "language": "sh",
-          "code": "build/bin/ws gen --project examples/scripts --list --json\nbuild/bin/ws gen --project examples/scripts\nbuild/bin/ws run examples/scripts/hello.ws -- Alice"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" gen --project examples/scripts --list --json\n\"$WS\" gen --project examples/scripts\n\"$WS\" run examples/scripts/hello.ws -- Alice"
         }
       ],
       "notes": [
@@ -851,12 +889,253 @@
         {
           "title": "运行与显式检查",
           "language": "sh",
-          "code": "build/bin/ws run examples/scripts/hello.ws -- Alice\nbuild/bin/ws check --script --project examples/scripts hello.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" run examples/scripts/hello.ws -- Alice\n\"$WS\" check --script --project examples/scripts hello.ws"
         }
       ],
       "notes": [
         "独立脚本是可信本机工具，不提供文件系统沙箱或进程RSS上限。",
         "当前执行错误保留内部Lua错误文本；编译诊断具备原WS来源，不凭纯后缀制造错误映射。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "language-linked-libraries",
+      "title": "lualib静态类库与嵌入源码",
+      "section": "编译与产物",
+      "status": "implemented",
+      "summary": "C、WS和Lua类库编译进同一个ws，由可信catalog同步连接运行时、类型检查和编辑器。",
+      "description": [
+        "每包提供lualib/**/library.json，显式登记库名、实现、.wd、构建依赖和profiles。C使用当前WS执行内核的luaopen_*绑定；WS在内部构建工具中严格检查并验证导出类型，随后嵌入生成代码和原始WS映射；Lua兼容实现只做语法检查，不证明与.wd类型一致。",
+        "业务通过require(\"example.native\")直接取得当前VM的库导出，调用不会经过MQ。缓存按VM隔离；C静态变量仍是进程共享。类库不能冒用业务调用者身份导入私有源码。具名module.load的C/WS实例机制独立保留。",
+        "默认允许server/test/run/gen，config需要清单显式加入。编译器和运行时均校验环境；初始化不可yield；生产.test.ws、ws.test限制不因类库而放宽。单独的项目.wd不会获得可信catalog权限。",
+        "make自动刷新目录清单和SDK，make vscode-extension自动把扩展声明加入VSIX。编译/检查和索引生成不执行扩展入口。SDK与实际ws应一起发布；静态C实现或内核ABI改变后重新构建，不把重链接视为在线热更新。"
+      ],
+      "examples": [
+        {
+          "title": "直接引用静态C库和WS包装层",
+          "language": "ws",
+          "code": "local native = require(\"example.native\")\nlocal text = require(\"example.text\")\nlocal value: integer = native.add(20, 22)\nprint(text.greet(tostring(value)))",
+          "expect": "pass"
+        },
+        {
+          "title": "扩展.wd也参与参数检查",
+          "language": "ws",
+          "code": "local native = require(\"example.native\")\nnative.add(\"wrong\", 1)",
+          "expect": "error"
+        }
+      ],
+      "notes": [
+        "外部成员索引对可识别的声明成员提供补全/跳转；不是完整LSP，也不自动证明原生实现遵守契约。",
+        "C扩展是受信宿主代码，profile不是操作系统沙箱；普通userdata也不会自动获得跨MQ能力。"
+      ]
+    },
+    {
+      "id": "framework-system-module-console",
+      "title": "内置系统module与Telnet调试终端",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "通过启动参数或module.load启用系统终端，直接在指定module的VM中执行WS代码。",
+      "description": [
+        "ws --mod telnet_debug使用默认参数启动内置终端，也接受完整名称ws.telnet_debug；可随业务CONFIG.ws启动，省略配置时独立运行。默认监听127.0.0.1:2323，重复名称与别名复用同一单例。完整启动参数见“运行与启动”章节。",
+        "真实内置ws.telnet_debug由框架根据固定部署来源自动取得ws.admin权限，应用无需重复配置admin_modules；业务代码仅声明同名或修改package.wd不会取得系统身份。自定义管理module仍可通过admin_modules精确授权。",
+        "需要定制端口等参数时，在应用managed任务中调用module.load(\"ws.telnet_debug\", {args=...})；调用返回时终端已READY。port=0可让系统选择空闲端口。CLI --mod使用默认参数，不用于传递终端args。",
+        "监听成功后输出日志名telnet_debug、级别info的启动记录，message为telnet_debug listening，host和port记录实际绑定结果，port=0时显示系统分配后的端口。绑定失败不输出成功记录；日志继续遵守等级过滤与输出路由。",
+        "Telnet内使用exec INSTANCE -- SOURCE输入单行WS源码，或exec INSTANCE进入多行输入，以.end执行、.abort取消；不需要脚本文件或admin_script_root。INSTANCE使用list列出的精确实例名。独立启动时可选择ws.telnet_debug本身；业务进程中可选择app、room#7等实例。",
+        "源码在目标VM的独立managed任务中检查和执行，可通过print查看输出、访问该VM的全局状态，以及调用module.call/sleep等协程API。目标VM的原有导入权限继续生效，不继承终端的管理权限，也不会自动取得已有函数的local/upvalue。",
+        "部署需保留ws旁的../modules/ws/telnet_debug/current及完整构建代，WS实现未嵌入可执行文件。无配置启动不捕获调用cwd中的业务源码，统计默认关闭，按需通过stats on/off启停。"
+      ],
+      "examples": [
+        {
+          "title": "不带配置文件，以默认参数启动",
+          "language": "sh",
+          "code": "make native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 2323"
+        },
+        {
+          "title": "随业务配置启动终端",
+          "language": "sh",
+          "code": "make examples\nWS=$(make -s print-ws-path)\n\"$WS\" --mod ws.telnet_debug examples/demo/runtime.ws"
+        },
+        {
+          "title": "在应用启动任务中设置动态端口",
+          "language": "ws",
+          "code": "local module = require(\"ws.module\")\n\nlocal function init()\n   module.load(\"ws.telnet_debug\", {args={host=\"127.0.0.1\", port=0}})\nend\n\nreturn {init=init}",
+          "expect": "pass"
+        },
+        {
+          "title": "在独立终端的VM中直接执行单行代码",
+          "language": "text",
+          "code": "exec ws.telnet_debug -- local m=require(\"ws.module\"); print(m.self()); return 6*7"
+        },
+        {
+          "title": "在业务实例中执行多行WS代码",
+          "language": "text",
+          "code": "list\nexec app\nlocal m = require(\"ws.module\")\nglobal debug_count: integer = 41\nm.sleep(10)\nprint(m.self(), debug_count + 1)\n.end"
+        },
+        {
+          "title": "监听成功的日志字段示意",
+          "language": "text",
+          "code": "[info] [telnet_debug] module=ws.telnet_debug ... message=\"telnet_debug listening\" host=\"127.0.0.1\" port=2323"
+        }
+      ],
+      "notes": [
+        "业务实例示例中的app需替换为当前list列出的真实实例名；exec会影响目标VM的状态，执行失败不会回滚已发生的状态修改或外部副作用。",
+        "此处终端输入是管理命令，不是普通.ws文件的顶层语法；管理执行使用有预算的内部动态profile，具体类型与来源映射范围见“目标VM中的WS管理脚本”。",
+        "execfile作为可选兼容入口保留；admin_script_root只影响从文件读取的路径，不是直接exec的前置条件。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "language-admin-dynamic",
+      "title": "目标VM中的WS管理脚本",
+      "section": "语言基础",
+      "status": "limited",
+      "summary": "Telnet终端可在指定module VM中运行WS管理脚本，使用独立内部动态profile。",
+      "description": [
+        "真实内置系统module ws.telnet_debug由框架按来源自动授予ws.admin；自定义管理module仍可通过可信配置admin_modules精确授权。CLI ws --mod telnet_debug [CONFIG.ws]可使用默认参数启动，省略配置时独立运行管理终端；应用内可module.load(\"ws.telnet_debug\")。仅同名业务代码不会取得内置身份。",
+        "内置WS来源是当前二进制旁../modules/ws/telnet_debug/current的真实部署代，不是嵌入二进制的文本，业务module_paths.ws不能替换它。CLI别名与重复项复用同一单例；配置不能使用保留系统名声明业务module。无配置时配置基目录为调用cwd，不捕获cwd为业务源码。",
+        "管理脚本的运行权限来自精确目标VM，不继承管理实例权限。WS目标使用原入口owner和相对导入锚点；没有WS入口的C module仅允许内置API和catalog类库。直接exec可单行或以.end提交多行，不需要脚本文件或admin_script_root配置；execfile保留为可选兼容入口。",
+        "内部ws-admin-dynamic-0.1 profile不向普通check/build开放。保留WS词法、类型标注和默认初始化；未知目标global及项目require结果保守为动态，已知SDK参数类型/数量和显式类型冲突仍检查。不能把这称为production完整类型保证或严格非空。",
+        "脚本通过内存封存编译，不执行编译期import、不读取当前磁盘业务实现、不发布generation。运行时建立managed Task，允许module.call/sleep/NIO按框架规则等待；不自动访问已有函数的local/upvalue。",
+        "原始WS字节、Lua哈希、行与binding映射作为独立附件保留到VM关闭；保存到全局的新闭包后续仍可正确映射。附件每VM有64条/4MiB上限，不覆盖原业务capture。",
+        "统计默认关闭，执行脚本时才启用该次预算和临时allocator包装。只有stats on才开启额外CPU计时与按需内存指标；这两个开关与管理权限分开。"
+      ],
+      "examples": [
+        {
+          "title": "终端输入，不是普通业务build入口",
+          "language": "text",
+          "code": "exec room#7 -- local m=require(\"ws.module\"); print(m.self()); return 6*7\nstats on\ncpu 500\nstats off"
+        }
+      ],
+      "notes": [
+        "执行失败不回滚业务状态、MQ和外部副作用。预算是协作边界，不能强抢阻塞C或恶意非yieldable清理循环；不是资源沙箱。"
+      ]
+    },
+    {
+      "id": "framework-native-capabilities",
+      "title": "独立C能力库与声明发布",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "ws.net/ws.bytebuf使用独立wsio动态库，编译器与编辑器读取同一可信catalog。",
+      "description": [
+        "ws.net和ws.bytebuf的声明由clib/wsio/extension.json登记的wsio-v1宿主适配器授权，仅server/test环境可执行导入；仅类型声明不会装载或初始化原生库。SDK索引记录provider、版本、ABI和能力身份，VSIX只含声明与索引。",
+        "check/build、SDK生成及编辑器不dlopen原生库。服务启动时加载bin/ws相邻lib/libwsio.so（Linux）或libwsio.dylib（macOS），校验描述符、精确版本、能力表尺寸、公开结构布局与函数指针；缺失或不兼容会失败。",
+        "框架能力库、VM内lualib静态类库与具有MQ身份的C/WS module分别维护。当前通用扩展入口支持版本化纯C能力表；第三方WS API工厂和调度器插件仍待实现，不能只写.wd或manifest伪造运行时实现。"
+      ],
+      "examples": [
+        {
+          "title": "构建并发布独立能力包",
+          "language": "sh",
+          "code": "BUILD_DIR=$(make -s print-build-dir)\nmake -C clib/wsio\nmake framework-extensions\n# \"$BUILD_DIR/extensions/native/wsio/\" 内包含库、头文件、SDK和API数据"
+        }
+      ],
+      "notes": [
+        "所有module继续通过现有ws.net/ws.bytebuf API使用；跨VM共享pin与COW规则保留。",
+        "已接受的库驻留到进程退出，原生升级需重启；不等于WS业务代码已实现完整热更新。"
+      ]
+    },
+    {
+      "id": "language-build-targets",
+      "title": "本机与双系统构建",
+      "section": "构建与发布",
+      "status": "implemented",
+      "summary": "默认make等同make build，生成本机完整开发产物；make native只更新原生，make all编排macOS与Linux目标。",
+      "description": [
+        "默认make等同make build，完整构建本机开发产物；显式make native只更新本机原生产物。make all请求macOS+Linux，make macos/make linux可单独选择系统。Linux默认arm64，也可通过LINUX_ARCH=x86_64或all选择。",
+        "make build等同native stubs docs vscode-extension：一次生成ws、独立动态库与具名module、SDK/编辑器声明、API与WS语言离线HTML，以及WS Language和兼容WS Lua Debug两个VSIX。默认make使用同一入口，原生编译保持增量行为；本机完整构建不启动Linux容器。",
+        "all/macos/linux使用固定目标目录，拒绝命令行或环境显式BUILD；默认make、build/native、测试与清理仍支持精确BUILD覆盖，make build BUILD=build/custom-native将本机原生产物和VSIX输出到该目录，不追加平台名。SDK、声明和HTML继续更新仓库约定的统一目录。",
+        "WS编译/SDK声明与原生二进制不是同一目标：各系统的ws、独立能力库、具名原生module、VSIX与发布包在build/<target-platform>；共享build/examples仅保存WS/Lua文本产物。",
+        "macOS需要本机工具链及Apple SDK；当前Linux主机无远程Mac builder，all/macos请求明确失败。Linux目标由已启动的Podman/Docker在Debian bookworm容器中执行native，不将macOS二进制改名为Linux产物。",
+        "首次builder镜像准备可能联网拉基础镜像和系统工具；项目源码不fetch，实际源码构建使用network none与UID:GID映射。编排器不自动启停VM。",
+        "MACOS_/LINUX_工具链变量分开，BUILD_JOBS默认4。--plan仅展示JSON，不是编译成功；实际产物需通过格式、CPU和平台标记验证，任一目标失败整体非零。清理生成物不删除容器镜像/引擎缓存。"
+      ],
+      "examples": [
+        {
+          "title": "一次生成本机完整开发产物",
+          "language": "sh",
+          "code": "make -j4\n# 等价命令：make -j4 build\nWS_VERSION=$(make -s print-version)\nBUILD_DIR=$(make -s print-build-dir)\nWS=$(make -s print-ws-path)\n\"$WS\" --version\n# API: docs/api/index.html；语言手册: docs/language/index.html\n# VSIX: \"$BUILD_DIR/extensions/ws-language-$WS_VERSION.vsix\"\n# 兼容插件: \"$BUILD_DIR/extensions/ws-lua-debug-$WS_VERSION.vsix\"\n# 精确覆盖本机构建目录：\nmake -j4 build BUILD=build/custom-native"
+        },
+        {
+          "title": "本机开发与双系统构建",
+          "language": "sh",
+          "code": "make native # 只更新本机原生产物\n# 用户先准备并启动容器引擎\nmake all LINUX_ARCH=arm64 CONTAINER_ENGINE=podman BUILD_JOBS=4\npython3 tools/build_all.py --target all --linux-arch arm64 --plan"
+        }
+      ],
+      "notes": [
+        "原生CI分别在macOS与Linux runner执行native/test，不要求Linux runner拥有Apple SDK；单Mac的双系统编排另行验证。"
+      ]
+    },
+    {
+      "id": "editor-code-navigation",
+      "title": "源码导航、函数定义与引用",
+      "section": "编辑器与调试",
+      "status": "implemented",
+      "summary": "在项目源码和SDK中跳转定义、搜索符号、查看文档及函数参数，读取当前编辑内容。",
+      "description": [
+        "F12、Ctrl/Cmd+点击及右键“查看定义”定位静态可确定的函数、变量、参数、类型与字段；同文件普通局部函数、record、表导出和静态require导入成员均可参与导航。通过Outline或Ctrl/Cmd+Shift+O查看文件符号，通过Ctrl/Cmd+T搜索工作区符号。",
+        "悬停显示WS签名及相邻EmmyLua文档注释；函数调用内提供参数提示，Ctrl/Cmd+Shift+Space可手动触发。局部名称和可确定的记录/表/导入成员提供补全；查找引用及文档高亮按已解析声明绑定识别同名符号。",
+        "索引解析当前打开文档的未保存内容，并随编辑更新；磁盘文件由工作区索引读取。该过程只读，不执行require、业务代码或生成指令。编译器诊断仍按保存后的磁盘内容检查，导航结果不是编译成功证明。",
+        "跨文件解析遵守wsLanguage.projectRoot和最近package.wd归属。同module的私有源码可互引，public代码不能反向引用private；多个不同候选路径同时存在时保留歧义，不能任选同名文件。普通业务不能借导航导入*.test.ws或*.gen.ws。",
+        "项目.ws实现与.wd声明按类型导入/值导入规则选择；package.wd只作为归属元数据。SDK与登记类库继续使用实际发布声明，查找符号不表示当前profile或目标VM已获得运行权限。",
+        "仓库包含多个独立源码项目。使用导航示例时将wsLanguage.projectRoot设为examples/ws_language/modules，打开client/navigation_demo.ws；默认工作区根不能替代该示例实际编译根。"
+      ],
+      "examples": [
+        {
+          "title": "本地函数和跨文件导入成员",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local helper = require(\"helper\")\n\n--- 调用公共helper；可从helper.greet跳转到定义。\n---@return string @问候语。\nlocal function run(): string\n   return helper.greet(\"Ada\")\nend\n\nreturn {run=run}",
+          "files": {
+            "helper.ws": "--- 为名称生成问候语。\n---@param name string @用于显示的名称。\n---@return string @问候语。\nlocal function greet(name: string): string\n   return \"Hello, \" .. name\nend\n\nreturn {greet=greet}"
+          }
+        },
+        {
+          "title": "选择示例的真实项目根",
+          "language": "json",
+          "code": "{\"wsLanguage.projectRoot\":\"examples/ws_language/modules\"}"
+        },
+        {
+          "title": "显式编译检查导航示例",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" check --project examples/ws_language/modules client/navigation_demo.ws"
+        }
+      ],
+      "notes": [
+        "工作区符号搜索可发现文件中的定义，但不会改变当前文件的导入权限。",
+        "动态表键、复杂元表和无法确定的运行时赋值保持未知；当前不提供重命名、调用层次结构或完整语义LSP，不宣称与EmmyLua所有功能等价。",
+        "调试器读取运行VM捕获的版本；编辑器代码导航读取正在编辑的源码，两者描述的是各自明确的版本。"
+      ],
+      "sources": [
+        "https://github.com/EmmyLua/VSCode-EmmyLua"
+      ]
+    },
+    {
+      "id": "language-installed-command",
+      "title": "安装全局ws命令",
+      "section": "构建与发布",
+      "status": "implemented",
+      "summary": "make install仅部署本机运行时到用户前缀，安装后可通过PATH使用同一ws工具链。",
+      "description": [
+        "在仓库执行make install，先完成本机native构建，再把ws、运行库及C/WS具名module安装到默认$(HOME)/.local前缀。入口为~/.local/bin/ws，运行时位于~/.local/share/ws。默认make/build仍只生成开发产物，不执行安装。",
+        "编译器和框架SDK已嵌入可执行文件，安装后的ws check/build/run/test等命令无需依赖源码仓库中的外置SDK。外置声明、stubs、HTML和VSIX不随运行时安装；WS项目、配置与cwd由应用自身指定。",
+        "PREFIX/share/ws/releases/<VERSION>-<platform>-<包摘要前16位>保存独立发布槽，current相对链接选择完整发布。PREFIX/bin/ws链接到share/ws/launcher，由launcher固定发布槽的绝对路径后exec其中的bin/ws，保持参数、cwd和进程信号；升级原子切换current，旧发布槽保留。",
+        "安装前校验源码VERSION、构建信息与二进制一致性，只更新安全的受管理安装，不覆盖未知文件或目录。默认安装不链接回源码/build，清理项目生成物不影响默认安装。",
+        "PREFIX可改为其它安装前缀，BUILD仍按本机精确目录覆盖。安装器不修改shell配置；如PREFIX/bin不在PATH，按提示加入该目录，VSCode也应继承相同PATH或显式配置wsLanguage.compilerPath。"
+      ],
+      "examples": [
+        {
+          "title": "默认安装与编译器版本查询",
+          "language": "sh",
+          "code": "make install\nexport PATH=\"$HOME/.local/bin:$PATH\"\nws --version\nws check --version --json"
+        },
+        {
+          "title": "为另一个前缀安装运行时",
+          "language": "sh",
+          "code": "make install PREFIX=\"$HOME/tools/ws\" BUILD=build/custom-native\n\"$HOME/tools/ws/bin/ws\" --version"
+        }
+      ],
+      "notes": [
+        "安装不重启已有业务进程，也不执行运行中代码热更新。",
+        "完整安装参数和错误行为见API手册的make install条目。"
       ],
       "sources": []
     }

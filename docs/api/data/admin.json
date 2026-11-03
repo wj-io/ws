@@ -1,0 +1,769 @@
+{
+  "system": "进程管理系统",
+  "module": "ws.admin管理能力与目标VM脚本",
+  "description": "由真实内置系统module来源或可信配置的自定义实例名单授权的进程内管理接口；默认不启用额外统计。",
+  "entries": [
+    {
+      "id": "admin-modules",
+      "name": "admin.modules",
+      "signature": "admin.modules() -> instances",
+      "category": "管理API",
+      "summary": "查看当前进程已创建的全部module实例和运行状态。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "返回独立快照，包括已停止/失败但仍由框架保留的实例；没有创建实例的定义不在列表。",
+        "统计默认关闭，关闭时保留基础状态，不执行额外内存/CPU查询；开启后才填充统计字段。",
+        "Luaheap、ByteBuf配额计费、MQ计费和网络排队分列，不能求和冒充实例RSS。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "instances",
+          "type": "table[]",
+          "description": "以精确实例为单位的快照数组。"
+        },
+        {
+          "name": "info.name",
+          "type": "string",
+          "description": "精确实例名，多例包含#id。"
+        },
+        {
+          "name": "info.definition",
+          "type": "string",
+          "description": "module定义名。"
+        },
+        {
+          "name": "info.number",
+          "type": "integer",
+          "description": "多例编号；单例为0。"
+        },
+        {
+          "name": "info.incarnation",
+          "type": "integer",
+          "description": "本次VM世代，重启变化。"
+        },
+        {
+          "name": "info.state",
+          "type": "string",
+          "description": "CREATED/LOADING/STARTING/READY/QUIESCING/CLOSED/FAILED。"
+        },
+        {
+          "name": "info.active",
+          "type": "integer",
+          "description": "当前managed task数，含管理脚本。"
+        },
+        {
+          "name": "info.queued",
+          "type": "integer",
+          "description": "本实例MQ排队消息数。"
+        },
+        {
+          "name": "info.sessions",
+          "type": "integer",
+          "description": "本实例等待中的RPC会话数，不是telnet连接数。"
+        },
+        {
+          "name": "info.desired",
+          "type": "boolean",
+          "description": "框架是否期望实例继续运行。"
+        },
+        {
+          "name": "info.restart_pending",
+          "type": "boolean",
+          "description": "是否等待自动重启。"
+        },
+        {
+          "name": "info.failure",
+          "type": "string|nil",
+          "description": "已有失败原因，没有则nil。"
+        },
+        {
+          "name": "info.stats_enabled",
+          "type": "boolean",
+          "description": "额外统计开关；默认false。"
+        },
+        {
+          "name": "info.stats_generation",
+          "type": "integer",
+          "description": "统计开关的代次；不能跨代计算CPU差值。"
+        },
+        {
+          "name": "info.lua_heap_bytes",
+          "type": "integer|nil",
+          "description": "仅统计开启时查询当前Lua堆字节，不触发完整GC；不是RSS。"
+        },
+        {
+          "name": "info.buffer_charged_bytes",
+          "type": "integer|nil",
+          "description": "仅统计开启时返回ByteBuf owner配额计费，可重复计入共享块，不能当物理内存相加。"
+        },
+        {
+          "name": "info.buffer_views",
+          "type": "integer|nil",
+          "description": "当前owner的ByteBuf视图数。"
+        },
+        {
+          "name": "info.buffer_pins",
+          "type": "integer|nil",
+          "description": "当前owner的ByteBuf pin数。"
+        },
+        {
+          "name": "info.mq_charged_bytes",
+          "type": "integer",
+          "description": "实例MQ已有的payload预算计费，始终可读；不新增采样，也不是物理内存。"
+        },
+        {
+          "name": "info.net_sockets",
+          "type": "integer|nil",
+          "description": "当前owner的socket数。"
+        },
+        {
+          "name": "info.net_pending",
+          "type": "integer|nil",
+          "description": "当前owner待处理网络操作数。"
+        },
+        {
+          "name": "info.net_write_bytes",
+          "type": "integer|nil",
+          "description": "当前owner排队发送计费字节。"
+        },
+        {
+          "name": "info.task_cpu_ns",
+          "type": "integer|nil",
+          "description": "当前统计代/VM世代内task resume片段累计线程CPU纳秒。"
+        },
+        {
+          "name": "info.cpu_available",
+          "type": "boolean|nil",
+          "description": "统计开启时线程CPU时钟是否可用；不可用时不计算CPU百分比。"
+        },
+        {
+          "name": "info.sampled_at_ns",
+          "type": "integer|nil",
+          "description": "开启统计时采样的单调时钟纳秒；同一快照各行相同。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "查看全部实例",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nfor _,info in ipairs(admin.modules()) do print(info.name,info.state,info.active) end"
+        }
+      ],
+      "notes": [
+        "快照不yield；读内存不会强制执行完整GC。CPU统计覆盖Lua/C/GC/hook等task resume片段，不完整归属VM启动/析构及调度器成本；同步启动其它VM的成本可能计入调用方片段。"
+      ],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-status",
+      "name": "admin.status",
+      "signature": "admin.status(instance_name) -> info | nil",
+      "category": "管理API",
+      "summary": "查看指定精确实例的管理快照。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "返回结构同admin.modules的info。不存在返回nil，不进行组名负载均衡。"
+      ],
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "精确实例名，如room#7。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "info",
+          "type": "table|nil",
+          "description": "独立状态快照；不存在为nil，字段见admin.modules。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "管理module中的调用",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nprint(admin.stats_status().enabled)"
+        }
+      ],
+      "notes": [],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-set-stats",
+      "name": "admin.set_stats",
+      "signature": "admin.set_stats(enabled) -> enabled",
+      "category": "管理API",
+      "summary": "显式开启或关闭额外运行统计，默认关闭。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "关闭时不进行每次任务的CPU时钟读取，也不运行额外持续采样。模块/MQ原有调度计数不受影响。",
+        "从关闭切换到开启时重置当前实例CPU累计并建立新的统计代；重复开启幂等；关闭后后续快照统计字段为nil。CPU百分比必须用同一统计代、同一incarnation的两次快照差值计算。"
+      ],
+      "params": [
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "required": true,
+          "description": "true开启，false关闭。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "description": "操作后开关状态。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "按需统计",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nadmin.set_stats(true)\n-- 读取两次快照计算区间CPU\nadmin.set_stats(false)"
+        }
+      ],
+      "notes": [],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-stats-status",
+      "name": "admin.stats_status",
+      "signature": "admin.stats_status() -> stats",
+      "category": "管理API",
+      "summary": "读取额外统计开关及采样代次。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "stats.enabled",
+          "type": "boolean",
+          "description": "默认false。"
+        },
+        {
+          "name": "stats.generation",
+          "type": "integer",
+          "description": "统计代次。"
+        },
+        {
+          "name": "stats.started_at_ns",
+          "type": "integer",
+          "description": "本代开始的单调纳秒；尚未启动为0。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "管理module中的调用",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nprint(admin.stats_status().enabled)"
+        }
+      ],
+      "notes": [],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-log",
+      "name": "admin.log",
+      "signature": "admin.log(request) -> response",
+      "category": "管理API",
+      "summary": "从进程内管理module复用日志控制协议。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "复用ws.log及原管理通道的验证、配置基线/overlay、定时屏蔽、输出和reload逻辑，不另起日志状态。",
+        "request的op可使用已有status/get_config/set_level/set_name_level/set_enabled/set_name_enabled/mute/unmute/list_mutes/configure/reset/flush/reload/file_status等管理操作；具体字段与日志管理文档相同。"
+      ],
+      "params": [
+        {
+          "name": "request",
+          "type": "table",
+          "required": true,
+          "description": "纯数据操作表，必须包含op及该操作所需字段。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "response",
+          "type": "table",
+          "description": "同管理控制协议的{ok=true,result=...}，参数/配置错误抛Lua错误。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "日志状态和总等级",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nadmin.log({op=\"status\"})\nadmin.log({op=\"set_level\",level=\"warn\"})"
+        }
+      ],
+      "notes": [],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-exec",
+      "name": "admin.exec",
+      "signature": "admin.exec(instance_name, source[, options]) -> result",
+      "category": "管理API",
+      "summary": "在指定业务module的VM中执行WS脚本并等待结果。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "管理脚本作为独立managed Task在目标VM运行，绑定精确实例名及incarnation；目标必须READY且有任务额度。可使用该VM的全局状态和受控require权限，不自动获得已有函数的lexical local/upvalue。",
+        "使用内部WS管理编译profile：WS语法、显式类型及已知SDK参与检查，未知动态全局和项目require结果保守处理；不等价于production严格构建，也不复用可信配置权限。不读取当前磁盘业务文件、不执行编译期import。",
+        "print仅覆盖新脚本的环境，读写其它全局回到目标VM；业务函数自己的print仍使用其原环境。保存的新闭包可以继续使用该VM，但已结束脚本的捕获print关闭，后续调用安全地不再输出。",
+        "脚本来源和映射有界保留至VM关闭，确保保存的闭包仍按正确owner解析require并显示原WS来源。预算耗尽明确拒绝，不删除仍可能被引用的来源。",
+        "超时/指令取消是Lua协作边界，等待RPC/网络会解除相应等待；不能抢占阻塞的第三方C函数。错误和取消不回滚此前修改，不能保证撤销已发送MQ、已启动子任务或外部副作用。",
+        "内存预算只在本脚本装载/执行切片临时包裹目标VM原Lua allocator，结束后恢复；默认普通业务不增加此分配计数。由脚本触发的GC/finalizer分配计入该活动；不覆盖C库外部分配。"
+      ],
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "精确目标实例名。"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "required": true,
+          "description": "WS源码，至多65536字节，不是Lua字节码。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "脚本预算；省略采用默认。",
+          "default": "{}"
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "执行时限，毫秒，1..60000。",
+          "default": "1000"
+        },
+        {
+          "name": "options.instruction_limit",
+          "type": "integer|nil",
+          "required": false,
+          "description": "Lua指令预算，1000..100000000。",
+          "default": "1000000"
+        },
+        {
+          "name": "options.max_output_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "捕获打印与返回值展示的总输出预算，1024..1048576字节。",
+          "default": "65536"
+        },
+        {
+          "name": "options.memory_limit_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "本脚本装载/执行活动的Lua分配正增长累计预算，65536..67108864字节；不覆盖原生库自行malloc。",
+          "default": "8388608"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result.ok",
+          "type": "boolean",
+          "description": "脚本是否成功结束；不是业务状态回滚承诺。"
+        },
+        {
+          "name": "result.output",
+          "type": "string",
+          "description": "脚本环境print的有界捕获输出。"
+        },
+        {
+          "name": "result.values",
+          "type": "string[]",
+          "description": "有界、安全渲染后的返回值，不序列化函数/任意userdata。"
+        },
+        {
+          "name": "result.error",
+          "type": "string|nil",
+          "description": "编译、预算或执行失败说明。"
+        },
+        {
+          "name": "result.truncated",
+          "type": "boolean",
+          "description": "输出或返回值展示是否截断。"
+        },
+        {
+          "name": "result.incarnation",
+          "type": "integer",
+          "description": "实际绑定的目标VM世代。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "在目标VM执行",
+          "language": "lua",
+          "code": "-- 仅在可信配置admin_modules授权的自定义管理module中使用。\nlocal admin=require(\"ws.admin\")\nreturn {init=function()\n local result=admin.exec(\"room#7\",[[\nlocal module=require(\"ws.module\")\nprint(module.self())\nreturn 6*7\n]])\n print(result.ok,result.output,result.values[1])\nend}"
+        }
+      ],
+      "notes": [
+        "编译诊断与脚本错误保存在result.error；未授权、目标不存在/不就绪、参数错误等调用前提失败可抛Lua错误。",
+        "来源附件每VM最多64个、合计4MiB；脚本结束不代表能删除其留下的闭包。无效/未执行的装载失败不发布可运行来源。",
+        "Lua非yieldable原生回调、__close/__gc清理里的恶意吞错循环与阻塞C调用一样无法保证强抢；管理脚本是受信能力，不是完整资源沙箱。独立spawn_child任务属于已发生的业务副作用，后续切片不继续使用该脚本预算。",
+        "纯C module的VM也可执行脚本；无WS入口时仅能require内置API和登记类库，不能取得项目源码导入权限。",
+        "读取已有目标全局可直接使用变量名。global n:integer没有右侧表达式仍会按WS默认初始化写0，不是对现有全局的只读类型声明。",
+        "安全展示最多32个返回值、table深度3/累计64项、单字符串4096字节；不调用tostring元方法。打印与返回值共享输出预算，错误文本另有约1KiB固定上限。"
+      ],
+      "errors": [
+        {
+          "code": "ADMIN_FORBIDDEN / NO_INSTANCE / MODULE_NOT_READY",
+          "description": "未授权或目标不满足执行前提。"
+        },
+        {
+          "code": "ADMIN_SOURCE_LIMIT / ADMIN_SOURCE_BUDGET / memory/instruction/timeout budget",
+          "description": "来源容量、Lua分配或执行预算超过限制。"
+        }
+      ],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "admin-exec-file",
+      "name": "admin.exec_file",
+      "signature": "admin.exec_file(instance_name, filename[, options]) -> result",
+      "category": "管理API",
+      "summary": "可选地读取允许目录中的WS文件并在目标VM执行。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "filename相对可信配置admin_script_root，默认配置文件目录；无配置系统启动时默认调用cwd。绝对路径也须实际位于该根内。只接受普通.ws文件，拒绝.test.ws/_test.ws/.gen.ws/package.wd、目录、越界和超64KiB文件。直接admin.exec可提交源码，不需配置或创建脚本文件。",
+        "读取一次后按封存字节编译和执行，参数/返回值/任务预算与admin.exec相同。脚本的require按目标module归属解析，不按脚本文件所在目录扩张权限。"
+      ],
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "精确目标实例名。"
+        },
+        {
+          "name": "filename",
+          "type": "string",
+          "required": true,
+          "description": "脚本根内的.ws路径。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "与admin.exec一致的预算选项。",
+          "default": "{}"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table",
+          "description": "同admin.exec结果结构。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "执行运维脚本",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nlocal result=admin.exec_file(\"room#7\",\"scripts/check_room.ws\")\nprint(result.output)"
+        }
+      ],
+      "notes": [],
+      "errors": [],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "Lua",
+      "status": "implemented"
+    },
+    {
+      "id": "c-admin-compiled",
+      "name": "WsAdminCompiled",
+      "signature": "struct WsAdminCompiled { code, code_size, source_map, source_map_size, diagnostics_json, diagnostics_size; }",
+      "category": "内部C接口",
+      "summary": "封存管理脚本编译产物、真实WS映射和诊断。",
+      "description": [
+        "所有指针由编译器malloc分配；即使失败也调用ws_compiler_admin_clear释放。",
+        "source_map采用真实WSMP1，包含精确Lua SHA、原始WS字节、行和binding来源，不是只给生成文件改后缀。"
+      ],
+      "params": [
+        {
+          "name": "code / code_size",
+          "type": "unsigned char * / size_t",
+          "required": true,
+          "description": "生成Lua字节和长度，最多256KiB。"
+        },
+        {
+          "name": "source_map / source_map_size",
+          "type": "unsigned char * / size_t",
+          "required": true,
+          "description": "WSMP1元数据及长度，最多1MiB。"
+        },
+        {
+          "name": "diagnostics_json / diagnostics_size",
+          "type": "char * / size_t",
+          "required": true,
+          "description": "标准JSON诊断及长度；配合返回码判读。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "examples": [
+        {
+          "title": "受控编译与装载",
+          "language": "c",
+          "code": "WsAdminCompiled compiled = {0};\n/* ... */\nws_compiler_admin_clear(&compiled);"
+        }
+      ],
+      "notes": [],
+      "source": "src/compiler/compiler.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-admin-compile",
+      "name": "ws_compiler_compile_admin",
+      "signature": "int ws_compiler_compile_admin(name, source, size, out, error, error_size)",
+      "category": "内部C接口",
+      "summary": "只在隔离编译VM中编译管理脚本，不执行入口。",
+      "description": [
+        "内部动态管理profile保留WS语法、显式类型、已知SDK检查；未知目标全局/项目import按动态边界处理。普通CLI的check/build不能选择该profile。",
+        "不读取项目磁盘、不执行编译期import、不发布generation。编译VM堆上限128MiB，Lua hook墙钟预算1000ms；不承诺抢占阻塞原生代码。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "唯一普通相对.ws来源身份，最长512字节，不能使用测试/生成/声明后缀。"
+        },
+        {
+          "name": "source / size",
+          "type": "const char * / size_t",
+          "required": true,
+          "description": "封存WS字节及长度，最多64KiB。"
+        },
+        {
+          "name": "out",
+          "type": "WsAdminCompiled *",
+          "required": true,
+          "description": "初始化为0的产物接收结构，调用者总要clear。"
+        },
+        {
+          "name": "error / error_size",
+          "type": "char * / size_t",
+          "required": true,
+          "description": "调用/资源失败说明的接收缓冲及容量。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "0成功；1源码诊断；2参数/资源失败。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "受控编译与装载",
+          "language": "c",
+          "code": "WsAdminCompiled compiled = {0};\nint status = ws_compiler_compile_admin(\"ops/probe.ws\", source, size,\n    &compiled, error, sizeof error);\n/* Schedule successful code in the authorized target VM. */\nws_compiler_admin_clear(&compiled);"
+        }
+      ],
+      "notes": [],
+      "source": "src/compiler/compiler.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-admin-compile-clear",
+      "name": "ws_compiler_admin_clear",
+      "signature": "void ws_compiler_admin_clear(WsAdminCompiled *result)",
+      "category": "内部C接口",
+      "summary": "释放管理编译产物并清零结构。",
+      "description": [
+        "释放code、map和诊断；无Lua执行、无yield。loader复制产物后即可调用。"
+      ],
+      "params": [
+        {
+          "name": "result",
+          "type": "WsAdminCompiled *",
+          "required": true,
+          "description": "待释放结果，允许空结构。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "examples": [
+        {
+          "title": "受控编译与装载",
+          "language": "c",
+          "code": "ws_compiler_admin_clear(&compiled);"
+        }
+      ],
+      "notes": [],
+      "source": "src/compiler/compiler.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-loader-admin",
+      "name": "ws_loader_load_admin",
+      "signature": "int ws_loader_load_admin(L, loader, anchor_entry, tag, code, code_size, source_map, source_map_size)",
+      "category": "内部C接口",
+      "summary": "挂接目标owner的管理来源并仅装载函数，不执行。",
+      "description": [
+        "在目标VM owner线程且Lua保护边界内调用。anchor_entry须属于loader定义的原始private入口；使用其owner及相对导入锚点，不能给其它module私有代码授权。 anchor_entry=NULL使用无源码锚点模式，只允许内置API和catalog，拒绝所有项目源码导入。",
+        "复制并校验Lua与WSMP1，成功仅压一个待执行函数，由运行时创建K_ADMIN任务；不能同步pcall伪装可yield脚本。",
+        "最多64个来源、合计4MiB，每条code最多256KiB、map最多1MiB；成功来源保留到loader销毁（VM关闭之后），使保存在全局的闭包仍可映射和require。不变更原capture、计数或入口可见性。"
+      ],
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "目标VM受保护调用栈。"
+        },
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "该目标VM所属loader。"
+        },
+        {
+          "name": "anchor_entry",
+          "type": "const char *",
+          "required": true,
+          "description": "目标原始private入口身份；原生module无入口时传NULL，采用builtin/catalog-only模式。"
+        },
+        {
+          "name": "tag",
+          "type": "const char *",
+          "required": true,
+          "description": "唯一=ws.admin/<incarnation>/<request>虚拟标记。"
+        },
+        {
+          "name": "code / code_size",
+          "type": "const char * / size_t",
+          "required": true,
+          "description": "编译Lua字节及长度。"
+        },
+        {
+          "name": "source_map / source_map_size",
+          "type": "const char * / size_t",
+          "required": true,
+          "description": "真实WSMP1字节及长度。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "LUA_OK压函数；失败压错误并返回Lua错误状态。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "受控编译与装载",
+          "language": "c",
+          "code": "int status = ws_loader_load_admin(L, loader, entry, tag,\n    (const char *)compiled.code, compiled.code_size,\n    (const char *)compiled.source_map, compiled.source_map_size);"
+        }
+      ],
+      "notes": [],
+      "source": "src/loader/loader.h",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-admin-live-test",
+      "name": "ws_runtime_admin_jobs_live_for_testing",
+      "signature": "size_t ws_runtime_admin_jobs_live_for_testing(void)",
+      "category": "内部C接口",
+      "summary": "故障测试检查原生管理请求的归属回收。",
+      "description": [
+        "内部测试驱动使用的原生job header活跃计数，不向WS业务API导出，也不提供module内存统计。",
+        "每次完整runtime退出后应为0；故障注入同时检查Lua分配和原生请求ledger，避免Lua finalizer因OOM被跳过后漏释放libc资源。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "live_jobs",
+          "type": "size_t",
+          "description": "该runtime实现的原生管理请求header活跃数。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "永久OOM回归",
+          "language": "c",
+          "code": "extern size_t ws_runtime_admin_jobs_live_for_testing(void);\nassert(ws_runtime_admin_jobs_live_for_testing() == 0);"
+        }
+      ],
+      "notes": [
+        "只在创建/销毁显式管理请求时计数，默认关闭的性能统计不因此启用。"
+      ],
+      "source": "src/admin/runtime_adapter.inc",
+      "language": "C",
+      "status": "internal"
+    },
+    {
+      "id": "c-loader-admin-clear",
+      "name": "ws_loader_clear_admin",
+      "signature": "void ws_loader_clear_admin(WsLoader *loader)",
+      "category": "内部C接口",
+      "summary": "VM关闭后释放该VM的管理来源附件并恢复额度。",
+      "description": [
+        "只能在该VM和全部coroutine关闭、debugger/profiler引用注销后调用；原始业务capture、指纹和项目计数不变。",
+        "释放来源附件，不分配内存、不访问Lua；旧请求exact tag之后查询为未知。重启的新incarnation可重新使用64条/4MiB附件额度。"
+      ],
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "已关闭VM的loader，允许NULL。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "examples": [
+        {
+          "title": "关闭次序",
+          "language": "c",
+          "code": "/* after lua_close and diagnostic observer invalidation */\nws_loader_clear_admin(loader);"
+        }
+      ],
+      "notes": [
+        "不能为了腾出额度删除仍运行VM的来源；其留下的闭包可能继续使用这些映射和导入权限。"
+      ],
+      "source": "src/loader/loader.h",
+      "language": "C",
+      "status": "internal"
+    }
+  ]
+}

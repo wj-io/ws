@@ -2,6 +2,7 @@
 """Build and exercise authored WS examples, using real ws framework VMs."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import signal
@@ -20,8 +21,8 @@ def run(binary: Path, arguments: list[str], marker: str, timeout=30):
     print("PASS", " ".join(arguments))
 
 
-def live(binary: Path, name: str, marker: str | None):
-    process = subprocess.Popen([str(binary), f"examples/{name}/runtime.ws"], cwd=ROOT,
+def live(binary: Path, name: str, marker: str | None, configuration: str | None = None):
+    process = subprocess.Popen([str(binary), configuration or f"examples/{name}/runtime.ws"], cwd=ROOT,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         time.sleep(1.0)
@@ -42,7 +43,7 @@ def live(binary: Path, name: str, marker: str | None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "build/bin/ws")
+    parser.add_argument("--binary", type=Path, default=default_binary())
     args = parser.parse_args()
     binary = args.binary.resolve()
     authored_lua = [p for p in (ROOT / "examples").rglob("*.lua")
@@ -52,7 +53,7 @@ def main():
                    cwd=ROOT, check=True, timeout=120)
     for name, marker in (("demo", "DEMO_OK"), ("logging", "LOGGING_DEMO_OK"),
                          ("log_controls", "LOG_CONTROLS_OK"), ("generation", "GENERATED_APP_OK"),
-                         ("ws_language", "WS_LANGUAGE_RPC_OK"), ("network", "NETWORK_EXAMPLE_OK")):
+                         ("ws_language", "WS_LANGUAGE_RPC_OK"), ("network", "NETWORK_EXAMPLE_OK"), ("native_module", "NATIVE_MODULE_EXAMPLE_OK"), ("lualib", "LUALIB_EXAMPLE_OK")):
         run(binary, [f"examples/{name}/runtime.ws"], marker)
     run(binary, ["examples/log_controls/runtime_ini.ws"], "LOG_CONTROLS_OK")
     run(binary, ["run", "examples/scripts/hello.ws", "--", "Alice"], "Hello, Alice")
@@ -65,6 +66,7 @@ def main():
     live(binary, "config", "watching")
     live(binary, "debugging", "count")
     live(binary, "monitoring", None)
+    live(binary, "telnet_debug", "telnet_debug listening", "examples/telnet_debug/runtime_auto.ws")
     print("WS examples: authored sources/configurations, test isolation and service execution passed")
 
 

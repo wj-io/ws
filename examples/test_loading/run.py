@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from build_paths import default_binary
 EXAMPLE = "examples/test_loading"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "build/bin/ws")
+    parser.add_argument("--binary", type=Path, default=default_binary())
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():

@@ -42,8 +42,9 @@ and `default/stdlib.wd`. After editing these declarations, rebuild and verify it
 with the internal Lua 5.5 interpreter:
 
 ```sh
-build/tools/lua tools/build_ws_core_stdlib.lua
-build/tools/lua tools/build_ws_core_stdlib.lua --check
+BUILD_DIR=$(make -s print-build-dir)
+"$BUILD_DIR/tools/lua" tools/build_ws_core_stdlib.lua
+"$BUILD_DIR/tools/lua" tools/build_ws_core_stdlib.lua --check
 ```
 
 The generator is maintained Lua source derived from the fork's serializer, with

@@ -12,7 +12,7 @@ local core = require("ws.compiler.core")
 local input = require("ws.compiler.core.input")
 
 local sdk = {}
-local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test", "ws.net", "ws.bytebuf"}
+local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test", "ws.net", "ws.bytebuf", "ws.admin"}
 for _, name in ipairs(names) do
    local file = assert(io.open(sdk_root .. "/" .. name:gsub("%.", "/") .. ".wd", "rb"))
    sdk[name] = assert(file:read("*a"))
@@ -57,12 +57,20 @@ local shared = require("ws.shared")
 local test = require("ws.test")
 local net = require("ws.net")
 local bytebuf = require("ws.bytebuf")
+local admin = require("ws.admin")
 local type T = require("ws.types")
 local record App
    init: function(args: T.WsCodecValue)
 end
 function App.init(_: T.WsCodecValue)
+   admin.set_stats(false)
+   print(admin.stats_status().enabled, admin.modules())
+   local execution = admin.exec("echo", "return 42", {timeout_ms=1000, memory_limit_bytes=8388608})
+   print(execution.ok, execution.output, execution.values)
+   admin.log({op="status"})
    module.sleep(0)
+   local native_target = module.load("c.counter", {instance_mode="singleton", args={initial=1}, timeout_ms=1000})
+   module.call(native_target, "lua", "get")
    module.status()
    module.spawn("workers")
    module.send("echo", "lua", "ping", 42)
@@ -168,6 +176,11 @@ local negative = {
    {"ByteBuf compose argument", [[local b=require("ws.bytebuf") b.compose({"raw"})]]},
    {"configuration startup args remain plain data", [[local type T=require("ws.types") local b=require("ws.bytebuf") local definition:T.WsModuleDefinition={entry_script="main.ws",startup_args=b.from("not IPC data")} print(definition)]]},
    {"socket is not a cross-VM codec value", [[local type T=require("ws.types") local m=require("ws.module") local socket:T.WsTcpStream=nil m.send("echo","lua",socket)]]},
+   {"load instance mode enum", [[local m=require("ws.module") m.load("c.counter",{instance_mode="pool"})]]},
+   {"load args table", [[local m=require("ws.module") m.load("c.counter",{args=42})]]},
+   {"load instance id type", [[local m=require("ws.module") m.load("c.counter",{instance_mode="multiple",id="17"})]]},
+   {"admin statistics requires boolean", [[local a=require("ws.admin") a.set_stats("on")]]},
+   {"admin execution budget type", [[local a=require("ws.admin") a.exec("room", "return 1", {memory_limit_bytes="small"})]]},
 }
 for _, case in ipairs(negative) do
    local failures = check(case[2])

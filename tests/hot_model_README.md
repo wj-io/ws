@@ -5,11 +5,12 @@
 在仓库根目录执行：
 
 ```sh
-make build/tools/lua
-build/tools/lua tests/test_hot_model.lua
+BUILD_DIR=$(make -s print-build-dir)
+make "$BUILD_DIR/tools/lua"
+"$BUILD_DIR/tools/lua" tests/test_hot_model.lua
 ```
 
-默认 `make` 只生成业务入口 `build/bin/ws`；上面的解释器是按需构建的内部测试工具，`make test` 也会自动构建它，不需要随业务部署。开发时也可使用 Lua 5.4，但项目验收使用锁定的 Lua 5.5.1 构建。测试不会加载系统 `liblua`。
+默认 `make` 等同 `make build`，生成本机原生产物、SDK/声明、HTML 手册和 VSIX；显式 `make native` 只更新原生产物。上面的解释器由构建或测试流程按需生成，是内部工具，不需要随业务部署。开发时也可使用 Lua 5.4，但项目验收使用锁定的 Lua 5.5.1 构建。测试不会加载系统 `liblua`。
 
 ## 输入与接口
 

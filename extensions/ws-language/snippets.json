@@ -3,5 +3,12 @@
   "Record": { "prefix": "record", "body": ["local record ${1:Name}", "    ${2:field}: ${3:string}", "end"], "description": "Declare a record type" },
   "Typed function": { "prefix": "function", "body": ["local function ${1:name}(${2:value}: ${3:string}): ${4:string}", "    return ${2:value}", "end"], "description": "Declare a typed function" },
   "Framework import": { "prefix": "wsrequire", "body": "local ${1:module} = require(\"ws.${1:module}\")", "description": "Import a WS framework module" },
-  "Generation directive": { "prefix": "wsgen", "body": "--ws:gen ws run ${1:tools/schema.gen.ws}", "description": "Explicit ws gen command, executed only by ws gen or Run Generator" }
+  "Generation directive": { "prefix": "wsgen", "body": "--ws:gen ws run ${1:tools/schema.gen.ws}", "description": "Explicit ws gen command, executed only by ws gen or Run Generator" },
+  "Function documentation": { "prefix": "wsdoc", "body": ["---${1:Summary.}", "---@param ${2:value} ${3:string} @${4:Parameter description.}", "---@return ${5:string} @${6:Return description.}", "$0"], "description": "EmmyLua-style function documentation; actual WS types belong in the signature" },
+  "Documented typed function": { "prefix": "wsdocfunction", "body": ["---${1:Summary.}", "---@param ${2:value} ${3:string} @${4:Parameter description.}", "---@return ${5:string} @${6:Return description.}", "local function ${7:name}(${2:value}: ${3:string}): ${5:string}", "    $0", "end"], "description": "Typed WS function with EmmyLua-style documentation" },
+  "Parameter documentation": { "prefix": "wsdocparam", "body": "---@param ${1:name} ${2:string} @${3:Description.}", "description": "Document a function parameter" },
+  "Return documentation": { "prefix": "wsdocreturn", "body": "---@return ${1:string} @${2:Description.}", "description": "Document a function return value" },
+  "Class documentation": { "prefix": "wsdocclass", "body": ["---${1:Summary.}", "---@class ${2:Name}", "---@field ${3:field} ${4:string} @${5:Field description.}", "$0"], "description": "EmmyLua-style class and field editor metadata" },
+  "Type documentation": { "prefix": "wsdoctype", "body": "---@type ${1:string}", "description": "Document an editor type; does not replace a WS type annotation" },
+  "Generic documentation": { "prefix": "wsdocgeneric", "body": "---@generic ${1:T}", "description": "Document a generic type parameter" }
 }

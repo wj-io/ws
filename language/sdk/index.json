@@ -1,47 +1,348 @@
 {
   "format_version": 1,
-  "digest": "b071e84fee0520d25dee44cf230651a1064cc9eb02187ca6f51be4d9487e404d",
-  "api_count": 117,
+  "ws_version": "0.2.0-dev",
+  "digest": "54e591ce4dbefa854366a019ee86089fc50b07315d41ca824eaf99bb523e4083",
+  "api_count": 129,
+  "catalog_digest": "091a44c6740947821f59c6672d0cd48db28e3742afcde1fa62a4772bc511786a",
+  "catalog_files": [
+    {
+      "path": "example/compat.wd",
+      "sha256": "fc0ef9cf6c30ecc93ab7793e148f9451942fe79a7463e8009009fd27675c4375",
+      "library_id": "example"
+    },
+    {
+      "path": "example/native.wd",
+      "sha256": "71e521a9eeffbd382ce6cd935b7710fd6d3e757d23d3664e527908cb30e19d6a",
+      "library_id": "example"
+    },
+    {
+      "path": "example/text.wd",
+      "sha256": "20eaf529f447a3139aa863d7aafe6809f50b6ee919d8b6facb8c51070bb6cfec",
+      "library_id": "example"
+    }
+  ],
+  "framework_catalog_digest": "707510d9e4789cead2c66dfdbe0be7e50d1c2c6582b2df2ce1f80a9238b92e87",
+  "framework_providers": [
+    {
+      "id": "wsio",
+      "version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
+    }
+  ],
+  "framework_exports": [
+    {
+      "name": "ws.bytebuf",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/bytebuf.wd",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_id": "wsio",
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ],
+      "profile_bits": 3
+    },
+    {
+      "name": "ws.net",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/net.wd",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_id": "wsio",
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ],
+      "profile_bits": 3
+    }
+  ],
+  "declaration_files": [
+    {
+      "path": "example/compat.wd",
+      "sha256": "fc0ef9cf6c30ecc93ab7793e148f9451942fe79a7463e8009009fd27675c4375"
+    },
+    {
+      "path": "example/native.wd",
+      "sha256": "71e521a9eeffbd382ce6cd935b7710fd6d3e757d23d3664e527908cb30e19d6a"
+    },
+    {
+      "path": "example/text.wd",
+      "sha256": "20eaf529f447a3139aa863d7aafe6809f50b6ee919d8b6facb8c51070bb6cfec"
+    },
+    {
+      "path": "ws/admin.wd",
+      "sha256": "990ac7427956ecf63eaafa17c122744d47e918fbc27b561b35c0f26138047538"
+    },
+    {
+      "path": "ws/bytebuf.wd",
+      "sha256": "58404d6cc6482547dcf9c409c885939ceac97b4c7a17e0ac36ef6607c9459128"
+    },
+    {
+      "path": "ws/conf.wd",
+      "sha256": "63a1bef7f3ca300bab54f25bba0502642a27f4ab4bacea33b7dec04e5b630166"
+    },
+    {
+      "path": "ws/log.wd",
+      "sha256": "260a56be30a40443300d677d906a6e9c541754362dffe7300be88a85597dbfbd"
+    },
+    {
+      "path": "ws/module.wd",
+      "sha256": "2629e8b7ef2258865472fd76fbb9a6baaf6af51a5053663f75d80e713e5e8921"
+    },
+    {
+      "path": "ws/net.wd",
+      "sha256": "e37d03a960307276250873465059dd64dbf0703d3bf4d04854f56cc8d036ff74"
+    },
+    {
+      "path": "ws/shared.wd",
+      "sha256": "c0a1c417bf645f708d71d94ceaa2921500e772df30f3f05d254f3e3f7388c310"
+    },
+    {
+      "path": "ws/test.wd",
+      "sha256": "d9ee545e1851a4d71e0bb1d9c878217c72a579194019e10fab64cc27537ea3bb"
+    },
+    {
+      "path": "ws/types.wd",
+      "sha256": "dc022c028354987b8200c3ad6605199e9c55ad42e2b4f08336c3e35b5ca9b39c"
+    }
+  ],
   "modules": [
     {
       "name": "ws.types",
       "path": "ws/types.wd",
-      "scope": "declarations"
+      "scope": "declarations",
+      "origin": "builtin",
+      "kind": "declaration",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen",
+        "config"
+      ]
     },
     {
       "name": "ws.module",
       "path": "ws/module.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
+      ]
     },
     {
       "name": "ws.log",
       "path": "ws/log.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
+      ]
     },
     {
       "name": "ws.conf",
       "path": "ws/conf.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
+      ]
     },
     {
       "name": "ws.shared",
       "path": "ws/shared.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
+      ]
     },
     {
       "name": "ws.test",
       "path": "ws/test.wd",
-      "scope": "test-only"
+      "scope": "test-only",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "test"
+      ]
     },
     {
       "name": "ws.net",
       "path": "ws/net.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "framework",
+      "kind": "host-adapter",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "scope": "business"
+      "scope": "business",
+      "origin": "framework",
+      "kind": "host-adapter",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
+    },
+    {
+      "name": "ws.admin",
+      "path": "ws/admin.wd",
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
+      ]
+    },
+    {
+      "name": "example.compat",
+      "path": "example/compat.wd",
+      "scope": "business",
+      "line": 2,
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "lua",
+      "kind": "lua",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "summary": "Statically linked library example"
+    },
+    {
+      "name": "example.native",
+      "path": "example/native.wd",
+      "scope": "business",
+      "line": 2,
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "c",
+      "kind": "c",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "summary": "Statically linked library example"
+    },
+    {
+      "name": "example.text",
+      "path": "example/text.wd",
+      "scope": "business",
+      "line": 2,
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "ws",
+      "kind": "ws",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "summary": "Statically linked library example"
     }
   ],
   "apis": [
@@ -49,7 +350,7 @@
       "name": "ByteBuf:capacity",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 506,
+      "line": 1069,
       "signature": "ByteBuf:capacity() -> count",
       "declaration": "function(self: WsByteBuf): integer",
       "summary": "查询逻辑容量。",
@@ -57,13 +358,41 @@
         "与已写字节数不同；池的实际backing分配可能更大。"
       ],
       "entry": "bytebuf-capacity",
-      "scope": "business"
+      "member": "capacity",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:clear",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 521,
+      "line": 1131,
       "signature": "ByteBuf:clear() -> self",
       "declaration": "function(self: WsByteBuf): WsByteBuf",
       "summary": "重置可写对象读写索引。",
@@ -71,13 +400,41 @@
         "将reader/writer置0，保留容量，不承诺擦除历史字节。只读对象禁止clear；既有快照不改变。"
       ],
       "entry": "bytebuf-clear",
-      "scope": "business"
+      "member": "clear",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:close",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 524,
+      "line": 1143,
       "signature": "ByteBuf:close()",
       "declaration": "function(self: WsByteBuf)",
       "summary": "幂等释放本包装的原生引用。",
@@ -86,13 +443,41 @@
         "子视图、MQ/发送pin有自己的引用，关闭本包装不会撤销已接纳快照；之后访问本包装报BUF_CLOSED。"
       ],
       "entry": "bytebuf-close",
-      "scope": "business"
+      "member": "close",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:copy",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 512,
+      "line": 1095,
       "signature": "ByteBuf:copy([index[, length]]) -> buffer",
       "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): WsByteBuf",
       "summary": "复制为独立可写缓冲区。",
@@ -100,13 +485,41 @@
         "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
       ],
       "entry": "bytebuf-copy",
-      "scope": "business"
+      "member": "copy",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:get_int",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 485,
+      "line": 978,
       "signature": "ByteBuf:get_int(index[, width[, endian[, signed]]]) -> value",
       "declaration": "function(self: WsByteBuf, index: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): integer",
       "summary": "按宽度与字节序读取整数。",
@@ -115,13 +528,41 @@
         "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
       ],
       "entry": "bytebuf-get-int",
-      "scope": "business"
+      "member": "get_int",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:read_float",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 494,
+      "line": 1024,
       "signature": "ByteBuf:read_float([width[, endian]]) -> value",
       "declaration": "function(self: WsByteBuf, width?: integer | nil, endian?: WsByteOrder | nil): number",
       "summary": "以指定字节序读取有限浮点数。",
@@ -130,13 +571,41 @@
         "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
       ],
       "entry": "bytebuf-read-float",
-      "scope": "business"
+      "member": "read_float",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:read_int",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 482,
+      "line": 962,
       "signature": "ByteBuf:read_int([width[, endian[, signed]]]) -> value",
       "declaration": "function(self: WsByteBuf, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): integer",
       "summary": "按宽度与字节序读取整数。",
@@ -145,13 +614,41 @@
         "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
       ],
       "entry": "bytebuf-read-int",
-      "scope": "business"
+      "member": "read_int",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:read_slice",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 518,
+      "line": 1120,
       "signature": "ByteBuf:read_slice(length) -> buffer",
       "declaration": "function(self: WsByteBuf, length: integer): WsByteBuf",
       "summary": "读取零拷贝只读切片并推进reader。",
@@ -159,13 +656,41 @@
         "与slice(reader,length)相同，但成功后推进来源reader；失败不改变索引。"
       ],
       "entry": "bytebuf-read-slice",
-      "scope": "business"
+      "member": "read_slice",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:readable_bytes",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 503,
+      "line": 1058,
       "signature": "ByteBuf:readable_bytes() -> count",
       "declaration": "function(self: WsByteBuf): integer",
       "summary": "查询可读字节数。",
@@ -173,13 +698,41 @@
         "始终等于writer_index-reader_index。"
       ],
       "entry": "bytebuf-readable-bytes",
-      "scope": "business"
+      "member": "readable_bytes",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:reader_index",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 497,
+      "line": 1036,
       "signature": "ByteBuf:reader_index([index]) -> integer|self",
       "declaration": "function(self: WsByteBuf, index?: integer | nil): integer | WsByteBuf",
       "summary": "查询或调整独立读索引。",
@@ -187,13 +740,41 @@
         "省略参数返回0-based读索引；传index仅改变本包装的reader，不修改共享字节。只读快照也允许调整reader。"
       ],
       "entry": "bytebuf-reader-index",
-      "scope": "business"
+      "member": "reader_index",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:set_int",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 488,
+      "line": 995,
       "signature": "ByteBuf:set_int(index, value[, width[, endian[, signed]]]) -> self",
       "declaration": "function(self: WsByteBuf, index: integer, value: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): WsByteBuf",
       "summary": "按宽度与字节序写入整数。",
@@ -202,13 +783,41 @@
         "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
       ],
       "entry": "bytebuf-set-int",
-      "scope": "business"
+      "member": "set_int",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:slice",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 509,
+      "line": 1082,
       "signature": "ByteBuf:slice([index[, length]]) -> buffer",
       "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): WsByteBuf",
       "summary": "取得零拷贝只读切片。",
@@ -216,13 +825,41 @@
         "不推进来源reader；默认取当前可读区，允许零长度。保留整块backing容量预算；来源close不撤销切片，来源后续修改走COW。"
       ],
       "entry": "bytebuf-slice",
-      "scope": "business"
+      "member": "slice",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:to_string",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 515,
+      "line": 1108,
       "signature": "ByteBuf:to_string([index[, length]]) -> value",
       "declaration": "function(self: WsByteBuf, index?: integer | nil, length?: integer | nil): string",
       "summary": "复制字节为Lua字符串。",
@@ -230,13 +867,41 @@
         "不推进来源reader；默认取当前可读区，允许零长度。产生实际字节复制，受预算与Lua分配限制。"
       ],
       "entry": "bytebuf-to-string",
-      "scope": "business"
+      "member": "to_string",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:write",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 476,
+      "line": 931,
       "signature": "ByteBuf:write(value) -> self",
       "declaration": "function(self: WsByteBuf, value: string): WsByteBuf",
       "summary": "在writer位置追加字符串。",
@@ -244,13 +909,41 @@
         "复制字符串字节，成功推进writer；需要时有界扩容，存在快照时先COW。"
       ],
       "entry": "bytebuf-write",
-      "scope": "business"
+      "member": "write",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:write_float",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 491,
+      "line": 1010,
       "signature": "ByteBuf:write_float(value[, width[, endian]]) -> self",
       "declaration": "function(self: WsByteBuf, value: number, width?: integer | nil, endian?: WsByteOrder | nil): WsByteBuf",
       "summary": "以指定字节序追加有限浮点数。",
@@ -259,13 +952,41 @@
         "首版仅支持有限值；读取NaN/Inf或写入超出选定宽度的值抛BUF_FLOAT_RANGE。"
       ],
       "entry": "bytebuf-write-float",
-      "scope": "business"
+      "member": "write_float",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:write_int",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 479,
+      "line": 947,
       "signature": "ByteBuf:write_int(value[, width[, endian[, signed]]]) -> self",
       "declaration": "function(self: WsByteBuf, value: integer, width?: integer | nil, endian?: WsByteOrder | nil, signed?: boolean | nil): WsByteBuf",
       "summary": "按宽度与字节序写入整数。",
@@ -274,13 +995,41 @@
         "有符号使用二进制补码；值不能被Lua integer表达或不在所选范围时BUF_INTEGER_RANGE。失败不推进索引。"
       ],
       "entry": "bytebuf-write-int",
-      "scope": "business"
+      "member": "write_int",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ByteBuf:writer_index",
       "module": "ws.bytebuf",
       "path": "ws/types.wd",
-      "line": 500,
+      "line": 1047,
       "signature": "ByteBuf:writer_index() -> count",
       "declaration": "function(self: WsByteBuf): integer",
       "summary": "查询写索引。",
@@ -288,13 +1037,41 @@
         "只读查询，不接受setter；仅write/clear等原生操作推进。"
       ],
       "entry": "bytebuf-writer-index",
-      "scope": "business"
+      "member": "writer_index",
+      "owner": "ByteBuf",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "ConfigFile:close",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 242,
+      "line": 482,
       "signature": "file:close() -> boolean | nil, error",
       "declaration": "function(self: WsConfigFile): boolean | nil, string | nil",
       "summary": "停止监控并释放本地配置状态，不删除 shared 最后版本。",
@@ -303,13 +1080,17 @@
         "支持 Lua 5.5 的 <close> 局部变量；关闭为本地清理，不要求再次执行文件 I/O。重复 close 可以安全调用。"
       ],
       "entry": "conf-file-close",
+      "member": "close",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:get",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 221,
+      "line": 373,
       "signature": "file:get(path1, ...) -> value | nil, error",
       "declaration": "function(self: WsConfigFile, ...: string | integer): any, string | nil",
       "summary": "读取最后一次成功接受的本地配置值。",
@@ -318,13 +1099,17 @@
         "这里只读本文件对象的本地快照，不重新读盘，也不自动从 shared 获取其他发布者的更新。"
       ],
       "entry": "conf-file-get",
+      "member": "get",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:publish",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 227,
+      "line": 403,
       "signature": "file:publish(data_name) -> version | nil, error",
       "declaration": "function(self: WsConfigFile, data_name: string): integer | nil, string | nil",
       "summary": "将已接受配置原子发布为一个 shared 数据集。",
@@ -335,13 +1120,17 @@
         "conf.load 句柄发布其完整已接受配置：根对象字段直接位于根，命名分段以调用时传入的 section 名为键。直接修改业务 obj 不会自动改变发布内容。"
       ],
       "entry": "conf-file-publish",
+      "member": "publish",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:reload",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 230,
+      "line": 430,
       "signature": "file:reload([force]) -> changed, version | nil, error",
       "declaration": "function(self: WsConfigFile, force?: boolean | nil): boolean | nil, integer | string | nil",
       "summary": "重新读取配置，成功后同时更新本地数据和绑定的 shared 版本。",
@@ -352,13 +1141,17 @@
         "conf.load 句柄每次从首次加载前保存的默认值构造候选；删除文件配置项会恢复初始默认值。原有根与可复用嵌套 table 保持身份，数组按整组结果更新。失败保留所有绑定对象、已接受文件字节及 shared 旧版本。"
       ],
       "entry": "conf-file-reload",
+      "member": "reload",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:status",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 239,
+      "line": 470,
       "signature": "file:status() -> table",
       "declaration": "function(self: WsConfigFile): WsConfigStatus",
       "summary": "查询文件对象与自动重载状态的独立快照。",
@@ -366,13 +1159,17 @@
         "读取本 VM 维护的状态，不访问磁盘、不请求其他 module，也不复制配置值。可用于管理接口显示最近成功版本与最近错误。"
       ],
       "entry": "conf-file-status",
+      "member": "status",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:unwatch",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 236,
+      "line": 462,
       "signature": "file:unwatch() -> boolean | nil, error",
       "declaration": "function(self: WsConfigFile): boolean | nil, string | nil",
       "summary": "请求停止当前文件监控，保留本地及 shared 数据。",
@@ -381,13 +1178,17 @@
         "这是监控控制，不关闭配置对象，也不删除已发布数据；之后可手动 reload 或重新 watch。"
       ],
       "entry": "conf-file-unwatch",
+      "member": "unwatch",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:values",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 224,
+      "line": 384,
       "signature": "file:values() -> table | nil, error",
       "declaration": "function(self: WsConfigFile): table | nil, string | nil",
       "summary": "取得完整本地配置的独立副本。",
@@ -395,13 +1196,17 @@
         "复制最后一次成功接受的完整数据，不读取文件。适合发布者进行检查或导出；修改返回值不会改变文件对象，也不会写入 shared。"
       ],
       "entry": "conf-file-values",
+      "member": "values",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "ConfigFile:watch",
       "module": "ws.conf",
       "path": "ws/types.wd",
-      "line": 233,
+      "line": 451,
       "signature": "file:watch([options]) -> task_id | nil, error",
       "declaration": "function(self: WsConfigFile, options?: WsConfigWatchOptions | nil): integer | nil, string | nil",
       "summary": "启动一个框架任务，定时检查并重新发布变化文件。",
@@ -412,13 +1217,17 @@
         "对于 conf.load 返回的句柄，每次成功重载还会同步更新最初绑定的所有对象；失败时对象与 shared 均保留上一份成功值。"
       ],
       "entry": "conf-file-watch",
+      "member": "watch",
+      "owner": "ConfigFile",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedHandle:get",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 182,
+      "line": 263,
       "signature": "handle:get(key, ...) -> value, data_version",
       "declaration": "function(self: WsSharedHandle, ...: string | integer): WsSharedValue, integer",
       "summary": "一次获取当前根，在同一版本中解析整条路径。",
@@ -427,13 +1236,17 @@
         "路径不存在或中途遇到标量时返回 nil；仍会返回本次 acquire 的版本。缺失键不使用默认值参数。"
       ],
       "entry": "shared-handle-get",
+      "member": "get",
+      "owner": "SharedHandle",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedHandle:snapshot",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 185,
+      "line": 276,
       "signature": "handle:snapshot() -> SharedSnapshot",
       "declaration": "function(self: WsSharedHandle): WsSharedSnapshot",
       "summary": "固定取得时的数据版本，供多个字段或跨等待保持一致读取。",
@@ -442,13 +1255,17 @@
         "缓存 SharedHandle 本身不会固定版本；创建 SharedSnapshot 才会持有版本。快照可以保存在本 VM 的局部变量中跨 module.call 或 sleep 使用。"
       ],
       "entry": "shared-handle-snapshot",
+      "member": "snapshot",
+      "owner": "SharedHandle",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedSnapshot:close",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 213,
+      "line": 354,
       "signature": "snapshot:close() -> ()",
       "declaration": "function(self: WsSharedSnapshot)",
       "summary": "幂等关闭整个读取租约及其派生视图。",
@@ -457,13 +1274,17 @@
         "关闭影响从该快照取得的所有根视图、子视图和迭代器。已经返回的普通数字、布尔、Lua 字符串不受影响。重复 close 不报错。"
       ],
       "entry": "shared-snapshot-close",
+      "member": "close",
+      "owner": "SharedSnapshot",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedSnapshot:get",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 204,
+      "line": 329,
       "signature": "snapshot:get(key, ...) -> value",
       "declaration": "function(self: WsSharedSnapshot, ...: string | integer): WsSharedValue",
       "summary": "在快照固定版本中解析路径。",
@@ -472,13 +1293,17 @@
         "省略全部键返回根 SharedView；固定版本号应另调用 snapshot:version()。"
       ],
       "entry": "shared-snapshot-get",
+      "member": "get",
+      "owner": "SharedSnapshot",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedSnapshot:root",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 207,
+      "line": 338,
       "signature": "snapshot:root() -> SharedView",
       "declaration": "function(self: WsSharedSnapshot): WsSharedView",
       "summary": "取得快照的根只读视图。",
@@ -487,13 +1312,17 @@
         "普通 GC 释放父快照时，仍存活根/子视图保持有效；显式 snapshot:close() 则连同它们一起失效。"
       ],
       "entry": "shared-snapshot-root",
+      "member": "root",
+      "owner": "SharedSnapshot",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "SharedSnapshot:version",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 210,
+      "line": 345,
       "signature": "snapshot:version() -> data_version",
       "declaration": "function(self: WsSharedSnapshot): integer",
       "summary": "返回快照已固定的数据版本。",
@@ -501,13 +1330,17 @@
         "该值不会因之后 publish 而更新。快照关闭后不能再查询版本；如需长期诊断可在关闭前把数字保存为普通 Lua 值。"
       ],
       "entry": "shared-snapshot-version",
+      "member": "version",
+      "owner": "SharedSnapshot",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "TcpListener:accept",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 533,
+      "line": 1166,
       "signature": "TcpListener:accept([timeout_ms]) -> stream|nil, error, peer|nil",
       "declaration": "function(self: WsTcpListener, timeout_ms?: integer | nil): WsTcpStream | nil, string | nil, WsNetAddress | nil",
       "summary": "等待并接受一个TCP连接。",
@@ -515,13 +1348,41 @@
         "返回的stream属于监听器所属VM，不跨线程/VM转移fd；listener close会唤醒等待。"
       ],
       "entry": "net-accept",
-      "scope": "business"
+      "member": "accept",
+      "owner": "TcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpListener:close",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 539,
+      "line": 1188,
       "signature": "TcpListener:close() -> true",
       "declaration": "function(self: WsTcpListener): boolean",
       "summary": "幂等关闭本VM网络对象。",
@@ -530,13 +1391,41 @@
         "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
       ],
       "entry": "net-tcplistener-close",
-      "scope": "business"
+      "member": "close",
+      "owner": "TcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpListener:local_address",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 536,
+      "line": 1179,
       "signature": "TcpListener:local_address() -> address|nil, error",
       "declaration": "function(self: WsTcpListener): WsNetAddress | nil, string | nil",
       "summary": "查询本地数字地址。",
@@ -544,13 +1433,41 @@
         "查询不yield；返回table可自由保存修改，不改变socket。"
       ],
       "entry": "net-local-address",
-      "scope": "business"
+      "member": "local_address",
+      "owner": "TcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:close",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 563,
+      "line": 1281,
       "signature": "TcpStream:close() -> true",
       "declaration": "function(self: WsTcpStream): boolean",
       "summary": "幂等关闭本VM网络对象。",
@@ -559,13 +1476,41 @@
         "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
       ],
       "entry": "net-tcpstream-close",
-      "scope": "business"
+      "member": "close",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:local_address",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 557,
+      "line": 1259,
       "signature": "TcpStream:local_address() -> address|nil, error",
       "declaration": "function(self: WsTcpStream): WsNetAddress | nil, string | nil",
       "summary": "查询本地数字地址。",
@@ -573,13 +1518,41 @@
         "查询不yield；返回table可自由保存修改，不改变socket。"
       ],
       "entry": "net-tcpstream-local-address",
-      "scope": "business"
+      "member": "local_address",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:peer_address",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 560,
+      "line": 1272,
       "signature": "TcpStream:peer_address() -> address|nil, error",
       "declaration": "function(self: WsTcpStream): WsNetAddress | nil, string | nil",
       "summary": "查询对端数字地址。",
@@ -587,13 +1560,41 @@
         "查询不yield；返回table可自由保存修改，不改变socket。"
       ],
       "entry": "net-tcpstream-peer-address",
-      "scope": "business"
+      "member": "peer_address",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:read",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 548,
+      "line": 1213,
       "signature": "TcpStream:read([max_bytes[, timeout_ms]]) -> buffer|nil, error",
       "declaration": "function(self: WsTcpStream, max_bytes?: integer | nil, timeout_ms?: integer | nil): WsByteBuf | nil, string | nil",
       "summary": "读取当前可用的一段TCP字节。",
@@ -602,13 +1603,41 @@
         "EOF明确返回nil,\"EOF\"；成功不返回空ByteBuf。"
       ],
       "entry": "net-read",
-      "scope": "business"
+      "member": "read",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:shutdown_write",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 554,
+      "line": 1246,
       "signature": "TcpStream:shutdown_write() -> true|nil, error",
       "declaration": "function(self: WsTcpStream): boolean | nil, string | nil",
       "summary": "关闭TCP写方向，保留读方向。",
@@ -616,13 +1645,41 @@
         "发送FIN，不丢弃已经可读的数据；后续read仍可等待响应或EOF。"
       ],
       "entry": "net-shutdown-write",
-      "scope": "business"
+      "member": "shutdown_write",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "TcpStream:write",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 551,
+      "line": 1232,
       "signature": "TcpStream:write(buffer[, timeout_ms]) -> count|nil, error, partial",
       "declaration": "function(self: WsTcpStream, buffer: WsByteBuf, timeout_ms?: integer | nil): integer | nil, string | nil, integer",
       "summary": "完整写出ByteBuf可读区。",
@@ -631,13 +1688,41 @@
         "提交时保留只读快照，source修改走COW；等待期间占用写背压预算，完成/失败/关闭释放pin。"
       ],
       "entry": "net-write",
-      "scope": "business"
+      "member": "write",
+      "owner": "TcpStream",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:close",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 587,
+      "line": 1378,
       "signature": "UdpSocket:close() -> true",
       "declaration": "function(self: WsUdpSocket): boolean",
       "summary": "幂等关闭本VM网络对象。",
@@ -646,13 +1731,41 @@
         "允许作为__close/GC清理，module退出期间仍安全；不能经MQ传递socket。"
       ],
       "entry": "net-udpsocket-close",
-      "scope": "business"
+      "member": "close",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:local_address",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 581,
+      "line": 1356,
       "signature": "UdpSocket:local_address() -> address|nil, error",
       "declaration": "function(self: WsUdpSocket): WsNetAddress | nil, string | nil",
       "summary": "查询本地数字地址。",
@@ -660,13 +1773,41 @@
         "查询不yield；返回table可自由保存修改，不改变socket。"
       ],
       "entry": "net-udpsocket-local-address",
-      "scope": "business"
+      "member": "local_address",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:peer_address",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 584,
+      "line": 1369,
       "signature": "UdpSocket:peer_address() -> address|nil, error",
       "declaration": "function(self: WsUdpSocket): WsNetAddress | nil, string | nil",
       "summary": "查询对端数字地址。",
@@ -674,13 +1815,41 @@
         "查询不yield；返回table可自由保存修改，不改变socket。"
       ],
       "entry": "net-udpsocket-peer-address",
-      "scope": "business"
+      "member": "peer_address",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:recvfrom",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 572,
+      "line": 1307,
       "signature": "UdpSocket:recvfrom([max_bytes[, timeout_ms]]) -> buffer|nil, error, peer|nil, truncated",
       "declaration": "function(self: WsUdpSocket, max_bytes?: integer | nil, timeout_ms?: integer | nil): WsByteBuf | nil, string | nil, WsNetAddress | nil, boolean",
       "summary": "等待一条UDP报文。",
@@ -689,13 +1858,41 @@
         "超过max_bytes的报文返回前缀及truncated=true，余下字节丢弃；不会报告未知的完整原长度。"
       ],
       "entry": "net-recvfrom",
-      "scope": "business"
+      "member": "recvfrom",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:send",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 575,
+      "line": 1324,
       "signature": "UdpSocket:send(buffer[, timeout_ms]) -> count|nil, error",
       "declaration": "function(self: WsUdpSocket, buffer: WsByteBuf, timeout_ms?: integer | nil): integer | nil, string | nil",
       "summary": "发送一条UDP报文。",
@@ -704,13 +1901,41 @@
         "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
       ],
       "entry": "net-send",
-      "scope": "business"
+      "member": "send",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "UdpSocket:sendto",
       "module": "ws.net",
       "path": "ws/types.wd",
-      "line": 578,
+      "line": 1343,
       "signature": "UdpSocket:sendto(buffer, host, port[, timeout_ms]) -> count|nil, error",
       "declaration": "function(self: WsUdpSocket, buffer: WsByteBuf, host: string, port: integer, timeout_ms?: integer | nil): integer | nil, string | nil",
       "summary": "发送一条UDP报文。",
@@ -719,13 +1944,41 @@
         "成功仅表示交给本地socket；不保证交付，不自动重发；提交时pin可读快照。"
       ],
       "entry": "net-sendto",
-      "scope": "business"
+      "member": "sendto",
+      "owner": "UdpSocket",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "WriterHandle:publish",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 196,
+      "line": 312,
       "signature": "writer:publish(plain_table, expected_data_version) -> data_version",
       "declaration": "function(self: WsSharedWriter, plain_table: table, expected_data_version: integer): integer",
       "summary": "验证并构建整棵新树，以版本比较后一次切换当前根。",
@@ -735,13 +1988,17 @@
         "深度上限 64、值节点上限 1000000；重复出现的同一子表按树展开，不保留别名身份。max_bytes 还须容纳当前版本、候选、仍被持有的旧版本及读 Lease。"
       ],
       "entry": "shared-writer-publish",
+      "member": "publish",
+      "owner": "WriterHandle",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "WriterHandle:version",
       "module": "ws.shared",
       "path": "ws/types.wd",
-      "line": 193,
+      "line": 292,
       "signature": "writer:version() -> data_version",
       "declaration": "function(self: WsSharedWriter): integer",
       "summary": "读取当前有效写句柄对应数据集的最新版本号。",
@@ -750,13 +2007,166 @@
         "该查询会核验写资格；版本查询与之后 publish 并非一个事务，publish 仍必须传 expected_data_version 并处理冲突。"
       ],
       "entry": "shared-writer-version",
+      "member": "version",
+      "owner": "WriterHandle",
+      "kind": "method",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.exec",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 76,
+      "signature": "admin.exec(instance_name, source[, options]) -> result",
+      "declaration": "function(instance_name: string, source: string, options?: T.WsAdminExecOptions | nil): T.WsAdminExecResult",
+      "summary": "在指定业务module的VM中执行WS脚本并等待结果。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "管理脚本作为独立managed Task在目标VM运行，绑定精确实例名及incarnation；目标必须READY且有任务额度。可使用该VM的全局状态和受控require权限，不自动获得已有函数的lexical local/upvalue。",
+        "使用内部WS管理编译profile：WS语法、显式类型及已知SDK参与检查，未知动态全局和项目require结果保守处理；不等价于production严格构建，也不复用可信配置权限。不读取当前磁盘业务文件、不执行编译期import。",
+        "print仅覆盖新脚本的环境，读写其它全局回到目标VM；业务函数自己的print仍使用其原环境。保存的新闭包可以继续使用该VM，但已结束脚本的捕获print关闭，后续调用安全地不再输出。",
+        "脚本来源和映射有界保留至VM关闭，确保保存的闭包仍按正确owner解析require并显示原WS来源。预算耗尽明确拒绝，不删除仍可能被引用的来源。",
+        "超时/指令取消是Lua协作边界，等待RPC/网络会解除相应等待；不能抢占阻塞的第三方C函数。错误和取消不回滚此前修改，不能保证撤销已发送MQ、已启动子任务或外部副作用。",
+        "内存预算只在本脚本装载/执行切片临时包裹目标VM原Lua allocator，结束后恢复；默认普通业务不增加此分配计数。由脚本触发的GC/finalizer分配计入该活动；不覆盖C库外部分配。"
+      ],
+      "entry": "admin-exec",
+      "member": "exec",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.exec_file",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 87,
+      "signature": "admin.exec_file(instance_name, filename[, options]) -> result",
+      "declaration": "function(instance_name: string, filename: string, options?: T.WsAdminExecOptions | nil): T.WsAdminExecResult",
+      "summary": "可选地读取允许目录中的WS文件并在目标VM执行。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "filename相对可信配置admin_script_root，默认配置文件目录；无配置系统启动时默认调用cwd。绝对路径也须实际位于该根内。只接受普通.ws文件，拒绝.test.ws/_test.ws/.gen.ws/package.wd、目录、越界和超64KiB文件。直接admin.exec可提交源码，不需配置或创建脚本文件。",
+        "读取一次后按封存字节编译和执行，参数/返回值/任务预算与admin.exec相同。脚本的require按目标module归属解析，不按脚本文件所在目录扩张权限。"
+      ],
+      "entry": "admin-exec-file",
+      "member": "exec_file",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.log",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 53,
+      "signature": "admin.log(request) -> response",
+      "declaration": "function(request: table): table",
+      "summary": "从进程内管理module复用日志控制协议。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "复用ws.log及原管理通道的验证、配置基线/overlay、定时屏蔽、输出和reload逻辑，不另起日志状态。",
+        "request的op可使用已有status/get_config/set_level/set_name_level/set_enabled/set_name_enabled/mute/unmute/list_mutes/configure/reset/flush/reload/file_status等管理操作；具体字段与日志管理文档相同。"
+      ],
+      "entry": "admin-log",
+      "member": "log",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.modules",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 21,
+      "signature": "admin.modules() -> instances",
+      "declaration": "function(): {T.WsAdminModuleInfo}",
+      "summary": "查看当前进程已创建的全部module实例和运行状态。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "返回独立快照，包括已停止/失败但仍由框架保留的实例；没有创建实例的定义不在列表。",
+        "统计默认关闭，关闭时保留基础状态，不执行额外内存/CPU查询；开启后才填充统计字段。",
+        "Luaheap、ByteBuf配额计费、MQ计费和网络排队分列，不能求和冒充实例RSS。"
+      ],
+      "entry": "admin-modules",
+      "member": "modules",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.set_stats",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 38,
+      "signature": "admin.set_stats(enabled) -> enabled",
+      "declaration": "function(enabled: boolean): boolean",
+      "summary": "显式开启或关闭额外运行统计，默认关闭。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "关闭时不进行每次任务的CPU时钟读取，也不运行额外持续采样。模块/MQ原有调度计数不受影响。",
+        "从关闭切换到开启时重置当前实例CPU累计并建立新的统计代；重复开启幂等；关闭后后续快照统计字段为nil。CPU百分比必须用同一统计代、同一incarnation的两次快照差值计算。"
+      ],
+      "entry": "admin-set-stats",
+      "member": "set_stats",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.stats_status",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 44,
+      "signature": "admin.stats_status() -> stats",
+      "declaration": "function(): T.WsAdminStatsState",
+      "summary": "读取额外统计开关及采样代次。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。"
+      ],
+      "entry": "admin-stats-status",
+      "member": "stats_status",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "admin.status",
+      "module": "ws.admin",
+      "path": "ws/admin.wd",
+      "line": 29,
+      "signature": "admin.status(instance_name) -> info | nil",
+      "declaration": "function(instance_name: string): T.WsAdminModuleInfo | nil",
+      "summary": "查看指定精确实例的管理快照。",
+      "description": [
+        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
+        "返回结构同admin.modules的info。不存在返回nil，不进行组名负载均衡。"
+      ],
+      "entry": "admin-status",
+      "member": "status",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "bytebuf.alloc",
       "module": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "line": 13,
+      "line": 25,
       "signature": "bytebuf.alloc([initial[, maximum]]) -> buffer",
       "declaration": "function(initial?: integer | nil, maximum?: integer | nil): T.WsByteBuf",
       "summary": "分配可增长的可写ByteBuf。",
@@ -765,13 +2175,41 @@
         "maximum不超过bytebuf.max_buffer_bytes；底层池可能按size class分配更大块并按实际容量计费。"
       ],
       "entry": "bytebuf-alloc",
-      "scope": "business"
+      "member": "alloc",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "bytebuf.compose",
       "module": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "line": 19,
+      "line": 50,
       "signature": "bytebuf.compose(buffers) -> buffer",
       "declaration": "function(buffers: {T.WsByteBuf}): T.WsByteBuf",
       "summary": "零拷贝组合多个可读区。",
@@ -780,13 +2218,41 @@
         "返回只读、扁平片段视图；来源修改采用COW。空数组/空片段合法；片段/总长度/预算均有界。"
       ],
       "entry": "bytebuf-compose",
-      "scope": "business"
+      "member": "compose",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "bytebuf.from",
       "module": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "line": 16,
+      "line": 37,
       "signature": "bytebuf.from(value) -> buffer",
       "declaration": "function(value: string): T.WsByteBuf",
       "summary": "复制字符串到可写ByteBuf。",
@@ -794,13 +2260,41 @@
         "保留字符串内NUL及任意二进制字节；复制一次原始负载，不保留Lua字符串指针。"
       ],
       "entry": "bytebuf-from",
-      "scope": "business"
+      "member": "from",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "bytebuf.stats",
       "module": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "line": 22,
+      "line": 62,
       "signature": "bytebuf.stats() -> statistics",
       "declaration": "function(): T.WsByteBufStats",
       "summary": "查询pool和当前module的原生内存统计。",
@@ -809,13 +2303,41 @@
         "slice可能只读1字节却保留整个backing；MQ逻辑长度与此保守计费不是同一预算。"
       ],
       "entry": "bytebuf-stats",
-      "scope": "business"
+      "member": "stats",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "bytebuf.trim",
       "module": "ws.bytebuf",
       "path": "ws/bytebuf.wd",
-      "line": 25,
+      "line": 73,
       "signature": "bytebuf.trim()",
       "declaration": "function()",
       "summary": "释放pool当前空闲缓存块。",
@@ -824,13 +2346,41 @@
         "不yield，不承诺RSS立即下降，也不重置累计计数器。"
       ],
       "entry": "bytebuf-trim",
-      "scope": "business"
+      "member": "trim",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "conf.load",
       "module": "ws.conf",
       "path": "ws/conf.wd",
-      "line": 19,
+      "line": 86,
       "signature": "conf.load(filename, obj [, section1, sectionobj1, ...]) -> true, nil, ConfigFile | false, error",
       "declaration": "function(filename: string, obj: table, ...: any): boolean, string | nil, T.WsConfigFile | nil",
       "summary": "用对象现有值作为默认配置，成功后直接原地更新所有传入对象。",
@@ -844,13 +2394,17 @@
         "文件/解析/类型/绑定失败不修改任何传入对象；绑定句柄重载发布失败也保留全部对象和 shared 旧版本。原有根 table 与可复用嵌套 table 保持身份，业务缓存的子表引用在重载后仍可读取更新。"
       ],
       "entry": "conf-load",
+      "member": "load",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "conf.open",
       "module": "ws.conf",
       "path": "ws/conf.wd",
-      "line": 16,
+      "line": 58,
       "signature": "conf.open(path [, options]) -> ConfigFile | nil, error",
       "declaration": "function(path: string, options?: T.WsConfigOptions | nil): T.WsConfigFile | nil, string | nil",
       "summary": "读取配置文件并建立可发布、重载和监控的本 VM 句柄。",
@@ -861,13 +2415,17 @@
         "需要直接以现有 Lua 对象的字段作为默认值并原地更新时，优先使用 conf.load；open 仍适合显式 defaults/types/required/validate 的独立配置快照。"
       ],
       "entry": "conf-open",
+      "member": "open",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "conf.parse",
       "module": "ws.conf",
       "path": "ws/conf.wd",
-      "line": 13,
+      "line": 32,
       "signature": "conf.parse(text [, options]) -> data | nil, error",
       "declaration": "function(text: string, options?: T.WsConfigOptions | nil): table | nil, string | nil",
       "summary": "将配置文本解析成独立普通 Lua 数据 table。",
@@ -876,13 +2434,121 @@
         "所有阶段成功才返回完整结果；parse/type/required/validate 失败返回 nil,error。返回 table 由调用 VM 拥有，修改它不会影响其他 VM。"
       ],
       "entry": "conf-parse",
+      "member": "parse",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "lua",
+      "kind": "function",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "member": "label",
+      "line": 4,
+      "declaration": "function(value: string): string",
+      "summary": "Prefix a string with the compatibility example label.",
+      "name": "example.compat.label",
+      "module": "example.compat",
+      "path": "example/compat.wd",
+      "signature": "example.compat.label: function(value: string): string",
+      "description": [
+        "Conservative declaration lookup; full semantics are checked by the WS compiler."
+      ],
+      "entry": null,
+      "scope": "business"
+    },
+    {
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "c",
+      "kind": "function",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "member": "add",
+      "line": 4,
+      "declaration": "function(left: integer, right: integer): integer",
+      "summary": "Add integers with the execution kernel's modulo integer arithmetic.",
+      "name": "example.native.add",
+      "module": "example.native",
+      "path": "example/native.wd",
+      "signature": "example.native.add: function(left: integer, right: integer): integer",
+      "description": [
+        "Conservative declaration lookup; full semantics are checked by the WS compiler."
+      ],
+      "entry": null,
+      "scope": "business"
+    },
+    {
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "c",
+      "kind": "function",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "member": "next_value",
+      "line": 6,
+      "declaration": "function(): integer",
+      "summary": "Increment this VM's private counter. Raises an error at integer overflow.",
+      "name": "example.native.next_value",
+      "module": "example.native",
+      "path": "example/native.wd",
+      "signature": "example.native.next_value: function(): integer",
+      "description": [
+        "Conservative declaration lookup; full semantics are checked by the WS compiler."
+      ],
+      "entry": null,
+      "scope": "business"
+    },
+    {
+      "origin": "lualib",
+      "library": "example",
+      "library_id": "example",
+      "implementation_kind": "ws",
+      "kind": "function",
+      "profiles": [
+        "server",
+        "test",
+        "run",
+        "gen"
+      ],
+      "member": "greet",
+      "line": 4,
+      "declaration": "function(name: string): string",
+      "summary": "Return a greeting using the statically linked C dependency.",
+      "name": "example.text.greet",
+      "module": "example.text",
+      "path": "example/text.wd",
+      "signature": "example.text.greet: function(name: string): string",
+      "description": [
+        "Conservative declaration lookup; full semantics are checked by the WS compiler."
+      ],
+      "entry": null,
       "scope": "business"
     },
     {
       "name": "log.configure",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 55,
+      "line": 278,
       "signature": "log.configure(config) -> true",
       "declaration": "function(config: T.WsLogConfig): boolean",
       "summary": "完整验证并原子提交一组运行时配置。",
@@ -893,13 +2559,17 @@
         "摘要用固定 ws.log suppressed=... name=... source=... level=... window_ms=... overflow_count=... 格式，绕过等级/mute/限流但尊重显式 enabled=false。摘要 I/O 失败保留待汇总计数并推迟重试，io_errors 累加；统计饱和，不回绕。"
       ],
       "entry": "log-configure",
+      "member": "configure",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.debug",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 37,
+      "line": 164,
       "signature": "log.debug(name, field_name1, value1, ...) -> true | false | nil, error",
       "declaration": "function(name: string | nil, field_name1?: string, value1?: any, ...: any): boolean | nil, string | nil",
       "summary": "以 debug 等级写入一条调试日志。",
@@ -910,13 +2580,17 @@
         "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
       ],
       "entry": "log-debug",
+      "member": "debug",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.error",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 46,
+      "line": 236,
       "signature": "log.error(name, field_name1, value1, ...) -> true | false | nil, error",
       "declaration": "function(name: string | nil, field_name1?: string, value1?: any, ...: any): boolean | nil, string | nil",
       "summary": "以 error 等级写入一条错误日志。",
@@ -927,13 +2601,17 @@
         "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
       ],
       "entry": "log-error",
+      "member": "error",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.flush",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 34,
+      "line": 140,
       "signature": "log.flush([name]) -> true | nil, error",
       "declaration": "function(name?: string | nil): boolean | nil, string | nil",
       "summary": "刷新一个名字或全部目标的日志库文件缓冲。",
@@ -943,13 +2621,17 @@
         "同时立即尝试输出全部待汇总的洪泛摘要（即使指定 name），随后刷新所选文件。摘要尊重 enabled 开关；被显式关闭的目标保持静默。摘要失败保留计数并在后续 tick 重试；不延长无业务工作进程的生命周期。"
       ],
       "entry": "log-flush",
+      "member": "flush",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.get_config",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 58,
+      "line": 287,
       "signature": "log.get_config() -> config",
       "declaration": "function(): T.WsLogEffectiveConfig",
       "summary": "查询有效配置和运行时覆盖快照。",
@@ -957,13 +2639,17 @@
         "返回所有有效总字段、limits、rate_limit、按名规则与输出配置；文件名是规范化绝对路径。runtime_overrides 单独给出临时覆盖，使文件重载与线上手动调整关系可检查。"
       ],
       "entry": "log-get-config",
+      "member": "get_config",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.get_limits",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 19,
+      "line": 64,
       "signature": "log.get_limits() -> limits",
       "declaration": "function(): T.WsLogLimits",
       "summary": "取得当前进程日志渲染限制的一致快照。",
@@ -972,13 +2658,17 @@
         "结果由当前 VM 拥有，与宿主配置脱离；修改或保存返回表不会改变日志行为，也不跨 VM 共享该 table。读取不渲染日志对象、不读取格式中的 global 占位符、不检查文件输出是否可写。"
       ],
       "entry": "log-get-limits",
+      "member": "get_limits",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.info",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 40,
+      "line": 188,
       "signature": "log.info(name, field_name1, value1, ...) -> true | false | nil, error",
       "declaration": "function(name: string | nil, field_name1?: string, value1?: any, ...: any): boolean | nil, string | nil",
       "summary": "以 info 等级写入一条常规信息日志。",
@@ -989,13 +2679,17 @@
         "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
       ],
       "entry": "log-info",
+      "member": "info",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.is_enabled",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 28,
+      "line": 103,
       "signature": "log.is_enabled(name, level) -> boolean",
       "declaration": "function(name: string | nil, level: T.WsLogLevel): boolean",
       "summary": "检查指定日志名和等级是否会通过当前等级筛选。",
@@ -1004,13 +2698,17 @@
         "Lua 会在调用 log.debug 等函数前求值全部实参；昂贵的对象构建应放进 is_enabled 判断内部。日志库能延迟自身的字段检查、遍历与渲染，不能撤销调用方已经执行的 Lua 表达式。"
       ],
       "entry": "log-is-enabled",
+      "member": "is_enabled",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.list_mutes",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 73,
+      "line": 341,
       "signature": "log.list_mutes() -> mutes",
       "declaration": "function(): {T.WsLogMute}",
       "summary": "查询尚未过期的临时屏蔽规则。",
@@ -1018,13 +2716,17 @@
         "先按当前单调时钟移除到期项，再返回普通Lua数组。顺序不保证；快照之后规则可能被其他VM删除或自然到期。"
       ],
       "entry": "log-list-mutes",
+      "member": "list_mutes",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.mute",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 67,
+      "line": 321,
       "signature": "log.mute(rule, duration_ms) -> id",
       "declaration": "function(rule: T.WsLogMuteRule, duration_ms: integer): integer",
       "summary": "立即启用一条到期自动删除的日志屏蔽规则。",
@@ -1032,13 +2734,17 @@
         "命中任一有效mute时业务写入返回false，跳过字段校验和渲染。已给规则字段按AND连接，不使用表达式、前缀、正则或通配符。规则拷贝至宿主，修改原Lua表不影响已安装规则。"
       ],
       "entry": "log-mute",
+      "member": "mute",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.reset",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 64,
+      "line": 307,
       "signature": "log.reset() -> true",
       "declaration": "function(): boolean",
       "summary": "清除全部运行时覆盖，恢复文件基线和默认值。",
@@ -1046,13 +2752,17 @@
         "原子重建有效配置，保持最近成功的文件基线；未配置文件时恢复内置默认。只重置配置覆盖，不清累计指标或临时mute，也不修改文件。"
       ],
       "entry": "log-reset",
+      "member": "reset",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_enabled",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 49,
+      "line": 248,
       "signature": "log.set_enabled(enabled) -> true",
       "declaration": "function(enabled: boolean): boolean",
       "summary": "立即修改进程总日志开关。",
@@ -1061,13 +2771,17 @@
         "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。"
       ],
       "entry": "log-set-enabled",
+      "member": "set_enabled",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_format",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 13,
+      "line": 34,
       "signature": "log.set_format(format) -> true",
       "declaration": "function(format: string): boolean",
       "summary": "设置进程内各 module 共用的日志行格式。",
@@ -1079,13 +2793,17 @@
         "业务帧有可靠WSMP1行映射时，sys.file/line使用原.ws相对路径/行；没有该映射时保留可用Lua来源，完全未知为<unknown>/0。位置屏蔽与限流使用实际显示位置，不把未知映射假装成有效WS行。"
       ],
       "entry": "log-set-format",
+      "member": "set_format",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_level",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 22,
+      "line": 77,
       "signature": "log.set_level(level) -> true",
       "declaration": "function(level: T.WsLogLevel): boolean",
       "summary": "设置所有日志共用的最低等级。",
@@ -1094,13 +2812,17 @@
         "总等级为 warn 时，即使某个名字设为 debug，其 debug/info 仍被总筛选拦截。没有单独规则的日志名仅受总等级约束。"
       ],
       "entry": "log-set-level",
+      "member": "set_level",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_limits",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 16,
+      "line": 54,
       "signature": "log.set_limits([options]) -> true",
       "declaration": "function(options?: T.WsLogLimits | nil): boolean",
       "summary": "配置表深度、逐表项数、字符串、节点数和整行大小的安全上限。",
@@ -1111,13 +2833,17 @@
         "max_nodes 是一次写入的总值节点预算，字段值与全部 global 占位符展开共用，包括重复的全局占位符；表本身及其键、值都消耗节点。每个 table 另受 max_table_items 限制。节点、项数、深度、字符串和整行限制彼此独立，任一个达到上限都可提前停止展开并留下对应标记。"
       ],
       "entry": "log-set-limits",
+      "member": "set_limits",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_name_enabled",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 52,
+      "line": 260,
       "signature": "log.set_name_enabled(name, enabled_or_nil) -> true",
       "declaration": "function(name: string | nil, enabled?: boolean | nil): boolean",
       "summary": "立即修改指定日志名的开关覆盖。",
@@ -1125,13 +2851,17 @@
         "完整名字精确匹配。false 关闭该名，true 表示该名允许；总 enabled=false 时不能通过按名 true 重新开启。nil 清除此名字的运行时开关覆盖，恢复文件基线，基线未指定时默认开启。"
       ],
       "entry": "log-set-name-enabled",
+      "member": "set_name_enabled",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_name_level",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 25,
+      "line": 92,
       "signature": "log.set_name_level(name, level_or_nil) -> true",
       "declaration": "function(name: string | nil, level_or_nil: T.WsLogLevel | nil): boolean",
       "summary": "设置或清除指定日志名的最低等级。",
@@ -1140,13 +2870,17 @@
         "命名规则是总筛选以外的附加条件，不能降低总等级的限制。规则属于进程日志对象，而不是创建规则的 module 私有状态。"
       ],
       "entry": "log-set-name-level",
+      "member": "set_name_level",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.set_output",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 31,
+      "line": 127,
       "signature": "log.set_output(name, [options]) -> true",
       "declaration": "function(name: string | nil, options?: T.WsLogOutput | nil): boolean",
       "summary": "为默认日志或指定名字选择终端、文件及滚动保留策略。",
@@ -1159,13 +2893,17 @@
         "大小按最终编码后的字节数计入。非空当前文件加上待写整行将超过阈值时先滚动；单行大于阈值时允许完整写入空文件，避免同一条记录反复滚动。设置新目标会先验证并打开，再替换旧目标；无效配置不改变原目标。"
       ],
       "entry": "log-set-output",
+      "member": "set_output",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.status",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 61,
+      "line": 296,
       "signature": "log.status() -> state",
       "declaration": "function(): T.WsLogStatus",
       "summary": "检查累计写入/过滤/洪泛指标及有界资源占用。",
@@ -1173,13 +2911,17 @@
         "所有字段从同一锁内快照取得。累计计数不会因配置重载、reset或限流桶重建而清零；达到表示上限时饱和。"
       ],
       "entry": "log-status",
+      "member": "status",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.unmute",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 70,
+      "line": 332,
       "signature": "log.unmute(id) -> removed",
       "declaration": "function(id: integer): boolean",
       "summary": "立即移除一条临时屏蔽规则。",
@@ -1187,13 +2929,17 @@
         "仅移除指定ID，不影响其他规则或文件配置。已到期或已删除的ID返回false，适合重复清理。"
       ],
       "entry": "log-unmute",
+      "member": "unmute",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "log.warn",
       "module": "ws.log",
       "path": "ws/log.wd",
-      "line": 43,
+      "line": 212,
       "signature": "log.warn(name, field_name1, value1, ...) -> true | false | nil, error",
       "declaration": "function(name: string | nil, field_name1?: string, value1?: any, ...: any): boolean | nil, string | nil",
       "summary": "以 warn 等级写入一条告警日志。",
@@ -1204,13 +2950,17 @@
         "每次调用形成一整行，字符串中的换行和控制字符转义。宿主线程、协程、实际 module 实例、调用文件及行号自动提供给格式模板；不要从业务手工填写这些字段。"
       ],
       "entry": "log-warn",
+      "member": "warn",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.call",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 16,
+      "line": 55,
       "signature": "module.call(target, protocol, ...) → ...",
       "declaration": "function(target: string, protocol: T.WsProtocol, ...: T.WsCodecValue): any...",
       "summary": "投递一个请求并挂起当前框架任务，等待目标处理器的自动回复。",
@@ -1220,13 +2970,17 @@
         "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-call",
+      "member": "call",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.call_timeout",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 19,
+      "line": 89,
       "signature": "module.call_timeout(timeout_ms, target, protocol, ...) → ...",
       "declaration": "function(timeout_ms: integer, target: string, protocol: T.WsProtocol, ...: T.WsCodecValue): any...",
       "summary": "使用本次指定的毫秒超时发起 RPC。",
@@ -1236,13 +2990,17 @@
         "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-call-timeout",
+      "member": "call_timeout",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.consume",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 52,
+      "line": 288,
       "signature": "module.consume(options)",
       "declaration": "function(options: T.WsConsumeOptions)",
       "summary": "为当前实例登记 pull 消费处理器及并发领取额度。",
@@ -1251,13 +3009,17 @@
         "重复登记替换后续领取使用的 handler 和额度，并清除暂停标记；已领取任务拥有自己的 handler 引用，不因重注册而换成新函数。"
       ],
       "entry": "module-consume",
+      "member": "consume",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.fail",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 49,
+      "line": 270,
       "signature": "module.fail([reason])",
       "declaration": "function(reason?: string | nil)",
       "summary": "标记当前实例发生致命业务故障，交由监督流程关闭/重建。",
@@ -1266,13 +3028,17 @@
         "没有自动重启策略或预算耗尽时，实例保留为失败/停止状态；普通处理器 error 默认只结束该任务，和显式 module.fail 的含义不同。"
       ],
       "entry": "module-fail",
+      "member": "fail",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.list",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 40,
+      "line": 220,
       "signature": "module.list(definition_name) → instance_names",
       "declaration": "function(definition_name: string): {string}",
       "summary": "列出定义下保留的全部实例名称。",
@@ -1281,13 +3047,40 @@
         "定义名不存在时返回空数组，不创建定义或实例。"
       ],
       "entry": "module-list",
+      "member": "list",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "module.load",
+      "module": "ws.module",
+      "path": "ws/module.wd",
+      "line": 347,
+      "signature": "module.load(name[, options]) -> instance_name",
+      "declaration": "function(name: string, options?: T.WsModuleLoadOptions | nil): string",
+      "summary": "按目录按需加载C或WS框架module，并等待初始化完成。",
+      "description": [
+        "返回精确实例名，可直接用于module.call/send。C来自module.dylib/so；WS来自已显式构建的current，不在加载时编译。",
+        "可yield，只允许managed Task；源码加载/prepare、普通coroutine、测试predicate/micro或关闭期间拒绝。循环初始化依赖应报告错误，不无限相互等待。",
+        "单例重复load等待同一实例READY；多例无id创建新实例，有id时复用该精确实例。已READY实例不会因重复load重新初始化。",
+        "已有多例定义时，省略instance_mode沿用multiple，省略id仍创建新实例；不会隐式切回单例。",
+        "ws.telnet_debug是保留的内置系统module，按真实内置来源装载并自动获得ws.admin，不依赖admin_modules。普通目录module、同名源码或声明不能冒充该来源；module_paths覆盖不改变其可信身份。",
+        "内置ws.telnet_debug只允许singleton；首次可通过args设置终端参数。--mod使用默认参数先建立该定义后，重复load沿用同一实例，不会修改已生效的启动参数。"
+      ],
+      "entry": "module-load",
+      "member": "load",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.pause_consumer",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 55,
+      "line": 300,
       "signature": "module.pause_consumer()",
       "declaration": "function()",
       "summary": "暂停当前实例开始新的消费者任务。",
@@ -1296,13 +3089,17 @@
         "已经领取/开始的 handler 继续运行，允许完成或从已有 RPC/sleep 恢复；暂停不撤销业务效果，也不归还它仍占用的 credit。"
       ],
       "entry": "module-pause-consumer",
+      "member": "pause_consumer",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.restart",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 46,
+      "line": 255,
       "signature": "module.restart(instance_name) → instance_name",
       "declaration": "function(instance_name: string): string",
       "summary": "为已停止/失败的保留实例重建 VM。",
@@ -1311,13 +3108,17 @@
         "清零该实例累计自动重启次数，恢复 desired 状态；返回后可能仍处于 STARTING，不等待初始化完成。"
       ],
       "entry": "module-restart",
+      "member": "restart",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.resume_consumer",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 58,
+      "line": 311,
       "signature": "module.resume_consumer()",
       "declaration": "function()",
       "summary": "恢复当前实例领取/执行新的消费消息。",
@@ -1326,13 +3127,17 @@
         "本函数不 inline 执行 handler；它不创建消费者登记，也不重试已经结束/失败的请求。"
       ],
       "entry": "module-resume-consumer",
+      "member": "resume_consumer",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.self",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 13,
+      "line": 22,
       "signature": "module.self() → instance_name",
       "declaration": "function(): string",
       "summary": "取得当前实际 module 实例的完整名称。",
@@ -1341,13 +3146,17 @@
         "不产生消息、不挂起当前任务，也不创建新的 VM。"
       ],
       "entry": "module-self",
+      "member": "self",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.send",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 22,
+      "line": 113,
       "signature": "module.send(target, protocol, ...) → true | nil, error",
       "declaration": "function(target: string, protocol: T.WsProtocol, ...: T.WsCodecValue): boolean | nil, string | nil",
       "summary": "投递单向事件，只确认框架是否接纳。",
@@ -1357,13 +3166,17 @@
         "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-send",
+      "member": "send",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.sleep",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 25,
+      "line": 127,
       "signature": "module.sleep(delay_ms)",
       "declaration": "function(delay_ms: integer)",
       "summary": "挂起当前框架任务至指定毫秒延迟到期。",
@@ -1372,13 +3185,17 @@
         "唤醒后从原调用栈继续。sleep(0) 也会让出当前任务，在后续调度中恢复。"
       ],
       "entry": "module-sleep",
+      "member": "sleep",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.spawn",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 34,
+      "line": 192,
       "signature": "module.spawn(definition_name [, options]) → instance_name",
       "declaration": "function(definition_name: string, options?: T.WsSpawnOptions | nil): string",
       "summary": "为多例定义创建一个独立 VM 的具名实例。",
@@ -1388,13 +3205,17 @@
         "ByteBuf参数/返回值通过进程内不可变sidecar pin跨VM零负载复制；目标获得只读包装，来源后续修改COW。发送者close或VM重启不撤销已接纳快照，目标可独立close；普通表仍复制，其他userdata（含socket）拒绝。"
       ],
       "entry": "module-spawn",
+      "member": "spawn",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.spawn_child",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 28,
+      "line": 146,
       "signature": "module.spawn_child(fn, ...) → task_id",
       "declaration": "function(fn: (function(...: any): any...), ...: any): integer",
       "summary": "在当前 VM 中创建一个独立调度的子任务。",
@@ -1403,13 +3224,17 @@
         "函数及参数保留本 VM 中的真实 Lua 引用，不经过跨 VM codec；table 别名、函数和 userdata 身份保持，中间及末尾 nil 保留。"
       ],
       "entry": "module-spawn-child",
+      "member": "spawn_child",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.start",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 31,
+      "line": 166,
       "signature": "module.start(definition_name) → instance_name",
       "declaration": "function(definition_name: string): string",
       "summary": "启动已配置的单例 module。",
@@ -1418,13 +3243,17 @@
         "返回名称不表示 init 已执行结束。若已存在未 CLOSED/FAILED 的同名单例，直接返回该实例名称，不创建第二个 VM。"
       ],
       "entry": "module-start",
+      "member": "start",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.stats",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 61,
+      "line": 322,
       "signature": "module.stats() → statistics",
       "declaration": "function(): T.WsModuleStats",
       "summary": "取得当前框架进程的消息、实例和 Call 对象统计。",
@@ -1433,13 +3262,17 @@
         "这是诊断快照，不保持后续实时更新；不会清零累计计数或触发 GC。"
       ],
       "entry": "module-stats",
+      "member": "stats",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.status",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 37,
+      "line": 206,
       "signature": "module.status([instance_name]) → info | nil",
       "declaration": "function(instance_name?: string | nil): T.WsModuleStatus | nil",
       "summary": "查询一个精确实例的当前状态和计数。",
@@ -1448,13 +3281,17 @@
         "参数被作为精确名称查找；它不会对裸多例定义名执行负载选择。不存在的名称返回 nil，包括通常没有精确记录的裸多例名。"
       ],
       "entry": "module-status",
+      "member": "status",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "module.stop",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 43,
+      "line": 237,
       "signature": "module.stop(instance_name) → true",
       "declaration": "function(instance_name: string): boolean",
       "summary": "请求精确实例排空并停止，同时取消其自动重启意图。",
@@ -1463,13 +3300,17 @@
         "清除 desired/restart_pending，并立即撤销该世代的共享数据发布资格。停止不会清除已发布的共享数据。"
       ],
       "entry": "module-stop",
+      "member": "stop",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "net.stats",
       "module": "ws.net",
       "path": "ws/net.wd",
-      "line": 25,
+      "line": 85,
       "signature": "net.stats() -> statistics",
       "declaration": "function(): T.WsNetStats",
       "summary": "取得当前module网络资源统计。",
@@ -1477,13 +3318,41 @@
         "仅是当前时点快照；不包含其他module的socket，也不触发poll/GC。"
       ],
       "entry": "net-stats",
-      "scope": "business"
+      "member": "stats",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "net.tcp_connect",
       "module": "ws.net",
       "path": "ws/net.wd",
-      "line": 16,
+      "line": 45,
       "signature": "net.tcp_connect(host, port[, timeout_ms]) -> stream|nil, error",
       "declaration": "function(host: string, port: integer, timeout_ms?: integer | nil): T.WsTcpStream | nil, string | nil",
       "summary": "连接数字IP的TCP端点。",
@@ -1491,13 +3360,41 @@
         "连接通过reactor完成，成功返回所属VM的stream；失败不返回半初始化对象。"
       ],
       "entry": "net-tcp-connect",
-      "scope": "business"
+      "member": "tcp_connect",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "net.tcp_listen",
       "module": "ws.net",
       "path": "ws/net.wd",
-      "line": 13,
+      "line": 28,
       "signature": "net.tcp_listen(host, port[, backlog]) -> listener|nil, error",
       "declaration": "function(host: string, port: integer, backlog?: integer | nil): T.WsTcpListener | nil, string | nil",
       "summary": "创建非阻塞TCP监听器。",
@@ -1505,13 +3402,41 @@
         "监听器只属于当前VM，不能经MQ传递；不会后台accept或预读。"
       ],
       "entry": "net-tcp-listen",
-      "scope": "business"
+      "member": "tcp_listen",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "net.udp_bind",
       "module": "ws.net",
       "path": "ws/net.wd",
-      "line": 19,
+      "line": 61,
       "signature": "net.udp_bind(host, port) -> socket|nil, error",
       "declaration": "function(host: string, port: integer): T.WsUdpSocket | nil, string | nil",
       "summary": "创建绑定本地地址的UDP对象。",
@@ -1519,13 +3444,41 @@
         "UDP保持报文边界；使用sendto发送到指定peer。"
       ],
       "entry": "net-udp-bind",
-      "scope": "business"
+      "member": "udp_bind",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "net.udp_connect",
       "module": "ws.net",
       "path": "ws/net.wd",
-      "line": 22,
+      "line": 77,
       "signature": "net.udp_connect(host, port) -> socket|nil, error",
       "declaration": "function(host: string, port: integer): T.WsUdpSocket | nil, string | nil",
       "summary": "创建已连接UDP对象。",
@@ -1533,13 +3486,41 @@
         "UDP保持报文边界；send使用固定peer，连接不执行TCP握手。"
       ],
       "entry": "net-udp-connect",
-      "scope": "business"
+      "member": "udp_connect",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.0.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor"
+      ]
     },
     {
       "name": "shared.info",
       "module": "ws.shared",
       "path": "ws/shared.wd",
-      "line": 19,
+      "line": 46,
       "signature": "shared.info(data_name) -> SharedInfo",
       "declaration": "function(data_name: string): T.WsSharedInfo",
       "summary": "查询数据集版本、原生内存和读取租约统计。",
@@ -1548,13 +3529,17 @@
         "allocated_bytes 覆盖当前树、构建中候选、仍保留的旧树与原生 Lease；不代表进程 RSS，不包含发布者输入 Lua table 或各 VM 的 Lua userdata/string 全部成本。"
       ],
       "entry": "shared-info",
+      "member": "info",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "shared.open",
       "module": "ws.shared",
       "path": "ws/shared.wd",
-      "line": 13,
+      "line": 22,
       "signature": "shared.open(data_name) -> SharedHandle",
       "declaration": "function(data_name: string): T.WsSharedHandle",
       "summary": "取得可反复读取最新版本的只读句柄。",
@@ -1563,13 +3548,17 @@
         "所有业务 module 都能读取已配置数据集；句柄不具有写入口，不能经跨 VM 消息 codec 发送。"
       ],
       "entry": "shared-open",
+      "member": "open",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "shared.writer",
       "module": "ws.shared",
       "path": "ws/shared.wd",
-      "line": 16,
+      "line": 35,
       "signature": "shared.writer(data_name) -> WriterHandle",
       "declaration": "function(data_name: string): T.WsSharedWriter",
       "summary": "取得当前实际发布者的写句柄。",
@@ -1578,13 +3567,17 @@
         "句柄保存数据集世代、WriterEpoch 和 Incarnation。发布者停止/故障后旧句柄失效；同名新实例必须重新取得句柄。"
       ],
       "entry": "shared-writer",
+      "member": "writer",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "business"
     },
     {
       "name": "t:deep_eq",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 273,
+      "line": 539,
       "signature": "t:deep_eq(actual, expected [, message])",
       "declaration": "function(self: WsTestContext, actual: any, expected: any, message?: any): boolean",
       "summary": "原始数据深比较，支持环；不触发__index/__eq等元方法。",
@@ -1593,13 +3586,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-deep-eq",
+      "member": "deep_eq",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:defer",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 288,
+      "line": 595,
       "signature": "t:defer(fn)",
       "declaration": "function(self: WsTestContext, fn: WsTestCallback)",
       "summary": "登记LIFO清理，单条清理失败不会阻止其余项。",
@@ -1608,13 +3605,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-defer",
+      "member": "defer",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:eq",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 270,
+      "line": 525,
       "signature": "t:eq(actual, expected [, message])",
       "declaration": "function(self: WsTestContext, actual: any, expected: any, message?: any): boolean",
       "summary": "使用raw equality比较值；不调用__eq。",
@@ -1623,13 +3624,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-eq",
+      "member": "eq",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:eventually",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 291,
+      "line": 608,
       "signature": "t:eventually(predicate [, options])",
       "declaration": "function(self: WsTestContext, predicate: (function(): boolean | nil, any...), options?: WsTestEventuallyOptions | nil): boolean",
       "summary": "在单调时间预算内轮询不yield的状态谓词。",
@@ -1638,13 +3643,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-eventually",
+      "member": "eventually",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:fail",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 282,
+      "line": 574,
       "signature": "t:fail(message)",
       "declaration": "function(self: WsTestContext, message?: any)",
       "summary": "显式记录sticky断言失败并抛错。",
@@ -1653,13 +3662,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-fail",
+      "member": "fail",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:mock_import",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 294,
+      "line": 624,
       "signature": "t:mock_import(name, replacement)",
       "declaration": "function(self: WsTestContext, name: string, replacement: any)",
       "summary": "unit setup首次导入前替换当前VM内可访问的源码依赖。",
@@ -1668,13 +3681,17 @@
         "已加载时报TEST_IMPORT_ALREADY_LOADED，同一canonical源重复登记报TEST_IMPORT_CONFLICT；public helper和其他owner无法借当前VM取得私有权限。"
       ],
       "entry": "test-context-mock-import",
+      "member": "mock_import",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:raises",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 279,
+      "line": 564,
       "signature": "t:raises(fn [, contains]) → error_value",
       "declaration": "function(self: WsTestContext, fn: (function(): any...), contains?: string | nil): any",
       "summary": "检查普通业务异常，可指定字面子串；不消除已有测试失败。",
@@ -1683,13 +3700,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-raises",
+      "member": "raises",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:skip",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 285,
+      "line": 584,
       "signature": "t:skip(reason)",
       "declaration": "function(self: WsTestContext, reason: string)",
       "summary": "动态跳过当前执行体，仍清理；不会覆盖此前的失败。",
@@ -1698,13 +3719,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-skip",
+      "member": "skip",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:truthy",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 276,
+      "line": 551,
       "signature": "t:truthy(value [, message])",
       "declaration": "function(self: WsTestContext, value: any, message?: any): boolean",
       "summary": "按Lua真值检查，只有false/nil失败。",
@@ -1713,13 +3738,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-truthy",
+      "member": "truthy",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "t:write_file",
       "module": "ws.test",
       "path": "ws/types.wd",
-      "line": 297,
+      "line": 636,
       "signature": "t:write_file(relative_path, bytes)",
       "declaration": "function(self: WsTestContext, relative_path: string, bytes: string)",
       "summary": "原子替换case临时配置目录中的文件。",
@@ -1728,13 +3757,17 @@
         "正常返回表示该操作成功；断言方法失败记录到原生CaseContext，pcall捕获也不会使case通过。"
       ],
       "entry": "test-context-write-file",
+      "member": "write_file",
+      "owner": "t",
+      "kind": "method",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "test._collect",
       "module": "ws.test",
       "path": "ws/test.wd",
-      "line": 22,
+      "line": 59,
       "signature": "test._collect(suite) / test._run(suite, name, kind)",
       "declaration": "function(suite: table): table",
       "summary": "可信内置Lua库与C执行器之间的内部方法。",
@@ -1744,13 +3777,17 @@
         "自动发现时_collect允许普通table导出的helper，返回helper标记和空case列表；实际_run仍要求注册的Suite，错误suite或抛错不当作通过。"
       ],
       "entry": "test-internal-execution",
+      "member": "_collect",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "internal-test"
     },
     {
       "name": "test._run",
       "module": "ws.test",
       "path": "ws/test.wd",
-      "line": 25,
+      "line": 72,
       "signature": "test._collect(suite) / test._run(suite, name, kind)",
       "declaration": "function(suite: T.WsTestSuite, name: string, kind: T.WsTestRunKind): table",
       "summary": "可信内置Lua库与C执行器之间的内部方法。",
@@ -1760,13 +3797,17 @@
         "自动发现时_collect允许普通table导出的helper，返回helper标记和空case列表；实际_run仍要求注册的Suite，错误suite或抛错不当作通过。"
       ],
       "entry": "test-internal-execution",
+      "member": "_run",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "internal-test"
     },
     {
       "name": "test.bench",
       "module": "ws.test",
       "path": "ws/test.wd",
-      "line": 19,
+      "line": 48,
       "signature": "test.bench(name, fn [, options]) → Benchmark",
       "declaration": "function(name: string, fn: T.WsTestCallback, options?: T.WsTestBenchOptions | nil): T.WsTestBenchmark",
       "summary": "声明同步短操作或真实RPC闭环场景。",
@@ -1776,13 +3817,17 @@
         "保存有界批次/延迟样本与未截断聚合计数。micro最多保留128批，rpc最多保留4096个延迟，截断显式标记；只有保留了全部调用样本才输出完整成功分位，P99还要求至少1000个样本。"
       ],
       "entry": "test-bench",
+      "member": "bench",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "test.case",
       "module": "ws.test",
       "path": "ws/test.wd",
-      "line": 16,
+      "line": 35,
       "signature": "test.case(name, fn [, options]) → Case",
       "declaration": "function(name: string, fn: T.WsTestCallback, options?: T.WsTestCaseOptions | nil): T.WsTestCase",
       "summary": "构造一条测试，函数在真实 managed task 中执行。",
@@ -1790,13 +3835,17 @@
         "name 必须非空、≤512字节且无NUL；suite内case名称唯一。fn接收t，允许调用真实call/sleep/shared/conf/log。同步返回不代表通过，后台异常、sticky断言和资源清理仍须检查。"
       ],
       "entry": "test-case",
+      "member": "case",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "test-only"
     },
     {
       "name": "test.suite",
       "module": "ws.test",
       "path": "ws/test.wd",
-      "line": 13,
+      "line": 23,
       "signature": "test.suite(spec) → Suite",
       "declaration": "function(spec: T.WsTestSuiteSpec): T.WsTestSuite",
       "summary": "声明具名的正确性测试和基准测试。",
@@ -1805,15 +3854,19 @@
         "cases 和 benchmarks 至少一个非空，每项必须由 test.case/test.bench 构造。同类名称在一个suite内唯一；数组须连续，最多10000项。suite name 最多512字节，无NUL。没有 before_all/after_all。"
       ],
       "entry": "test-suite",
+      "member": "suite",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
       "scope": "test-only"
     }
   ],
   "limits": [
     "WS core retains inherited permissive nil assignment; declarations do not prove required fields are present.",
-    "module.call/call_timeout return dynamic any...; no RPC schema/proxy inference.",
+    "module.call/call_timeout return dynamic any...; explicit ws native export clients provide native contract typing without inferring arbitrary RPC schemas.",
     "Codec/table declarations are shallow; serialization and shared permissions remain runtime checks.",
     "WsSharedView is opaque userdata; arbitrary indexing and iteration have no typed declaration.",
     "ws.test requires test mode and a *.test.ws caller; _collect/_run are internal execution APIs.",
-    ".wd does not implement/register/load native bindings. CLI/business SDK has no general external-library loading/configuration; internal ws_loader_set_native still needs a host resolver."
+    ".wd does not implement/register/load native bindings. Framework declarations identify existing host adapters and a trusted provider; a new capability/WD alone cannot create a value import. Arbitrary native require, FFI, and dynamic C unloading are not provided."
   ]
 }

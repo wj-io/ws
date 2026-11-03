@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Recoverable errors stay at runtime boundaries; corruption terminates."""
+from build_paths import default_binary, default_build_dir
 import argparse
 from pathlib import Path
 import os
@@ -9,8 +10,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / 'build/bin/ws'
-DRIVER = ROOT / 'build/tests/test_runtime_faults'
+BINARY = default_binary()
+DRIVER = default_build_dir() / "tests/test_runtime_faults"
 
 class Faults(unittest.TestCase):
     def fixture(self, body):
@@ -104,6 +105,22 @@ end}
 ''')
         result = subprocess.run([str(DRIVER), str(root/'runtime.lua')], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('allocation failures', result.stdout)
+
+    def test_native_module_loading_rpc_and_continuation_allocation_boundaries(self):
+        root = self.fixture('''local m=require "ws.module";local b=require "ws.bytebuf"
+return {init=function() m.spawn_child(function()
+ local target=m.load("c.counter",{args={initial=2}})
+ assert(m.call(target,"lua","add",3)==5)
+ assert(m.call(target,"lua","wait",0)==5)
+ assert(m.call(target,"lua","forward","app",4)==4)
+ local input=b.from("native");local output=m.call(target,"lua","echo",input)
+ input:close();assert(output:to_string()=="native");output:close()
+end) end,dispatch=function(operation,value) assert(operation=="add");return value end}
+''')
+        result = subprocess.run([str(DRIVER), str(root/'runtime.lua')], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('allocation failures', result.stdout)
 

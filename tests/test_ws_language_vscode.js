@@ -9,9 +9,9 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { spawn } = require('node:child_process');
-const { invocation, parseResult, runCompiler, MAX_OUTPUT } = require('../extensions/ws-language/compiler');
+const { invocation, parseResult, runCompiler, defaultWorkspaceBinary, hostBuildPlatform, MAX_OUTPUT } = require('../extensions/ws-language/compiler');
 const { createController, utf16Column } = require('../extensions/ws-language/controller');
-const { registerSdkProviders, maskLiterals, imports, aliasModule, sdkDirectory } = require('../extensions/ws-language/sdk');
+const { registerSdkProviders, normalizeIndex, maskLiterals, imports, aliasModule, sdkDirectory } = require('../extensions/ws-language/sdk');
 const { createWsDebugger, launchSettings } = require('../extensions/ws-language/debugger');
 
 const response = (success = true, diagnostics = []) => ({ schema_version: 1, column_encoding: 'utf8', success, diagnostics });
@@ -79,7 +79,7 @@ function mockVscode(directory, settings = {}) {
         Position, Range,
         Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
         DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
-        CompletionItemKind: { Module: 9, Function: 2 },
+        CompletionItemKind: { Module: 9, Function: 2, Value: 12 },
         CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
         MarkdownString: class {
             constructor() { this.value = ''; }
@@ -102,8 +102,8 @@ function mockVscode(directory, settings = {}) {
 test('compiler invocation uses argv without shell and contains project/file paths', () => {
     const root = path.resolve('/tmp/WS workspace; $(touch ignored)');
     const file = path.join(root, 'a;unsafe.ws');
-    const call = invocation({ command: 'check', project: root, file, executable: './build/bin/ws' });
-    assert.equal(call.executable, path.join(root, 'build/bin/ws'));
+    const call = invocation({ command: 'check', project: root, file, executable: './custom/bin/ws' });
+    assert.equal(call.executable, path.join(root, 'custom/bin/ws'));
     assert.equal(call.options.shell, false);
     assert.deepEqual(call.args, ['check', '--json', '--project', root, file]);
     assert.deepEqual(invocation({ command: 'build', project: root, output: 'compiled' }).args.slice(-2), ['--out', path.join(root, 'compiled')]);
@@ -115,6 +115,34 @@ test('compiler invocation uses argv without shell and contains project/file path
     assert(invocation({ command: 'check', project: root, file, profile: 'script' }).args.includes('--script'));
     const gen = invocation({ command: 'gen', project: root, file, genMode: 'check', generatorTimeoutMs: 1500, generatorMemoryMb: 32 });
     assert.deepEqual(gen.args, ['gen', '--json', '--project', root, '--check', '--timeout-ms', '1500', '--memory-mb', '32', '--path', file]);
+});
+
+test('native workspace executable selection follows host platform and preserves explicit overrides', () => {
+    const root = path.resolve('/tmp/ws workspace; $(ignored)');
+    for (const [platform, architecture, expected] of [
+        ['darwin', 'arm64', 'macos-arm64'], ['linux', 'x64', 'linux-x86_64'],
+        ['linux', 'arm64', 'linux-arm64'], ['linux', 'aarch64', 'linux-arm64'],
+        ['darwin', 'x64', 'macos-x86_64'], ['linux', 'amd64', 'linux-x86_64'],
+    ]) {
+        assert.equal(hostBuildPlatform(platform, architecture), expected);
+        assert.equal(defaultWorkspaceBinary(root, platform, architecture), path.join(root, 'build', expected, 'bin/ws'));
+    }
+    assert.throws(() => hostBuildPlatform('win32', 'x64'), /explicit/);
+    assert.throws(() => hostBuildPlatform('linux', '../arm64'), /explicit/);
+    assert.throws(() => hostBuildPlatform('__proto__', 'x64'), /explicit/);
+    assert.throws(() => defaultWorkspaceBinary('relative'), /absolute/);
+    const mock = mockVscode(root);
+    const controller = createController(mock.vscode, () => { throw new Error('path selection must not spawn'); });
+    try {
+        assert.equal(mock.commands.get('wsLanguage.defaultExecutable')(), defaultWorkspaceBinary(root));
+        assert.equal(launchSettings(mock.vscode, mock.vscode.workspace.workspaceFolders[0], { wsProgram: 'runtime.ws', wsExecutable: '/explicit/custom/bin/ws' }).executable, '/explicit/custom/bin/ws');
+        const sibling = { name: 'Server', uri: { scheme: 'file', fsPath: path.join(root, 'server') } };
+        mock.vscode.workspace.workspaceFolders.push(sibling);
+        assert.equal(mock.commands.get('wsLanguage.defaultExecutable')({ wsProgram: '${workspaceFolder:Server}/runtime.ws' }), defaultWorkspaceBinary(sibling.uri.fsPath));
+        assert.throws(() => mock.commands.get('wsLanguage.defaultExecutable')({ wsProgram: '${workspaceFolder}/runtime.ws' }), /multi-root/);
+        mock.vscode.workspace.isTrusted = false;
+        assert.throws(() => mock.commands.get('wsLanguage.defaultExecutable')(), /Trust/);
+    } finally { controller.dispose(); }
 });
 
 test('WS language associates implementation and canonical .wd declarations; checking declarations never invokes build', async () => {
@@ -190,6 +218,7 @@ test('virtual SDK diagnostics map to real declarations and reject missing or esc
     const declaration = path.join(sdk, 'ws/module.wd');
     await fs.mkdir(path.dirname(declaration), { recursive: true });
     await fs.writeFile(declaration, 'local record Module\nend\nreturn Module\n');
+    await fs.writeFile(path.join(sdk, 'index.json'), JSON.stringify({ modules: [{ name: 'ws.module', path: 'ws/module.wd' }] }));
     await fs.writeFile(path.join(directory, 'outside.wd'), 'return {}\n');
     const diagnostic = { file: '@sdk/ws/module.wd', line: 1, column: 1, severity: 'error', message: 'SDK mismatch' };
     const parse = file => parseResult(JSON.stringify(response(false, [{ ...diagnostic, file }])), 1, directory, sdk);
@@ -403,10 +432,76 @@ test('generated SDK top-level API index supports all framework modules and decla
     for (const module of modules) {
         assert(module.path.endsWith('.wd'));
         assert(existsSync(path.join(path.dirname(sdkPath), module.path)));
-        if (module.scope !== 'declarations') assert(module.apis.length > 0);
+        if (module.scope !== 'declarations' && module.origin !== 'lualib') assert(module.apis.length > 0);
     }
     assert(!moduleMembers(modules.find(value => value.name === 'ws.conf')).some(api => api.name === 'ConfigFile:close'));
     assert(index.apis.every(api => api.path.endsWith('.wd')));
+});
+
+test('registered bare and nested library modules support aliases, member lookup and SDK diagnostics', async () => {
+    const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ws-library-sdk-')));
+    const sdk = path.join(directory, 'sdk');
+    await fs.mkdir(path.join(sdk, 'codec'), { recursive: true });
+    await fs.writeFile(path.join(sdk, 'cjson.wd'), 'local record Json\n   encode: function(value: string): string\n   version: string\nend\nreturn Json\n');
+    await fs.writeFile(path.join(sdk, 'codec/json.wd'), 'local record Json\n   encode: function(value: string): string\nend\nreturn Json\n');
+    const index = { modules: [
+        { name: 'cjson', path: 'cjson.wd', origin: 'lualib', library_id: 'json', kind: 'c', profiles: ['server', 'test'] },
+        { name: 'codec.json', path: 'codec/json.wd', origin: 'lualib', library_id: 'json', kind: 'lua', profiles: ['run', 'gen'] },
+    ], apis: [
+        { name: 'cjson.encode', module: 'cjson', path: 'cjson.wd', member: 'encode', kind: 'function', signature: 'cjson.encode: function(value: string): string', summary: 'Encode a string', line: 2 },
+        { name: 'cjson.version', module: 'cjson', path: 'cjson.wd', member: 'version', kind: 'value', signature: 'cjson.version: string', line: 3 },
+        { name: 'codec.json.encode', module: 'codec.json', path: 'codec/json.wd', member: 'encode', kind: 'function', signature: 'codec.json.encode: function(value: string): string', line: 2 },
+    ] };
+    await fs.writeFile(path.join(sdk, 'index.json'), JSON.stringify(index));
+    const mock = mockVscode(directory);
+    const subscriptions = registerSdkProviders(mock.vscode, directory);
+    try {
+        for (const [prefix, expected] of [['cj', ['cjson']], ['codec.', ['codec.json']], ['', ['cjson', 'codec.json']]]) {
+            const text = `local json = require("${prefix}`;
+            const doc = document(path.join(directory, 'main.ws'), text);
+            assert.deepEqual(mock.providers.completion.provideCompletionItems(doc, doc.positionAt(text.length)).map(item => item.label), expected);
+        }
+        for (const [name, target] of [['cjson', 'cjson.wd'], ['codec.json', 'codec/json.wd']]) {
+            const text = `local json = require "${name}"\njson.encode("data")\njson.`;
+            const doc = document(path.join(directory, 'main.ws'), text);
+            const items = mock.providers.completion.provideCompletionItems(doc, doc.positionAt(text.length));
+            assert(items.some(item => item.label === 'encode'));
+            if (name === 'cjson') assert.equal(items.find(item => item.label === 'version').kind, mock.vscode.CompletionItemKind.Value);
+            const position = doc.positionAt(text.indexOf('encode') + 2);
+            const hover = mock.providers.hover.provideHover(doc, position);
+            assert.match(hover.contents.value, /function\(value: string\)/);
+            const definition = mock.providers.definition.provideDefinition(doc, position);
+            assert.equal(definition.uri.fsPath, path.join(sdk, target));
+            assert.equal(definition.range.line, 1);
+            const imported = mock.providers.definition.provideDefinition(doc, doc.positionAt(text.indexOf(name) + 1));
+            assert.equal(imported.uri.fsPath, path.join(sdk, target));
+            const result = parseResult(JSON.stringify(response(false, [{ file: '@sdk/' + target, line: 2, column: 1, severity: 'error', message: 'library mismatch' }])), 1, directory, sdk);
+            assert.equal(result.diagnostics[0].file, path.join(sdk, target));
+        }
+        await fs.writeFile(path.join(sdk, 'unregistered.wd'), 'return {}\n');
+        const diagnostics = file => JSON.stringify(response(false, [{ file, line: 1, column: 1, severity: 'error', message: 'bad' }]));
+        assert.throws(() => parseResult(diagnostics('@sdk/unregistered.wd'), 1, directory, sdk), /unavailable/);
+        const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ws-unregistered-sdk-')));
+        try {
+            const file = path.join(outside, 'external.wd');
+            await fs.writeFile(file, 'return {}\n');
+            assert.throws(() => parseResult(diagnostics(file), 1, directory, sdk), /out-of-project/);
+        } finally { await fs.rm(outside, { recursive: true, force: true }); }
+        assert.equal(aliasModule('local json = require("codec.json")\njson.', 'json', 48), 'codec.json');
+        assert.deepEqual(imports('-- local json = require("cjson")\nlocal s = [[require("codec.json")]]'), []);
+    } finally { for (const item of subscriptions) item.dispose(); await fs.rm(directory, { recursive: true, force: true }); }
+});
+
+test('SDK catalogs reject conflicting names, paths, duplicate members and unregistered targets', () => {
+    const module = { name: 'codec.json', path: 'codec/json.wd', apis: [] };
+    for (const conflicting of [
+        { ...module }, { name: 'Codec.JSON', path: 'other.wd' }, { name: 'other', path: 'Codec/json.wd' },
+        { name: '../outside', path: 'outside.wd' }, { name: 'other', path: '../outside.wd' },
+    ]) assert.throws(() => normalizeIndex({ modules: [module, conflicting] }), /SDK/);
+    const api = { name: 'codec.json.encode', member: 'encode', path: 'codec/json.wd', line: 2 };
+    assert.throws(() => normalizeIndex({ modules: [{ ...module, apis: [api, api] }] }), /duplicate/);
+    assert.throws(() => normalizeIndex({ modules: [{ ...module, apis: [{ ...api, path: 'unregistered.wd' }] }] }), /unregistered/);
+    assert.throws(() => normalizeIndex({ modules: [{ ...module, apis: [{ ...api, member: '../encode' }] }] }), /duplicate|unregistered/);
 });
 
 test('single WS extension contributes the WS debugger with explicit launch contracts', async () => {
@@ -511,7 +606,7 @@ test('WS failed prebuild and untrusted launch never spawn a business process', a
     } finally { await controller.dispose(); }
 });
 
-const binary = path.resolve(process.env.WS_BINARY || path.join(__dirname, '../build/bin/ws'));
+const binary = path.resolve(process.env.WS_BINARY || defaultWorkspaceBinary(path.resolve(__dirname, '..')));
 test('real ws compiler JSON is consumed by the same extension runner', { skip: !existsSync(binary) || !process.env.WS_LANGUAGE_INTEGRATION }, async () => {
     const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ws-language-real-')));
     const file = path.join(directory, 'main.ws');
@@ -524,6 +619,15 @@ test('real ws compiler JSON is consumed by the same extension runner', { skip: !
         assert.match(result.result.core_version, /^\d+\.\d+\.\d+/);
         assert.match(result.result.core_origin.commit, /^[a-f0-9]{40}$/);
         assert.notEqual(result.result.core_version, result.result.core_origin.version);
+        const libraryFile = path.join(directory, 'libraries.ws');
+        await fs.writeFile(libraryFile, 'local native = require("example.native")\nlocal text = require("example.text")\nlocal compat = require("example.compat")\nlocal answer: integer = native.add(2, 3)\nlocal greeting: string = compat.label(text.greet("WS"))\nreturn answer, greeting\n');
+        const libraries = await runCompiler({ command: 'check', executable: binary, project: directory, file: libraryFile }).promise;
+        assert.equal(libraries.result.success, true);
+        await fs.writeFile(libraryFile, 'local native = require("example.native")\nreturn native.add("wrong", 3)\n');
+        const invalidLibraryCall = await runCompiler({ command: 'check', executable: binary, project: directory, file: libraryFile }).promise;
+        assert.equal(invalidLibraryCall.result.success, false);
+        assert(invalidLibraryCall.result.diagnostics.length > 0);
+        await fs.unlink(libraryFile);
         const declarationFile = path.join(directory, 'shape.wd');
         await fs.writeFile(declarationFile, 'local record Shape\n    value: integer\nend\nreturn Shape\n');
         const declaration = await runCompiler({ command: 'check', executable: binary, project: directory, file: declarationFile }).promise;

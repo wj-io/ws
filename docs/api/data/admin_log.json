@@ -57,7 +57,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "build/bin/ws log --socket /tmp/ws-app.sock status\nbuild/bin/ws log --socket /tmp/ws-app.sock config\nbuild/bin/ws log --socket /tmp/ws-app.sock file-status"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" log --socket /tmp/ws-app.sock status\n\"$WS\" log --socket /tmp/ws-app.sock config\n\"$WS\" log --socket /tmp/ws-app.sock file-status"
         }
       ],
       "source": "src/diagnostics/monitor.c",
@@ -131,7 +131,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "build/bin/ws log --socket /tmp/ws-app.sock disable --name noisy\nbuild/bin/ws log --socket /tmp/ws-app.sock level warn\nbuild/bin/ws log --socket /tmp/ws-app.sock level inherit --name noisy"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" log --socket /tmp/ws-app.sock disable --name noisy\n\"$WS\" log --socket /tmp/ws-app.sock level warn\n\"$WS\" log --socket /tmp/ws-app.sock level inherit --name noisy"
         }
       ],
       "source": "src/diagnostics/monitor.c",
@@ -239,7 +239,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "build/bin/ws log --socket /tmp/ws-app.sock mute --duration-ms 60000 --name noisy --module room#17\n# 从返回的 result 取得 ID\nbuild/bin/ws log --socket /tmp/ws-app.sock mutes\nbuild/bin/ws log --socket /tmp/ws-app.sock unmute --id 1"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" log --socket /tmp/ws-app.sock mute --duration-ms 60000 --name noisy --module room#17\n# 从返回的 result 取得 ID\n\"$WS\" log --socket /tmp/ws-app.sock mutes\n\"$WS\" log --socket /tmp/ws-app.sock unmute --id 1"
         }
       ],
       "source": "src/diagnostics/monitor.c",
@@ -309,7 +309,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "# patch.yaml:\n# level: warn\n# names:\n#   noisy:\n#     enabled: false\nbuild/bin/ws log --socket /tmp/ws-app.sock configure --file patch.yaml"
+          "code": "WS=$(make -s print-ws-path)\n# patch.yaml:\n# level: warn\n# names:\n#   noisy:\n#     enabled: false\n\"$WS\" log --socket /tmp/ws-app.sock configure --file patch.yaml"
         }
       ],
       "source": "src/diagnostics/monitor.c",
@@ -373,7 +373,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "build/bin/ws log --socket /tmp/ws-app.sock reload\nbuild/bin/ws log --socket /tmp/ws-app.sock reset\nbuild/bin/ws log --socket /tmp/ws-app.sock flush"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" log --socket /tmp/ws-app.sock reload\n\"$WS\" log --socket /tmp/ws-app.sock reset\n\"$WS\" log --socket /tmp/ws-app.sock flush"
         }
       ],
       "source": "src/diagnostics/monitor.c",
@@ -413,7 +413,7 @@
         {
           "title": "使用样例",
           "language": "sh",
-          "code": "build/bin/ws log --help"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" log --help"
         }
       ],
       "source": "src/diagnostics/monitor.c",

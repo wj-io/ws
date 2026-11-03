@@ -188,9 +188,9 @@ function M.compare(current, baseline, options)
     else
         local fields={'schema_version','os','os_release','arch','cpu_model','compiler','cflags','cppflags','ldflags','worker_count','profile','random_seed','gc_policy','log_policy','load_generator'}
         if output.variable~='runtime' then
-            for _,key in ipairs({'ws_version','lua_base','vm_build_id','ws_binary_fingerprint','vm_abi','host_abi','compiler_abi'}) do fields[#fields+1]=key end
+            for _,key in ipairs({'ws_version','lua_base','vm_build_id','ws_binary_fingerprint','wsio_binary_fingerprint','vm_abi','host_abi','compiler_abi'}) do fields[#fields+1]=key end
         else
-            for _,key in ipairs({'ws_version','lua_base','vm_build_id','ws_binary_fingerprint'}) do
+            for _,key in ipairs({'ws_version','lua_base','vm_build_id','ws_binary_fingerprint','wsio_binary_fingerprint'}) do
                 if not scalar(left[key]) or not scalar(right[key]) then environmental='missing '..key end
             end
         end

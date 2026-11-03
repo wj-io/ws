@@ -31,7 +31,9 @@ static void script(lua_State *L, const char *text) {
         abort();
     }
 }
+#include "wsio_test.h"
 int main(void) {
+    initialize_test_wsio();
     char error[256];
     WsBufPool *pool = ws_buf_pool_create(NULL, NULL, NULL, error, sizeof error);
     assert(pool);

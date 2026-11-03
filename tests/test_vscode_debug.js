@@ -12,6 +12,7 @@ const { existsSync } = require('node:fs');
 const { DapParser, DebugListener, frame, MAX_BODY, MAX_HEADER } = require('../extensions/ws-lua-debug/listener');
 const { acquireDebugHub } = require('../extensions/ws-lua-debug/hub');
 const { createWsDebugger } = require('../extensions/ws-language/debugger');
+const { defaultWorkspaceBinary } = require('../extensions/ws-language/compiler');
 
 function eventually(predicate, message = 'condition timed out', timeout = 3000) {
     const deadline = Date.now() + timeout;
@@ -190,7 +191,7 @@ test('VS Code bridge creates independent sessions for two ws processes', async (
     }
 });
 
-const binary = path.resolve(process.env.WS_BINARY || path.join(__dirname, '../build/bin/ws'));
+const binary = path.resolve(process.env.WS_BINARY || defaultWorkspaceBinary(path.resolve(__dirname, '..')));
 test('real ws connects through the VS Code listener and inline adapter', { skip: !existsSync(binary) }, async () => {
     const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ws-ide-')));
     const socketPath = path.join(directory, 'debug.sock');

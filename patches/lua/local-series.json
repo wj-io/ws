@@ -1,0 +1,12 @@
+[
+  {
+    "id": "ws-local-fstring-oom-v1",
+    "path": "local/0001-fstring-oom.patch",
+    "sha256": "df167201bfb03dec390f3b61b222b804bbd4d11f416277b35f8e0215dee42238",
+    "source": "ws-local",
+    "upstream_reported": false,
+    "lua_base": "5.5.1",
+    "reason": "Restore the documented lua_pushvfstring NULL/error-stack contract on allocation failure, preserve LUA_ERRMEM in luaL_error, and start its va_list only after luaL_where can raise. Discovered by the WS permanent-allocation-failure regression; no upstream fix or report is claimed.",
+    "regression": "tests/test_lua_oom.c"
+  }
+]

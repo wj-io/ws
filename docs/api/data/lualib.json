@@ -1,0 +1,894 @@
+{
+  "system": "类库扩展系统",
+  "module": "静态类库、嵌入源码与SDK发布",
+  "description": "通过lualib清单在当前VM直接使用的C/WS/Lua扩展；构建、类型声明与编辑器发布共享同一catalog。",
+  "entries": [
+    {
+      "id": "lualib-manifest",
+      "name": "lualib/library.json",
+      "signature": "lualib/<package>/library.json → 静态类库 catalog",
+      "category": "类库扩展",
+      "summary": "显式声明需要链接或嵌入的外部类库。",
+      "description": [
+        "构建递归发现lualib目录中的library.json。普通源码目录不会自动导出；同一清单可登记多个库名及C、WS、Lua三种实现。",
+        "类库与module.load的具名module不同：库在调用者VM内直接调用，独立module则具有实例身份、MQ和监督生命周期。",
+        "文件路径均相对清单所在目录，必须留在包内；命令参数按数组传给编译器，不执行shell展开。库名和发布后的SDK路径不允许冲突、大小写冲突或覆盖ws.*及保留标准库名。"
+      ],
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "tools/ws_lualib.py",
+      "params": [
+        {
+          "name": "format_version",
+          "type": "integer",
+          "required": true,
+          "description": "清单格式版本，固定1。"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "description": "扩展包的唯一标识。"
+        },
+        {
+          "name": "build",
+          "type": "object",
+          "required": false,
+          "description": "本包公共C编译/链接设置。",
+          "default": "{}"
+        },
+        {
+          "name": "build.sources",
+          "type": "string[]",
+          "required": false,
+          "description": "明确列出的C源码文件，使用当前WS内核头文件编译。",
+          "default": "[]"
+        },
+        {
+          "name": "build.archives",
+          "type": "string[]",
+          "required": false,
+          "description": "按顺序链接的本包普通静态.a归档；必须匹配目标架构，不得再次链接Lua。thin archive只保存外部对象引用，本实现拒绝，需先转换为自包含普通归档。",
+          "default": "[]"
+        },
+        {
+          "name": "build.include_dirs",
+          "type": "string[]",
+          "required": false,
+          "description": "本包头文件搜索目录；可用.表示包根。",
+          "default": "[]"
+        },
+        {
+          "name": "build.cflags",
+          "type": "string[]",
+          "required": false,
+          "description": "本包附加编译参数；每项一个参数，不进行shell求值。",
+          "default": "[]"
+        },
+        {
+          "name": "build.ldflags",
+          "type": "string[]",
+          "required": false,
+          "description": "本包附加链接参数，库的系统依赖需显式登记。",
+          "default": "[]"
+        },
+        {
+          "name": "build.system_libraries",
+          "type": "string[]",
+          "required": false,
+          "description": "系统库名称，构建器转换为-l<name>。",
+          "default": "[]"
+        },
+        {
+          "name": "exports",
+          "type": "object[]",
+          "required": true,
+          "description": "显式导出的类库列表。"
+        },
+        {
+          "name": "exports[].name",
+          "type": "string",
+          "required": true,
+          "description": "WS require使用的安全点分名称，例如codec.json；框架ws.*命名空间保留。"
+        },
+        {
+          "name": "exports[].kind",
+          "type": "string",
+          "required": true,
+          "description": "c、ws或lua。"
+        },
+        {
+          "name": "exports[].entry",
+          "type": "string",
+          "required": false,
+          "description": "c实现必填，标准luaopen_*函数符号；必须有实际链接实现。"
+        },
+        {
+          "name": "exports[].source",
+          "type": "string",
+          "required": false,
+          "description": "ws/lua实现必填，单一实现文件；内部依赖也须以export显式登记。"
+        },
+        {
+          "name": "exports[].declaration",
+          "type": "string",
+          "required": true,
+          "description": "与该export对应的.wd类型声明文件。"
+        },
+        {
+          "name": "exports[].profiles",
+          "type": "string[]",
+          "required": false,
+          "description": "允许装载的环境：server/test/run/gen/config。配置求值须显式声明config；库的依赖应兼容所选环境。",
+          "default": "[\"server\",\"test\",\"run\",\"gen\"]"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "INVALID_LIBRARY_MANIFEST",
+          "description": "格式、名称、路径、重复导出、保留名称或必填项不符合约定时构建失败；详细原因由构建器输出。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "C binding与WS包装层",
+          "language": "json",
+          "code": "{\n  \"format_version\": 1,\n  \"id\": \"example\",\n  \"build\": {\n    \"sources\": [\"native.c\"]\n  },\n  \"exports\": [\n    {\n      \"name\": \"example.native\",\n      \"kind\": \"c\",\n      \"entry\": \"luaopen_example_native\",\n      \"declaration\": \"native.wd\"\n    },\n    {\n      \"name\": \"example.text\",\n      \"kind\": \"ws\",\n      \"source\": \"text.ws\",\n      \"declaration\": \"text.wd\"\n    },\n    {\n      \"name\": \"example.compat\",\n      \"kind\": \"lua\",\n      \"source\": \"compat.lua\",\n      \"declaration\": \"compat.wd\"\n    }\n  ]\n}\n"
+        }
+      ],
+      "notes": [
+        "生产扩展禁止嵌入测试或生成入口。没有清单的lualib/ws内部文件不会因此成为公共库。",
+        "类库是受信宿主扩展；原生C代码可以直接调用系统接口，profile不是系统沙箱。"
+      ]
+    },
+    {
+      "id": "lualib-build",
+      "name": "make lualib",
+      "signature": "make native [BUILD=DIR] → ws + embedded libraries",
+      "category": "类库扩展",
+      "summary": "在同一构建中编译类库并链接到唯一ws可执行文件。",
+      "description": [
+        "C源码使用当前BUILD/lua/src内核头文件编译；显式静态归档及系统依赖与这些对象一起链接到ws，不部署另一份Lua解释器。入口符号被注册表直接引用，缺失入口在链接阶段失败。",
+        "WS库使用内部构建工具严格检查和生成后嵌入，不依赖已有ws二进制自举。Lua兼容源码直接嵌入，声明不证明其实现通过WS类型检查。",
+        "每次make重新检查清单图；源码、声明、依赖、构建参数的变化以及扩展的新增/删除进入生成身份。不变的生成文件不更新时间。",
+        "编译器只读取catalog和.wd，不调用扩展入口。C全局构造器属于原生链接行为，不能据此宣称整个进程绝不执行任意原生初始化。"
+      ],
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "tools/build_lualib.py",
+      "params": [
+        {
+          "name": "BUILD",
+          "type": "path",
+          "required": false,
+          "description": "构建输出目录。",
+          "default": "build"
+        },
+        {
+          "name": "CC / AR",
+          "type": "command",
+          "required": false,
+          "description": "目标平台C编译器与归档工具。",
+          "default": "cc / ar"
+        },
+        {
+          "name": "CPPFLAGS / CFLAGS / LDFLAGS",
+          "type": "string",
+          "required": false,
+          "description": "宿主构建参数，与清单局部参数共同使用。",
+          "default": "由Makefile默认值决定"
+        }
+      ],
+      "returns": [
+        {
+          "name": "build/<platform>/bin/ws",
+          "type": "executable",
+          "description": "包含静态C入口和嵌入脚本的唯一业务可执行文件。"
+        },
+        {
+          "name": "build/<platform>/lualib/catalog.json",
+          "type": "JSON",
+          "description": "该构建使用的类库catalog。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "compiler/linker error",
+          "description": "源码类型或语法错误、C编译失败、ABI/平台不匹配、归档或入口缺失时不生成可发布的新可执行文件。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "构建与回归",
+          "language": "sh",
+          "code": "make\nmake test-lualib\nmake vscode-extension"
+        }
+      ],
+      "notes": [
+        "升级Lua/WS VM ABI、目标架构或C实现需要重新构建和测试。已链接类库的在线二进制替换与卸载尚未实现。",
+        "C编译器仍读取实际源码、头文件及系统依赖，构建期间输入须保持稳定。已知输入变动会拒绝发布，但不是任意外部文件的事务快照，也不对抗改后复原的并发修改。仅分发完整成功构建的可执行文件和SDK；多文件发布不宣称断电原子性。"
+      ]
+    },
+    {
+      "id": "lualib-require",
+      "name": "lualib.require",
+      "signature": "local lib = require(\"example.native\") → export",
+      "category": "类库扩展",
+      "summary": "直接在当前VM使用已登记的静态类库。",
+      "description": [
+        "生产、测试、独立run/gen及可信配置通过同一构建catalog检查允许环境；config仅允许显式登记的库。类型声明与实际注册项对应，单独添加项目.wd不能伪造一个可值导入的实现。",
+        "第一次require惰性执行C luaopen_*或嵌入脚本并缓存导出，后续同VM调用返回缓存；VM内协程共享该缓存，不同module的VM分别初始化。初始化不能yield，循环依赖或初始化失败报错。",
+        "C状态若要按VM隔离，需由闭包upvalue、userdata或registry持有；C全局变量仍然是进程共享。VM关闭按Lua资源生命周期清理，代码随进程存在。",
+        "库可以require已登记的库及其环境允许的框架API；公共库不能借调用者身份导入业务module私有文件。生产测试隔离与ws.test限制继续生效。"
+      ],
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "src/lualib/library.c",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "已登记的安全库名；WS源码使用静态字符串require。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "export",
+          "type": "any",
+          "description": "当前VM缓存的库导出值；示例库导出table。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "profile/circular/initialization error",
+          "description": "环境未批准、初始化依赖形成环、脚本/C入口抛错或内存不足时按Lua错误返回。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "WS直接调用",
+          "language": "ws",
+          "code": "local native = require(\"example.native\")\nlocal text = require(\"example.text\")\nassert(native.add(20, 22) == 42)\nprint(text.greet(\"WS\"))"
+        }
+      ],
+      "notes": [
+        "没有module身份、不经过MQ；普通userdata不自动获得跨VM序列化或零拷贝传输。",
+        "不恢复package.loadlib、cpath或任意动态库搜索。C模块自身可能要求package等标准Lua环境，移植时应检查其兼容性。",
+        "测试mock_import只替换项目源码导入；catalog类库不支持此替换，显式返回TEST_IMPORT_FORBIDDEN。"
+      ]
+    },
+    {
+      "id": "lualib-sdk-release",
+      "name": "lualib SDK publication",
+      "signature": "make language-sdk; make vscode-extension",
+      "category": "类库扩展",
+      "summary": "自动将扩展声明合并进SDK和VSCode扩展。",
+      "description": [
+        "从同一清单收集.wd，按库名的点分路径发布至language/sdk，例如example.native对应example/native.wd。声明作为编译期输入，不复制C源码、静态归档或脚本实现到VSIX。",
+        "index.json同时记录模块、来源和成员位置，编辑器按登记名称提供require、成员补全、悬浮和跳转，支持非ws前缀和多层名称。声明成员索引的静态提取范围以生成器为准，不等于完整LSP。",
+        "添加、修改、删除扩展后重新生成；此前由catalog管理的旧声明会被清理，未知手写生成文件继续报错。make的类库构建自动更新SDK；check-language-sdk只检查，不修改。",
+        "VSIX自动包含发布SDK中登记的声明和索引。开发工具应与服务使用同一次catalog构建，避免声明与运行时入口不匹配。",
+        "SDK index.json的ws_version与根VERSION一致，并进入摘要；VSIX打包前核对该字段与包版本，拒绝混用不同WS发布版本。生成的内置.wd注释也标明同一发布版本；外部声明字节保持原样。"
+      ],
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "tools/build_ws_language_sdk.py",
+      "params": [],
+      "returns": [
+        {
+          "name": "index.ws_version",
+          "type": "string",
+          "description": "构建时从根VERSION读取的WS发布版本，与运行时、编译器和VSIX一致，不是format_version或provider_version。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "发布并校验",
+          "language": "sh",
+          "code": "make\nmake check-language-sdk\nmake vscode-extension"
+        }
+      ],
+      "notes": [
+        ".wd只提供类型，不生成或装载C binding。C和兼容Lua实现仍由库维护者保证与声明一致。"
+      ]
+    },
+    {
+      "id": "lualib-example",
+      "name": "example.*",
+      "signature": "example.native / example.text / example.compat",
+      "category": "类库扩展",
+      "summary": "可运行的C、WS与Lua三种类库示例。",
+      "description": [
+        "example.native.add(left:integer,right:integer):integer使用内核整数模运算；next_value():integer返回此VM计数器的下一值，从1开始，达到整数最大值后抛错。",
+        "example.text.greet(name:string):string返回hello <name> (2)，示范嵌入WS调用静态C依赖。example.compat.label(value:string):string返回compat:<value>，示范Lua兼容实现配套.wd。",
+        "示例用于验证类库接入，不作为稳定业务工具库承诺。服务例子通过两个独立module验证缓存及VM状态隔离；独立脚本验证run profile。"
+      ],
+      "status": "implemented",
+      "language": "构建配置",
+      "source": "lualib/example/native.c",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "examples": [
+        {
+          "title": "运行示例",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\nmake examples\n\"$WS\" examples/lualib/runtime.ws\n\"$WS\" run examples/lualib/hello.ws"
+        }
+      ],
+      "notes": [
+        "扩展库文档由维护者维护真实接口说明；内置框架API的文档生成和类型覆盖检查继续独立运行。"
+      ]
+    },
+    {
+      "id": "c-lualib-profile",
+      "name": "WsLuaLibraryProfile",
+      "aliases": [],
+      "signature": "SERVER=1, TEST=2, RUN=4, GEN=8, CONFIG=16",
+      "category": "内部C接口",
+      "summary": "构建catalog与运行时共用的profile位值。",
+      "description": [
+        "构建catalog与运行时共用的profile位值。",
+        "清单可组合允许位；每次resolver调用必须传且仅传一个合法profile。config默认不包含在允许集合。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "profile",
+          "type": "unsigned",
+          "description": "当前环境的单个位值。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "c-lualib-entry",
+      "name": "WsLuaLibrary",
+      "aliases": [],
+      "signature": "struct WsLuaLibrary { name, profiles, open, source; }",
+      "category": "内部C接口",
+      "summary": "生成的不可变静态类库描述。",
+      "description": [
+        "生成的不可变静态类库描述。",
+        "open和source二选一，存储与引用的源码描述在所有VM关闭前一直有效。C入口获得库名和:linked:加载数据，初始化返回nil或无值时缓存true，false也会被缓存；不自动设置Lua全局变量。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "唯一、NUL结尾的登记名称。"
+        },
+        {
+          "name": "profiles",
+          "type": "unsigned",
+          "required": true,
+          "description": "允许profile位集合。"
+        },
+        {
+          "name": "open",
+          "type": "lua_CFunction",
+          "required": true,
+          "description": "标准luaopen_*入口；脚本条目为NULL。"
+        },
+        {
+          "name": "source",
+          "type": "const WsLoaderLibrarySource *",
+          "required": true,
+          "description": "脚本条目的借用来源描述；C条目为NULL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "descriptor",
+          "type": "const WsLuaLibrary *",
+          "description": "进程级只读存储；不得修改或释放。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": [
+        "入口不能yield。C实现与当前内核ABI绑定；C自身的全局状态、资源和系统调用由库作者负责。"
+      ]
+    },
+    {
+      "id": "c-lualib-source",
+      "name": "WsLoaderLibrarySource",
+      "aliases": [],
+      "signature": "struct WsLoaderLibrarySource { chunk_tag, path, executable_path, source, source_size, original, original_size, lines, line_count; }",
+      "category": "内部C接口",
+      "summary": "嵌入源码的不可变字节及来源映射。",
+      "description": [
+        "嵌入源码的不可变字节及来源映射。",
+        "虚拟路径只用于来源识别和显示，不授予文件系统或业务目录权限。WS条目同时提供原文与行表；Lua兼容条目二者为空，保留Lua身份映射；未知WS行保持0。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/loader/loader.h",
+      "params": [
+        {
+          "name": "chunk_tag",
+          "type": "const char *",
+          "required": true,
+          "description": "load使用的精确@虚拟chunk标记。"
+        },
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "原始展示路径，WS保留.ws身份。"
+        },
+        {
+          "name": "executable_path",
+          "type": "const char *",
+          "required": true,
+          "description": "执行源码的虚拟.lua路径。"
+        },
+        {
+          "name": "source / source_size",
+          "type": "const unsigned char * / size_t",
+          "required": true,
+          "description": "执行Lua字节及长度；不依赖NUL终止。"
+        },
+        {
+          "name": "original / original_size",
+          "type": "const unsigned char * / size_t",
+          "required": true,
+          "description": "原始WS封存字节及长度；兼容Lua时为NULL/0。"
+        },
+        {
+          "name": "lines / line_count",
+          "type": "const uint32_t * / size_t",
+          "required": true,
+          "description": "生成行到原始WS行的表及条目数；0表示未知。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "source",
+          "type": "borrowed descriptor",
+          "description": "全部存储须存活至所有挂接VM关闭。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": [
+        "来源查询不读当前磁盘，不分配内存。嵌入库不加入原project的source_count/source_bytes指标；当前不额外提供库的变量绑定隐藏映射。",
+        "调试协议对嵌入源码仅返回虚拟name与sourceReference，不伪造磁盘path；客户端应从sourceReference读取封存内容。"
+      ]
+    },
+    {
+      "id": "c-lualib-hooks",
+      "name": "WsLibrarySourceLookup",
+      "aliases": [
+        "WsLibraryContains",
+        "WsLibraryCaller"
+      ],
+      "signature": "WsLibrarySourceLookup(path_or_tag, context) -> source; WsLibraryContains(name, context) -> bool; WsLibraryCaller(L) -> bool",
+      "category": "内部C接口",
+      "summary": "loader静态类库挂接的只读回调类型。",
+      "description": [
+        "loader静态类库挂接的只读回调类型。",
+        "contains只判断是否存在登记项，不调用初始化；source_lookup识别精确虚拟路径/chunk；is_caller识别嵌入Lua帧或正在执行的C工厂，防止误借应用调用者权限。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/loader/loader.h",
+      "params": [
+        {
+          "name": "path_or_tag",
+          "type": "const char *",
+          "required": true,
+          "description": "被查询的来源身份。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "contains查询的库名。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "宿主借用上下文，和loader生命周期一致。"
+        },
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前VM/协程。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "source",
+          "type": "const WsLoaderLibrarySource *",
+          "description": "命中返回借用描述，未知NULL。"
+        },
+        {
+          "name": "bool",
+          "type": "int",
+          "description": "命中/库调用者为非0，否则0。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": [
+        "所有hook不得分配、执行Lua或改变Lua栈。"
+      ]
+    },
+    {
+      "id": "c-lualib-loader-install",
+      "name": "ws_loader_set_library",
+      "aliases": [],
+      "signature": "void ws_loader_set_library(loader, resolver, contains, source_lookup, is_caller, context)",
+      "category": "内部C接口",
+      "summary": "给一个loader挂接受信静态类库解析、名称探测和来源查询。",
+      "description": [
+        "给一个loader挂接受信静态类库解析、名称探测和来源查询。",
+        "内置API解析保持原规则；有效项目调用者如有同名源码/声明候选，在初始化扩展前报LUALIB_NAME_CONFLICT。库调用者只能进入catalog或允许的内置API，不能回退业务源码。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/loader/loader.h",
+      "params": [
+        {
+          "name": "loader",
+          "type": "WsLoader *",
+          "required": true,
+          "description": "目标VM对应的loader。"
+        },
+        {
+          "name": "resolver",
+          "type": "WsNativeRequire",
+          "required": true,
+          "description": "命中须压入恰好一个导出并返回1，未知保持栈并返回0；失败抛Lua错误。"
+        },
+        {
+          "name": "contains",
+          "type": "WsLibraryContains",
+          "required": true,
+          "description": "无副作用探测库名。"
+        },
+        {
+          "name": "source_lookup",
+          "type": "WsLibrarySourceLookup",
+          "required": true,
+          "description": "无副作用查询嵌入来源。"
+        },
+        {
+          "name": "is_caller",
+          "type": "WsLibraryCaller",
+          "required": true,
+          "description": "识别当前库调用者，含C初始化。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用上下文；内置适配器使用uintptr_t转换的profile位。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": [
+        "所有回调和context必须存活至VM关闭；resolver须先检查profile再查缓存。"
+      ]
+    },
+    {
+      "id": "c-lualib-find",
+      "name": "ws_lualib_find",
+      "aliases": [],
+      "signature": "const WsLuaLibrary *ws_lualib_find(const char *name)",
+      "category": "内部C接口",
+      "summary": "按名称查询生成的进程级只读catalog。",
+      "description": [
+        "按名称查询生成的进程级只读catalog。",
+        "不初始化类库、不分配内存、不执行Lua；name为NULL或未知时返回NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "NUL结尾库名，允许NULL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "library",
+          "type": "const WsLuaLibrary *",
+          "description": "借用描述或NULL；不得释放。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "c-lualib-require",
+      "name": "ws_lualib_require",
+      "aliases": [],
+      "signature": "int ws_lualib_require(lua_State *L, const char *name, unsigned profile)",
+      "category": "内部C接口",
+      "summary": "在当前VM惰性初始化并缓存登记类库。",
+      "description": [
+        "在当前VM惰性初始化并缓存登记类库。",
+        "先校验profile再返回缓存；未命中返回0且不改栈，命中返回1并压一个导出。失败清除初始化状态并抛Lua错误，使后续受保护重试可行。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前VM/协程，调用在Lua保护边界内。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "NUL结尾的库名。"
+        },
+        {
+          "name": "profile",
+          "type": "unsigned",
+          "required": true,
+          "description": "当前环境的单个合法profile位。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "found",
+          "type": "int",
+          "description": "0未知/栈不变；1命中/额外一个导出值。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": [
+        "初始化不能yield；LUALIB_PROFILE_FORBIDDEN、循环依赖、入口错误、语法/类型产物异常及OOM通过Lua错误处理。"
+      ]
+    },
+    {
+      "id": "c-lualib-loader-require",
+      "name": "ws_lualib_loader_require",
+      "aliases": [],
+      "signature": "int ws_lualib_loader_require(lua_State *L, const char *name, void *context)",
+      "category": "内部C接口",
+      "summary": "将VM内类库初始化适配到WsNativeRequire协议。",
+      "description": [
+        "将VM内类库初始化适配到WsNativeRequire协议。",
+        "context转换为单个profile。未知库若来自库工厂/嵌入代码则立即拒绝；普通项目调用者的未知库保持0，继续受控项目解析。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "当前VM/协程。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "请求的库名。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "(void *)(uintptr_t)profile，无须分配或释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "found",
+          "type": "int",
+          "description": "与ws_lualib_require相同；失败抛Lua错误。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "c-lualib-contains",
+      "name": "ws_lualib_contains",
+      "aliases": [],
+      "signature": "int ws_lualib_contains(const char *name, void *context)",
+      "category": "内部C接口",
+      "summary": "只读判断名称是否属于生成catalog。",
+      "description": [
+        "只读判断名称是否属于生成catalog。",
+        "不初始化、不分配、不读取profile缓存；装载权限仍由require检查。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "库名。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "loader回调兼容参数，当前忽略。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exists",
+          "type": "int",
+          "description": "登记为非0，未知0。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "c-lualib-source-lookup",
+      "name": "ws_lualib_source_lookup",
+      "aliases": [],
+      "signature": "const WsLoaderLibrarySource *ws_lualib_source_lookup(const char *path_or_tag, void *context)",
+      "category": "内部C接口",
+      "summary": "按精确虚拟路径或chunk标记查询嵌入源码。",
+      "description": [
+        "按精确虚拟路径或chunk标记查询嵌入源码。",
+        "不访问磁盘、不分配、不执行Lua；C条目没有伪造的Lua源码。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "path_or_tag",
+          "type": "const char *",
+          "required": true,
+          "description": "chunk_tag、展示path或执行path。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "回调兼容参数，当前忽略。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "source",
+          "type": "const WsLoaderLibrarySource *",
+          "description": "借用只读描述，未知NULL。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "c-lualib-caller",
+      "name": "ws_lualib_is_caller",
+      "aliases": [],
+      "signature": "int ws_lualib_is_caller(lua_State *L)",
+      "category": "内部C接口",
+      "summary": "识别当前是否处于类库工厂或最近Lua调用帧属于嵌入库。",
+      "description": [
+        "识别当前是否处于类库工厂或最近Lua调用帧属于嵌入库。",
+        "只读访问Lua调试帧和内部registry标记，不分配，不改变栈。用于来源边界，不授予额外权限。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/lualib/library.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "被检查的VM/协程。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "is_library",
+          "type": "int",
+          "description": "库调用者非0，其他0。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "宿主loader接入",
+          "language": "c",
+          "code": "ws_loader_set_library(loader, ws_lualib_loader_require, ws_lualib_contains,\n    ws_lualib_source_lookup, ws_lualib_is_caller,\n    (void *)(uintptr_t)WS_LUALIB_SERVER);"
+        }
+      ],
+      "notes": []
+    }
+  ]
+}

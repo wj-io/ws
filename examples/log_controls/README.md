@@ -3,19 +3,21 @@
 在仓库根目录运行：
 
 ```sh
+WS=$(make -s print-ws-path)
 make
 python3 tools/build_examples.py --only log_controls
-build/bin/ws examples/log_controls/runtime.ws
+"$WS" examples/log_controls/runtime.ws
 ```
 
 默认读取 `logging.yaml`，演示同一源码位置洪泛限流、抑制摘要、临时屏蔽到期、按名开关、运行时覆盖与恢复文件基线。看到 `LOG_CONTROLS_OK` 即完成；默认约 160 毫秒退出。日志定时器不会让已无业务任务的短进程继续运行，退出前会尝试写一次待汇总摘要。
 
-`logging.ini` 提供同样配置；运行 `build/bin/ws examples/log_controls/runtime_ini.ws` 即可使用。框架按 `.yaml`/`.yml` 或 `.ini`/`.conf` 扩展名选择解析器。配置文件路径相对 `runtime.ws` 所在目录；文件日志输出路径仍相对 ws 的工作目录，目录需预先创建。
+`logging.ini` 提供同样配置；运行 `build/<platform>/bin/ws examples/log_controls/runtime_ini.ws` 即可使用。框架按 `.yaml`/`.yml` 或 `.ini`/`.conf` 扩展名选择解析器。配置文件路径相对 `runtime.ws` 所在目录；文件日志输出路径仍相对 ws 的工作目录，目录需预先创建。
 
 观察运行中重载时，运行：
 
 ```sh
-build/bin/ws examples/log_controls/runtime_watch.ws
+WS=$(make -s print-ws-path)
+"$WS" examples/log_controls/runtime_watch.ws
 ```
 
 它在短演示之后额外运行 20 秒。此时编辑 `logging.yaml` 的 `level` 或 `rate_limit` 字段，框架每 1000 毫秒检查一次文件变化。成功加载增加 `config_version`；语法、类型、范围或输出文件验证失败保留旧配置并输出诊断。修改为 `warn`/`error` 后 `audit` 的 info 记录也会被总等级过滤。退出前请将文件改回 `info`，以便下次完整运行样例。

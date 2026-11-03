@@ -2,6 +2,6 @@
   "repository": "https://github.com/teal-language/vscode-teal",
   "commit": "585ee8a44539e8fe2d63314b7cfcc15c6512a69e",
   "files": { "syntaxes/teal.tmLanguage.json": "syntaxes/ws.tmLanguage.json", "LICENSE": "LICENSE.teal" },
-  "changes": "Grammar name/scope changed to WS/source.ws; added an anchored --ws:gen directive comment rule. Other token scopes retain upstream names.",
+  "changes": "Grammar name/scope changed to WS/source.ws; added anchored --ws:gen directive and EmmyLua-style documentation comment rules. Other token scopes retain upstream names.",
   "mechanism_reference": "README.md describes workspace-root tl check invocation; WS uses its own structured ws check protocol and does not depend on tl or the Teal language server."
 }

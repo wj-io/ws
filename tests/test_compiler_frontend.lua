@@ -413,7 +413,7 @@ local binary_input = {files = {["package.wd"] = public, ["main.ws"] = binary_sou
 local binary_result = frontend.compile(binary_input)
 assert(binary_result.ok)
 local fake_hash = string.rep("a", 64)
-local _, report_json, serialized = driver.finalize({build_id = string.rep("b", 64), language_version = "0.1.0",
+local _, report_json, serialized = driver.finalize({build_id = string.rep("b", 64), language_version = frontend.language_version,
    compiler_core = "ws", core_version = core.version(),
    core_origin = {repository = "https://github.com/teal-language/tl", commit = string.rep("c", 40), version = "0.25.0-alpha+dev"},
    teal_base = "0.25.0-alpha+dev", upstream_commit = string.rep("c", 40)},
@@ -550,4 +550,44 @@ run("generator cannot disguise project helpers as reserved ws APIs", {
 run("standalone run cannot disguise project helpers as reserved ws APIs", {
    ["hello.ws"]='local x=require("ws.foo")\nprint(x)',["ws/foo.ws"]='return 1',
 }, {'hello.ws'}, 'RUN_NATIVE_API_FORBIDDEN', nil, nil, script_options)
+local admin_sdk = {["ws.module"] = 'local record Api\ncall: function(target:string,protocol:string): integer\nend\nreturn Api'}
+local function admin(source, expected, name)
+   local result = frontend.compile_admin({name=name or "41/7/console.ws",source=source,sdk=admin_sdk})
+   if expected == true then
+      if not result.ok then for _,d in ipairs(result.diagnostics) do io.stderr:write(d.code,": ",d.message,"\n") end end
+      assert(result.ok)
+   else
+      assert(not result.ok and next(result.outputs)==nil)
+      local found=false;for _,d in ipairs(result.diagnostics) do if d.code==expected then found=true end end
+      assert(found,tostring(expected))
+   end
+   count=count+1;return result
+end
+local admin_text='--ws:gen must never execute\r\ncounter=counter+1\r\nlocal helper=require("private.helper")\r\nreturn helper.read(counter)\r\n'
+local admin_result=admin(admin_text,true)
+assert(admin_result.profile=="ws-admin-dynamic-0.1")
+assert(admin_result.mappings[1].source_text==admin_text)
+local admin_environment={counter=6,require=function(name)assert(name=="private.helper");return {read=function(n)return n end} end}
+assert(assert(load(admin_result.outputs["41/7/console.lua"],"=ws.admin/41/7","t",admin_environment))()==7)
+assert(admin_environment.counter==7)
+admin('local n:integer="bad"','TYPE_ERROR')
+admin('local api=require("ws.module"); api.call(123,"lua")','TYPE_ERROR')
+admin('local api=require("ws.module"); api.call()','TYPE_ERROR')
+admin('--#pragma arity off\nlocal api=require("ws.module"); api.call()','ADMIN_ARITY_REQUIRED')
+admin('local api=require("ws.module"); api.call("app","lua")',true)
+admin('io.open("bad")','TYPE_ERROR')
+admin('os.execute("bad")','TYPE_ERROR')
+admin('load("return 1")','TYPE_ERROR')
+admin('local h=require(name)','DYNAMIC_IMPORT_FORBIDDEN')
+admin('macro bad!(): string return "bad" end','MACRO_FORBIDDEN')
+admin('return require("helper.test")','TEST_SOURCE_FORBIDDEN')
+admin('return require("helper_test")','TEST_SOURCE_FORBIDDEN')
+admin('return require("helper.gen")','GEN_SOURCE_FORBIDDEN')
+admin('return require("package")','PACKAGE_METADATA_NOT_SCRIPT')
+admin('return require("ws.test")','TEST_MODE_REQUIRED')
+admin('return 1','ADMIN_SOURCE_INVALID','bad.test.ws')
+admin('return 1','ADMIN_SOURCE_INVALID','bad.gen.ws')
+admin('return 1','ADMIN_SOURCE_INVALID','bad.d.ws')
+admin(string.rep(' ',65537),'ADMIN_SOURCE_INVALID')
+run("admin dynamic mode is not a project CLI profile",project('counter=counter+1'),nil,'INVALID_COMPILER_PROFILE',nil,nil,{profile='admin'})
 print("compiler frontend: " .. count .. " cases passed")

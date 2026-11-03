@@ -3,6 +3,7 @@
 #include "script.h"
 #include "compiler/compiler.h"
 #include "loader/loader.h"
+#include "lualib/library.h"
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
@@ -161,6 +162,11 @@ static int execute(lua_State *L) {
     lua_rawseti(L, -2, 0);
     for (int i = 0; i < s->arg_count; ++i) { lua_pushstring(L, s->args[i]); lua_rawseti(L, -2, i + 1); }
     lua_setglobal(L, "arg");
+    ws_loader_set_library(environment->loader, ws_lualib_loader_require,
+                          ws_lualib_contains,
+                          ws_lualib_source_lookup,
+                          ws_lualib_is_caller,
+                          (void *)(uintptr_t)WS_LUALIB_RUN);
     ws_loader_install(L, environment->loader);
     if (ws_loader_load_entry(L, environment->loader, s->entry) != LUA_OK) return lua_error(L);
     return 0;

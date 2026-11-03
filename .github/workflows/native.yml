@@ -14,5 +14,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Build and test the native reactor and service runtime
+      - name: Record the native runner platform
+        run: make -s print-platform
+      - name: Build this runner's native distribution
+        run: make -j4 native
+      - name: Test this runner's native reactor and service runtime
         run: make -j4 test test-examples TEST_MONITOR=0 TEST_IDE=0

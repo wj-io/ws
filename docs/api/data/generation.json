@@ -129,7 +129,7 @@
         {
           "title": "列出、检查、执行",
           "language": "sh",
-          "code": "build/bin/ws gen --project examples/generation/modules --list --json\nbuild/bin/ws gen --project examples/generation/modules --check\nbuild/bin/ws gen --project examples/generation/modules --module catalog\nbuild/bin/ws gen --project examples/generation/modules --path catalog/schema.gen.ws -- arg1"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" gen --project examples/generation/modules --list --json\n\"$WS\" gen --project examples/generation/modules --check\n\"$WS\" gen --project examples/generation/modules --module catalog\n\"$WS\" gen --project examples/generation/modules --path catalog/schema.gen.ws -- arg1"
         },
         {
           "title": "普通WS源码内声明生成命令",

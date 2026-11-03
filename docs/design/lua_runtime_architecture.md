@@ -111,7 +111,7 @@ patches/lua/backports/        尚未包含在基线中的已确认上游修复
 patches/lua/managed/          我们的受管理 VM 扩展
 patches/lua/series            确定顺序、依赖和逐项哈希
 src/vm/lua_port/              对内部结构的集中适配
-build/lua/<VMBuildID>/        从干净基线重新应用补丁得到的生成树
+build/macos-arm64/lua/<VMBuildID>/        从干净基线重新应用补丁得到的生成树
 ```
 
 禁止直接把 `vendor` 改成无法还原来源的混合目录。正式构建总是从干净基线重建补丁树；不依赖开发者工作区中未记录的修改，不原地手改生成树。

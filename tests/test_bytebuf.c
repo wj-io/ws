@@ -285,7 +285,9 @@ static void lua_oom_guards(void) {
             assert(!native.live);
         }
 }
+#include "wsio_test.h"
 int main(void) {
+    initialize_test_wsio();
     native_lifetimes();
     lua_contract();
     budgets_reservations_and_faults();

@@ -283,7 +283,9 @@ static void quotas_and_stale_handles(WsBufOwner *owner) {
     assert(ws_net_poll(n, clock_ms(), 0, &e) == 0);
     ws_net_destroy(n);
 }
+#include "wsio_test.h"
 int main(void) {
+    initialize_test_wsio();
     char error[256];
     WsBufLimits buffer_limits;
     ws_buf_limits_default(&buffer_limits);

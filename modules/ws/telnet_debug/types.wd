@@ -1,0 +1,38 @@
+local type T = require("ws.types")
+
+local record Types
+   record Options
+      host: string
+      port: integer
+      max_clients: integer
+      idle_timeout_ms: integer
+      write_timeout_ms: integer
+      max_line_bytes: integer
+      max_output_bytes: integer
+      token: string | nil
+   end
+
+   record Parser
+      line: string
+      state: integer
+      option_command: integer
+      subnegotiation_bytes: integer
+      pending_cr: boolean
+   end
+
+   record Event
+      kind: string
+      value: string
+   end
+
+   record Session
+      stream: T.WsTcpStream
+      authenticated: boolean
+      auth_failures: integer
+      multiline_target: string | nil
+      multiline_lines: {string}
+      multiline_bytes: integer
+   end
+end
+
+return Types

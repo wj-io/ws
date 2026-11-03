@@ -6,7 +6,8 @@
     "shared": "WsSharedApi",
     "test": "WsTestApi",
     "net": "WsNetApi",
-    "bytebuf": "WsByteBufApi"
+    "bytebuf": "WsByteBufApi",
+    "admin": "WsAdminApi"
   },
   "owners": {
     "SharedHandle": "WsSharedHandle",
@@ -26,7 +27,8 @@
     "WsLogLevel": "'debug'|'info'|'warn'|'error'",
     "WsMessageHandler": "fun(...:any):any",
     "WsTestCallback": "fun(t:WsTestContext)",
-    "WsByteOrder": "'be'|'le'"
+    "WsByteOrder": "'be'|'le'",
+    "WsInstanceMode": "'singleton'|'multiple'"
   },
   "classes": {
     "WsModuleStatus": {
@@ -249,7 +251,10 @@
         "max_instances": "integer|nil",
         "logging": "WsRuntimeLoggingConfig|nil",
         "bytebuf": "WsByteBufLimits|nil",
-        "network": "WsNetworkLimits|nil"
+        "network": "WsNetworkLimits|nil",
+        "module_paths": "WsModulePaths|nil",
+        "admin_modules": "string[]|nil",
+        "admin_script_root": "string|nil"
       },
       "entry": "config-root",
       "prefix": "",
@@ -257,12 +262,13 @@
       "extra_entries": [
         "logging-startup",
         "bytebuf-limits",
-        "net-limits"
+        "net-limits",
+        "native-module-paths"
       ]
     },
     "WsModuleDefinition": {
       "fields": {
-        "entry_script": "string",
+        "entry_script": "string|nil",
         "instance_mode": "string|nil",
         "startup_export": "string|nil",
         "dispatch_export": "string|nil",
@@ -274,11 +280,15 @@
         "max_sessions": "integer|nil",
         "auto_restart": "boolean|nil",
         "restart": "WsRestartPolicy|nil",
-        "routing": "WsRoutingPolicy|nil"
+        "routing": "WsRoutingPolicy|nil",
+        "native_library": "string|nil"
       },
       "entry": "config-module",
       "prefix": "",
-      "rows": "params"
+      "rows": "params",
+      "extra_entries": [
+        "native-library-config"
+      ]
     },
     "WsRoutingPolicy": {
       "fields": {
@@ -518,6 +528,107 @@
       },
       "entry": "net-limits",
       "prefix": "network.",
+      "rows": "params"
+    },
+    "WsModuleLoadOptions": {
+      "fields": {
+        "instance_mode": "WsInstanceMode|nil",
+        "id": "integer|nil",
+        "args": "table|nil",
+        "auto_restart": "boolean|nil",
+        "timeout_ms": "integer|nil"
+      },
+      "entry": "module-load",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsModulePaths": {
+      "fields": {
+        "c": "string|nil",
+        "ws": "string|nil"
+      },
+      "entry": "native-module-paths",
+      "prefix": "module_paths.",
+      "rows": "params"
+    },
+    "WsAdminModuleInfo": {
+      "fields": {
+        "name": "string",
+        "definition": "string",
+        "number": "integer",
+        "incarnation": "integer",
+        "state": "string",
+        "active": "integer",
+        "queued": "integer",
+        "sessions": "integer",
+        "desired": "boolean",
+        "restart_pending": "boolean",
+        "failure": "string|nil",
+        "stats_enabled": "boolean",
+        "stats_generation": "integer",
+        "lua_heap_bytes": "integer|nil",
+        "buffer_charged_bytes": "integer|nil",
+        "buffer_views": "integer|nil",
+        "buffer_pins": "integer|nil",
+        "mq_charged_bytes": "integer",
+        "net_sockets": "integer|nil",
+        "net_pending": "integer|nil",
+        "net_write_bytes": "integer|nil",
+        "task_cpu_ns": "integer|nil",
+        "cpu_available": "boolean|nil",
+        "sampled_at_ns": "integer|nil"
+      },
+      "entry": "admin-modules",
+      "prefix": "info.",
+      "rows": "returns"
+    },
+    "WsAdminExecOptions": {
+      "fields": {
+        "timeout_ms": "integer|nil",
+        "instruction_limit": "integer|nil",
+        "max_output_bytes": "integer|nil",
+        "memory_limit_bytes": "integer|nil"
+      },
+      "entry": "admin-exec",
+      "prefix": "options.",
+      "rows": "params"
+    },
+    "WsAdminExecResult": {
+      "fields": {
+        "ok": "boolean",
+        "output": "string",
+        "values": "string[]",
+        "error": "string|nil",
+        "truncated": "boolean",
+        "incarnation": "integer"
+      },
+      "entry": "admin-exec",
+      "prefix": "result.",
+      "rows": "returns"
+    },
+    "WsAdminStatsState": {
+      "fields": {
+        "enabled": "boolean",
+        "generation": "integer",
+        "started_at_ns": "integer"
+      },
+      "entry": "admin-stats-status",
+      "prefix": "stats.",
+      "rows": "returns"
+    },
+    "WsTelnetDebugOptions": {
+      "fields": {
+        "host": "string|nil",
+        "port": "integer|nil",
+        "token": "string|nil",
+        "max_clients": "integer|nil",
+        "idle_timeout_ms": "integer|nil",
+        "write_timeout_ms": "integer|nil",
+        "max_line_bytes": "integer|nil",
+        "max_output_bytes": "integer|nil"
+      },
+      "entry": "telnet-debug-load",
+      "prefix": "options.",
       "rows": "params"
     }
   },
@@ -2734,6 +2845,152 @@
       "params": [],
       "returns": [],
       "documented_signature": "bytebuf.trim()"
+    },
+    "module.load": {
+      "module": "module",
+      "entry": "module-load",
+      "params": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "options",
+          "WsModuleLoadOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "string",
+          "instance_name"
+        ]
+      ],
+      "documented_signature": "module.load(name[, options]) -> instance_name"
+    },
+    "admin.modules": {
+      "module": "admin",
+      "entry": "admin-modules",
+      "params": [],
+      "returns": [
+        [
+          "WsAdminModuleInfo[]",
+          "instances"
+        ]
+      ],
+      "documented_signature": "admin.modules() -> instances"
+    },
+    "admin.status": {
+      "module": "admin",
+      "entry": "admin-status",
+      "params": [
+        [
+          "instance_name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "WsAdminModuleInfo|nil",
+          "info"
+        ]
+      ],
+      "documented_signature": "admin.status(instance_name) -> info | nil"
+    },
+    "admin.set_stats": {
+      "module": "admin",
+      "entry": "admin-set-stats",
+      "params": [
+        [
+          "enabled",
+          "boolean"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "enabled"
+        ]
+      ],
+      "documented_signature": "admin.set_stats(enabled) -> enabled"
+    },
+    "admin.stats_status": {
+      "module": "admin",
+      "entry": "admin-stats-status",
+      "params": [],
+      "returns": [
+        [
+          "WsAdminStatsState",
+          "stats"
+        ]
+      ],
+      "documented_signature": "admin.stats_status() -> stats"
+    },
+    "admin.log": {
+      "module": "admin",
+      "entry": "admin-log",
+      "params": [
+        [
+          "request",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "table",
+          "response"
+        ]
+      ],
+      "documented_signature": "admin.log(request) -> response"
+    },
+    "admin.exec": {
+      "module": "admin",
+      "entry": "admin-exec",
+      "params": [
+        [
+          "instance_name",
+          "string"
+        ],
+        [
+          "source",
+          "string"
+        ],
+        [
+          "options",
+          "WsAdminExecOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsAdminExecResult",
+          "result"
+        ]
+      ],
+      "documented_signature": "admin.exec(instance_name, source[, options]) -> result"
+    },
+    "admin.exec_file": {
+      "module": "admin",
+      "entry": "admin-exec-file",
+      "params": [
+        [
+          "instance_name",
+          "string"
+        ],
+        [
+          "filename",
+          "string"
+        ],
+        [
+          "options",
+          "WsAdminExecOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsAdminExecResult",
+          "result"
+        ]
+      ],
+      "documented_signature": "admin.exec_file(instance_name, filename[, options]) -> result"
     }
   }
 }

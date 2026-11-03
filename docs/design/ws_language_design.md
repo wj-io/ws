@@ -42,7 +42,7 @@ WS 源码与目录声明
 
 声明文件统一使用 `.wd`（WS Declaration）。它描述接口和类型，可服务于框架原生 SDK、项目共享类型或后续受控外部库接入，不局限于系统库；文件自身不执行、不生成业务 Lua，也不负责链接或注册原生实现。旧声明后缀 `.d.ws` 需要迁移，编译器明确拒绝该旧名字，防止将声明误当实现执行。
 
-C 库接入需要三部分共同成立：类型声明（`.wd`）、将 WS/Lua 值与 C 参数/返回值转换的绑定实现、以及框架认可的构建和注册/装载路径。已有绑定的库可以复用适配层，纯 C 库仍需编写或生成绑定；单独生成声明无法自动调用任意 C ABI。底层 C 接口已有 `ws_loader_set_native` 原生解析接点，供框架或嵌入宿主提供真实实现；当前独立 ws 的 CLI/业务 SDK 仍仅注册内置模块，没有面向业务的通用外部 C 库配置/动态装载机制。自动绑定生成和外库接入配置需另行设计。
+C 库接入需要三部分共同成立：类型声明（`.wd`）、将 WS/Lua 值与 C 参数/返回值转换的绑定实现、以及框架认可的构建和注册/装载路径。已有绑定的库可以复用适配层，纯 C 库仍需编写或生成绑定；单独生成声明无法自动调用任意 C ABI。当前通过版本化 `WsNativeModuleV1`/host 函数表提供具名原生 module：可信配置 `native_library` 或 `module.load("c.counter")` 装载共享库并初始化独立实例，跨 module 仍通过 MQ。显式 `ws native export` 从声明元数据生成 `.wd`、typed RPC client 和 schema；普通 check/build 不加载动态库。`ws_loader_set_native` 仍是内部 require resolver，不开放任意外库 require、任意 C ABI FFI 或在线卸载。详见 [原生 module 设计](ws_native_module_design.md)。
 
 ### WS 源码是运行与热更新的身份依据
 
@@ -136,7 +136,7 @@ C 库接入需要三部分共同成立：类型声明（`.wd`）、将 WS/Lua �
 | 目录module/public归属 | 最近package.wd、私有跨module导入、公共代码反向导入私有代码、局部/全局候选歧义 | 原加载器继续校验真实调用来源和VM身份 |
 | 生产测试隔离 | 默认拒绝测试入口、测试依赖和ws.test；仅显式test profile放行 | `_test.lua`和ws.test拦截继续生效 |
 | 业务环境 | io/os/debug/package/load等隐藏能力和string.dump不进入业务类型环境 | VM仍实际隐藏这些入口 |
-| API使用 | 75个API有.wd声明；参数/返回/方法调用及四级日志、lua协议等有限字符串检查 | 参数、阶段与资源边界继续验证实际值 |
+| API使用 | 118个API有.wd声明；参数/返回/方法调用及四级日志、lua协议等有限字符串检查 | 参数、阶段与资源边界继续验证实际值 |
 | 依赖加载 | 静态字符串、捕获图内解析；不允许动态require/别名逃逸 | runtime仍检查导入权限 |
 | 声明与实现 | 类型导入不生成执行文件；项目值导入必须有.ws实现，不用声明掩盖实现错误 | native SDK及实际部署实现仍须一致 |
 
@@ -165,9 +165,9 @@ OUT/
 
 ## 6. SDK与工具链
 
-`tools/build_ws_language_sdk.py`从API内容和独立类型映射生成6个`.wd`及位置索引。ConfigFile保留真实table方法模型，SharedView等原生视图采用不透明userdata，不把可索引对象错误声明为可写map。SDK、编译器、HTML和插件共享这些来源。
+`tools/build_ws_language_sdk.py`从API内容和独立类型映射生成8个`.wd`及位置索引。ConfigFile保留真实table方法模型，SharedView等原生视图采用不透明userdata，不把可索引对象错误声明为可写map。SDK、编译器、HTML和插件共享这些来源。
 
-VSCode的WS Language扩展提供高亮、保存检查、构建、SDK提示/悬停/声明跳转；检查使用磁盘上的已保存内容，取消过期子进程，消费带UTF-8字节列的JSON报告。统一VSIX同时包含type=`ws`的launch/attach、WS行断点/单步、捕获源码和有界只读变量；它不是完整LSP或任意evaluate。
+VSCode的WS Language扩展提供高亮、保存检查、构建，以及项目源码/SDK的定义跳转、符号搜索、悬停、补全、参数提示和已解析引用查询。源码导航读取当前编辑内容，按词法作用域和受限导入建立静态索引；EmmyLua风格文档注释补充说明，不改变WS类型契约或package权限。编译器检查仍使用磁盘上的已保存内容，取消过期子进程，消费带UTF-8字节列的JSON报告。统一VSIX同时包含type=`ws`的launch/attach、WS行断点/单步、捕获源码和有界只读变量；当前不是完整语义LSP，不提供重命名、调用层次结构或任意evaluate。
 
 `ws-source-map-v1`配套`.lua.wsmap`二进制WSMP1，保存原始WS字节、生成Lua摘要、生成行→WS行以及source/compiler绑定区间，manifest只记录轻量map_file/摘要/计数。未知行0，未映射行不自动重定位。调试读取所属VM捕获快照，变量只读，不能用当前磁盘替换旧帧来源；仍不承诺完整列/表达式映射或活栈热更新。launch拥有插件启动的子进程，外部attach分离只恢复与断开。
 

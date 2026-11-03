@@ -7,6 +7,7 @@ No declaration is loaded or executed by the WS runtime.
 """
 from __future__ import annotations
 
+from build_paths import default_build_dir
 import argparse
 import hashlib
 import json
@@ -62,6 +63,7 @@ def exported_names():
     names |= registry("src/buffer/bytebuf.c", "bytebuf_functions", "bytebuf.")
     names |= registry("src/buffer/bytebuf.c", "bytebuf_methods", "ByteBuf:")
     names |= registry("src/net/runtime_adapter.inc", "net_methods", "net.")
+    names |= registry("src/admin/runtime_adapter.inc", "admin_methods", "admin.")
     socket_exports = registry("src/net/runtime_adapter.inc", "socket_methods", "")
     socket_types = {
         "TcpListener": {"accept", "close", "local_address"},
@@ -181,7 +183,7 @@ def main():
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-        lua = args.lua or ROOT / "build/tools/lua"
+        lua = args.lua or default_build_dir() / "tools/lua"
         require(lua.is_file(), f"Lua syntax checker missing: {lua}; build the internal Lua tool or use --lua")
         # Supply paths as Lua decimal-escaped string literals. There is no
         # script argument: Lua must only compile each declaration, never run it.

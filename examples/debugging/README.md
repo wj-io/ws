@@ -1,15 +1,16 @@
 # WS 源码与多进程调试样例
 
-先在仓库根目录执行 `make vscode-language-extension`，在 VSCode 中通过“从 VSIX 安装”安装 `build/extensions/ws-language-0.1.0.vsix`。这个安装包同时包含 WS 语言工具和调试器。
+先在仓库根目录执行 `make vscode-language-extension`，在 VSCode 中通过“从 VSIX 安装”安装 `build/<platform>/extensions/ws-language-<VERSION>.vsix`。`<VERSION>` 可用 `make -s print-version` 查询，读取根目录 `VERSION`。这个安装包同时包含 WS 语言工具和调试器。
 
 打开 `modules/demo/main.ws`，在 `state.count = previous + 1` 行设置断点。仓库 `.vscode/launch.json` 已提供 **WS: Debug WS example**：按 F5 会先构建业务源码，再启动 `runtime.ws` 并连接调试。查看 `state`、`previous`，使用单步进入、单步跳过和跳出；停止这个 launch 会话会终止插件启动的对应进程。
 
 需要同时调试多个外部进程时，先构建并执行 **WS: Start Debug Listener**：
 
 ```sh
+WS=$(make -s print-ws-path)
 python3 tools/build_examples.py --only debugging
-build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
-build/bin/ws --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
+"$WS" --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
+"$WS" --debug-connect SOCKET --debug-wait examples/debugging/runtime.ws
 ```
 
 将插件输出的 socket 路径替换 `SOCKET`。每个 PID 独立显示在 Call Stack 中；暂停一个进程不影响另一个进程。外部 attach 会话停止时仅分离并恢复该进程，终端 Ctrl+C 用于结束外部进程。样例每秒输出一次，共运行 120 次。

@@ -6,7 +6,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "wsio_test.h"
 int main(void) {
+    initialize_test_wsio();
     char error[256];
     WsReactor *r = ws_reactor_create(error, sizeof error);
     assert(r);

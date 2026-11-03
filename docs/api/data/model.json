@@ -1,7 +1,7 @@
 {
   "system": "热更新实验系统",
   "module": "ws.hot_model（实验）",
-  "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/<platform>/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "model-new",
@@ -27,7 +27,7 @@
       "notes": [
         "别名 hot 来自 local hot = require \"ws.hot_model\"；模块名在代码文件中为 ws.hot_model。",
         "此函数没有业务初始化参数，也不会自动加载任何业务源码。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -69,7 +69,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -125,7 +125,7 @@
       "notes": [
         "此环境不会自动继承默认环境的 Cells；工厂需要的全部捕获应在 initializers 中提供。",
         "捕获名仍须在 prepare 的 batch.cells 中声明过，才能编译成该模型函数描述。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -190,7 +190,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -242,7 +242,7 @@
       "errors": [],
       "notes": [
         "这是实验模型的普通表字段，不是受管理 VM UpVal 的原生 API。不要依赖 rawset 或修改 Cell 的其他字段来模拟正式运行时能力。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -301,7 +301,7 @@
       ],
       "notes": [
         "包装表不是原生 Lua function；type、C API、debug 和 table-key 兼容性尚未由此模型实现。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -366,7 +366,7 @@
       ],
       "notes": [
         "使用 realm:entry(reference, ...) 可明确建立独立新段，不沿用外层旧段。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -413,7 +413,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -478,7 +478,7 @@
       ],
       "notes": [
         "只读由普通表元方法实现；这是语义模型，不是可防止 rawset 绕过的安全容器。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -544,7 +544,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -612,7 +612,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -682,7 +682,7 @@
       ],
       "notes": [
         "ctx 可跨同一 body 的真实 yield 保持有效；不能保存给无关的独立事件或另一个 coroutine 使用。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -735,7 +735,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -792,7 +792,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -928,7 +928,7 @@
       ],
       "notes": [
         "这里的 batch 不是正式 hot.prepare 的源码 change_set；没有磁盘快照、编译器、自动身份 sidecar 或原生 VM 短提交。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -990,7 +990,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1068,7 +1068,7 @@
       ],
       "notes": [
         "模型提交是普通 Lua 数据结构操作，不证明正式 VM commit 的无分配、异常/finalizer 安全或跨 VM 原子性。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1121,7 +1121,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1186,7 +1186,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1249,7 +1249,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1290,7 +1290,7 @@
         }
       ],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1327,7 +1327,7 @@
       ],
       "errors": [],
       "notes": [
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [
@@ -1392,7 +1392,7 @@
       "notes": [
         "诊断不会主动执行 GC。需要验证实际模型对象回收时，先释放业务持有，再 collectgarbage(\"collect\") 后重新查询。",
         "长期保存返回摘要本身不会保存内部模型 CodeImpl 对象，但不能代替完整 VM 引用图与逐宿主持有诊断。",
-        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/tools/lua 构建工具，再用 build/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
+        "仅为 M0 可执行语义模型；在仓库根目录通过 make build/<platform>/tools/lua 构建工具，再用 build/<platform>/tools/lua your_model_example.lua 执行。示例显式设置 package.path，不是在 ws 业务 VM 中 require。",
         "FunctionID、ScriptID、CellID、依赖与捕获关系均由实验输入手工提供；此接口不执行源码捕获、自动身份分析或原生 VM 热更新。"
       ],
       "examples": [

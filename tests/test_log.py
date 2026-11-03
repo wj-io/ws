@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import os
@@ -14,7 +15,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class LogScenarios(unittest.TestCase):

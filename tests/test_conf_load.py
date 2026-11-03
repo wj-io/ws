@@ -2,6 +2,7 @@
 """Object-default configuration binding and YAML/INI format contracts."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import selectors
@@ -12,7 +13,7 @@ import unittest
 from test_conf import fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class ConfLoadScenarios(unittest.TestCase):

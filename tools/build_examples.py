@@ -2,13 +2,14 @@
 """Compile authored WS examples into separate production/test generations."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ("config", "debugging", "demo", "generation", "log_controls", "logging", "monitoring",
-            "test_loading", "testing", "ws_language", "network")
+            "test_loading", "testing", "ws_language", "network", "native_module", "lualib", "telnet_debug")
 TEST_EXAMPLES = {"test_loading", "testing"}
 
 
@@ -30,8 +31,8 @@ def build(binary: Path, names: list[str]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=ROOT / "build/bin/ws",
-                        help="ws executable, including build/sanitize/bin/ws")
+    parser.add_argument("--binary", type=Path, default=default_binary(),
+                        help="ws executable; defaults to the current platform build")
     parser.add_argument("--only", action="append", choices=EXAMPLES,
                         help="build only a named example; repeat to select several")
     args = parser.parse_args()

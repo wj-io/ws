@@ -2,43 +2,81 @@
   "name": "ws-lua-debug",
   "displayName": "WS Lua Debug",
   "description": "One local VS Code listener for independent Lua debug sessions from multiple ws processes.",
-  "version": "0.1.0",
+  "version": "0.2.0-dev",
   "publisher": "ws-framework",
   "license": "UNLICENSED",
   "private": true,
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Debuggers"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
   "main": "./extension.js",
-  "extensionKind": ["workspace"],
-  "activationEvents": ["onDebug:ws-lua", "onCommand:wsLuaDebug.startListener", "onCommand:wsLuaDebug.stopListener"],
-  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onDebug:ws-lua",
+    "onCommand:wsLuaDebug.startListener",
+    "onCommand:wsLuaDebug.stopListener"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
   "contributes": {
     "commands": [
-      { "command": "wsLuaDebug.startListener", "title": "WS: Start Lua Debug Listener" },
-      { "command": "wsLuaDebug.stopListener", "title": "WS: Stop Lua Debug Listener" }
+      {
+        "command": "wsLuaDebug.startListener",
+        "title": "WS: Start Lua Debug Listener"
+      },
+      {
+        "command": "wsLuaDebug.stopListener",
+        "title": "WS: Stop Lua Debug Listener"
+      }
     ],
     "configuration": {
       "title": "WS Lua Debug",
       "properties": {
         "wsLuaDebug.socketPath": {
-          "type": "string", "default": "", "scope": "machine-overridable",
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
           "description": "Absolute local Unix socket path (at most 103 UTF-8 bytes). Empty uses the OS temporary directory and current uid. Existing paths are never replaced. Stop and start the listener after changing it."
         }
       }
     },
-    "debuggers": [{
-      "type": "ws-lua", "label": "WS Lua", "languages": ["lua"],
-      "configurationAttributes": {
-        "attach": {
-          "properties": {},
-          "description": "Start the shared listener. ws processes launched with --debug-connect create their own sessions."
-        }
-      },
-      "configurationSnippets": [{
-        "label": "WS: Start shared Lua listener", "description": "Accept multiple ws processes from their terminals.",
-        "body": { "type": "ws-lua", "request": "attach", "name": "WS: Start shared Lua listener" }
-      }]
-    }]
+    "debuggers": [
+      {
+        "type": "ws-lua",
+        "label": "WS Lua",
+        "languages": [
+          "lua"
+        ],
+        "configurationAttributes": {
+          "attach": {
+            "properties": {},
+            "description": "Start the shared listener. ws processes launched with --debug-connect create their own sessions."
+          }
+        },
+        "configurationSnippets": [
+          {
+            "label": "WS: Start shared Lua listener",
+            "description": "Accept multiple ws processes from their terminals.",
+            "body": {
+              "type": "ws-lua",
+              "request": "attach",
+              "name": "WS: Start shared Lua listener"
+            }
+          }
+        ]
+      }
+    ]
   },
-  "scripts": { "test": "node --test ../../tests/test_vscode_debug.js" }
+  "scripts": {
+    "test": "node --test ../../tests/test_vscode_debug.js"
+  }
 }

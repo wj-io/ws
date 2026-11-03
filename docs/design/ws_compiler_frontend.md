@@ -15,7 +15,7 @@ local frontend = dofile("src/compiler/frontend.lua")
 local result = frontend.compile(input)
 ```
 
-模块本身不注册加载器；原生驱动将受信前端源码嵌入隔离的编译器 bundle，作为 chunk 加载并取得返回表。模块导出 `compile`、`version="0.1.0"`、`profile="ws-0.1"`、`target="5.5"`。
+模块本身不注册加载器；原生驱动将受信前端源码嵌入隔离的编译器 bundle，作为 chunk 加载并取得返回表。模块导出 `compile`、由根目录 `VERSION` 确定的产品 `version`、`profile="ws-0.1"`、`target="5.5"`。产品版本与 `ws --version` 一致，profile 和自维护 `core_version` 分别保留检查模式及核心兼容身份，见 [版本号维护说明](../versioning.md)。
 
 `compile` 同步完成检查和生成，不 yield，不执行业务代码，不读写文件，不改变 `package.path`，不使用历史上游磁盘模块搜索器。原生驱动先捕获源文件快照，再传入如下普通 Lua 表：
 
@@ -133,9 +133,10 @@ binding 种类0表示 source，1表示 compiler。无尾随数据；保留二进
 专用测试入口：
 
 ```sh
-build/tools/lua tests/test_compiler_frontend.lua
+BUILD_DIR=$(make -s print-build-dir)
+"$BUILD_DIR/tools/lua" tests/test_compiler_frontend.lua
 # 可显式指定另一WS核心检出用于开发验证（不会回退到Teal）：
-WS_COMPILER_CORE_ROOT=/tmp/ws-core-evaluation build/tools/lua tests/test_compiler_frontend.lua
+WS_COMPILER_CORE_ROOT=/tmp/ws-core-evaluation "$BUILD_DIR/tools/lua" tests/test_compiler_frontend.lua
 ```
 
 测试覆盖生成 Lua 5.5 解析、泛型、完整依赖错误门禁、宏预拒绝、元数据非执行、权限、歧义、SDK、隐藏标准库、声明/实现边界和生产/测试隔离。业务执行、清单事务、路径捕获安全、编译资源上限和 CLI 行为由驱动集成测试负责。

@@ -7,7 +7,7 @@ make
 python3 examples/test_loading/run.py
 ```
 
-检查器先构建本组 `.ws`，再运行九个场景并核对退出码、诊断与禁止执行标记。可加 `--binary build/sanitize/bin/ws` 验证其他构建，不生成测试报告。
+检查器先构建本组 `.ws`，再运行九个场景并核对退出码、诊断与禁止执行标记。可加 `--binary build/<platform>/sanitize/bin/ws` 验证其他构建，不生成测试报告。
 
 | 场景 | 入口或命令 | 预期 |
 | --- | --- | --- |

@@ -2,6 +2,7 @@
 """Real single-binary ws gen acceptance tests; no external generator tools."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 import json
 import os
@@ -15,7 +16,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class GenerationScenarios(unittest.TestCase):

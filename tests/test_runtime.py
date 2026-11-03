@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 def module_definition(name: str, *, mode: str = "singleton", extra: str = "") -> str:
@@ -96,7 +97,7 @@ class RuntimeScenarios(unittest.TestCase):
     def test_cli_version_and_argument_validation(self) -> None:
         result = subprocess.run([str(BINARY), "--version"], capture_output=True, text=True, check=False)
         self.assert_success(result, "5.5.1")
-        self.assertEqual(result.stdout.splitlines()[0], "ws 0.1.0-dev")
+        self.assertEqual(result.stdout.splitlines()[0], "ws " + (ROOT / "VERSION").read_text().strip())
         self.assertIn("LuaBase=5.5.1", result.stdout)
         for option in ("--help", "-h"):
             result = subprocess.run([str(BINARY), option], capture_output=True, text=True, check=False)

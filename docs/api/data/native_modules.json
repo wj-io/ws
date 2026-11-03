@@ -1,0 +1,2950 @@
+{
+  "system": "原生module系统",
+  "module": "动态库、目录module与C扩展SDK",
+  "description": "版本化host函数表的原生module，与WS module共享VM/MQ/监督生命周期；外部库仅显式导出元数据和运行时装载，不在普通编译中加载。",
+  "entries": [
+    {
+      "id": "module-load",
+      "name": "module.load",
+      "signature": "module.load(name[, options]) -> instance_name",
+      "category": "module装载",
+      "summary": "按目录按需加载C或WS框架module，并等待初始化完成。",
+      "description": [
+        "返回精确实例名，可直接用于module.call/send。C来自module.dylib/so；WS来自已显式构建的current，不在加载时编译。",
+        "可yield，只允许managed Task；源码加载/prepare、普通coroutine、测试predicate/micro或关闭期间拒绝。循环初始化依赖应报告错误，不无限相互等待。",
+        "单例重复load等待同一实例READY；多例无id创建新实例，有id时复用该精确实例。已READY实例不会因重复load重新初始化。",
+        "已有多例定义时，省略instance_mode沿用multiple，省略id仍创建新实例；不会隐式切回单例。",
+        "ws.telnet_debug是保留的内置系统module，按真实内置来源装载并自动获得ws.admin，不依赖admin_modules。普通目录module、同名源码或声明不能冒充该来源；module_paths覆盖不改变其可信身份。",
+        "内置ws.telnet_debug只允许singleton；首次可通过args设置终端参数。--mod使用默认参数先建立该定义后，重复load沿用同一实例，不会修改已生效的启动参数。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/runtime.c",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "目录module名，c.<base>或ws.<base>；base非空、最长80字节、仅ASCII字母数字/下划线/连字符/点且不以点开头；不是路径。 ws.telnet_debug为内置系统catalog的保留项。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "首次加载/新实例的选项；同定义首次模式固定。",
+          "default": "{}"
+        },
+        {
+          "name": "options.instance_mode",
+          "type": "string|nil",
+          "required": false,
+          "description": "singleton或multiple；第一次定义后不能更改。",
+          "default": "新定义singleton；已有定义沿用首次模式"
+        },
+        {
+          "name": "options.id",
+          "type": "integer|nil",
+          "required": false,
+          "description": "多例精确编号，正整数；省略自动分配。单例禁止。",
+          "default": "自动编号（多例）"
+        },
+        {
+          "name": "options.args",
+          "type": "table|nil",
+          "required": false,
+          "description": "必须无metatable的plain table；ByteBuf可经进程codec快照转移。SDK为接受record字面量保守表示string-key table，运行时还接受其他合法plain table。",
+          "default": "新定义{}；已有定义沿用其startup_args"
+        },
+        {
+          "name": "options.auto_restart",
+          "type": "boolean|nil",
+          "required": false,
+          "description": "只允许单例；原生错误返回/module.fail可重建VM实例，不隔离原生进程崩溃。",
+          "default": "false"
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "1..3600000逻辑毫秒；超时只结束本调用的READY等待，不取消共享实例init。",
+          "default": "call_timeout_ms"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "READY后的精确地址；失败通过Lua错误抛出。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "INVALID_EXTENSION_NAME / INVALID_LOAD_OPTIONS",
+          "description": "前缀、name字符/范围、选项key、plain table、模式、编号或timeout不符合要求。"
+        },
+        {
+          "code": "EXTENSION_NOT_FOUND / EXTENSION_NOT_BUILT",
+          "description": "目录库缺失、越出搜索根，或WS未构建current。"
+        },
+        {
+          "code": "MODULE_NAME_CONFLICT / MODULE_MODE_CONFLICT",
+          "description": "同名backend、实例模式或auto_restart与既有定义冲突。"
+        },
+        {
+          "code": "INSTANCE_RESERVED",
+          "description": "精确实例已CLOSED/FAILED，必须显式restart。"
+        },
+        {
+          "code": "MODULE_DEPENDENCY_CYCLE",
+          "description": "当前初始化READY等待图形成环。"
+        },
+        {
+          "code": "TIMEOUT / MODULE_START_FAILED / MODULE_RESTARTED / MODULE_STOPPING",
+          "description": "READY等待超时、目标初始化失败、世代变化或停止。"
+        },
+        {
+          "code": "NATIVE_* / BAD_PAYLOAD / OUT_OF_MEMORY",
+          "description": "库/ABI/schema失败、args codec/预算失败或资源不足。"
+        },
+        {
+          "code": "SYSTEM_MODULE_MODE_CONFLICT",
+          "description": "内置系统module只支持单例，拒绝multiple。"
+        },
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT",
+          "description": "二进制相邻固定根内的系统module代缺失/无效；业务module_paths不替代该来源。"
+        }
+      ],
+      "notes": [
+        "库路径来自module_paths或二进制相邻的modules目录，不使用CWD/PATH/package.cpath猜测。 系统ws.telnet_debug始终来自BINDIR/../modules/ws/telnet_debug/current的真实代，需一起部署，不嵌入ws二进制。",
+        "调用返回READY表示init完成，不表示后续业务处理完成；跨module仍通过MQ，不暴露C函数指针。",
+        "除保留的内置系统module外，已有同名定义可覆盖目录项，但C/WS backend必须匹配；不同backend报MODULE_NAME_CONFLICT。",
+        "CLOSED/FAILED的精确实例名保留，load不会复活，应使用module.restart。auto_restart显式值与首次定义冲突也拒绝。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "lua",
+          "code": "local module=require \"ws.module\"\nreturn {init=function()\n local target=module.load(\"c.counter\",{args={initial=10}})\n assert(module.call(target,\"lua\",\"add\",2)==12)\nend}"
+        }
+      ]
+    },
+    {
+      "id": "native-module-paths",
+      "name": "module_paths",
+      "signature": "return {module_paths={c=DIR,ws=DIR}}",
+      "category": "启动配置",
+      "summary": "配置目录module的两个显式搜索根。",
+      "description": [
+        "相对路径基于运行配置目录，启动时规范化；默认根取当前ws二进制目录的../modules/c及../modules/ws，不从工作目录寻找。",
+        "c.<base>只映射cRoot/base/module.dylib（Linux module.so）；ws.<base>只映射wsRoot/base/current里的已构建main入口。保留前缀避免普通定义名冲突。",
+        "这些搜索根只配置普通目录module；内置系统module ws.telnet_debug使用框架确定的真实来源，不能通过module_paths替换后继承管理权限。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "src/runtime.c",
+      "params": [
+        {
+          "name": "module_paths",
+          "type": "table|nil",
+          "required": false,
+          "description": "可信运行配置子表。",
+          "default": "二进制相邻modules目录"
+        },
+        {
+          "name": "module_paths.c",
+          "type": "string|nil",
+          "required": false,
+          "description": "C模块根目录；共享库只限显式映射。",
+          "default": "BINDIR/../modules/c"
+        },
+        {
+          "name": "module_paths.ws",
+          "type": "string|nil",
+          "required": false,
+          "description": "WS已构建module根目录。",
+          "default": "BINDIR/../modules/ws"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "示例中的build/macos-arm64为macOS arm64本机路径；其它平台或显式BUILD请按make -s print-build-dir查询值替换。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "ws",
+          "code": "return {\n source_root=\"build/app/current\",\n module_paths={c=\"build/macos-arm64/modules/c\",ws=\"build/macos-arm64/modules/ws\"},\n modules={app={entry_script=\"app/main.ws\"}},start={{name=\"app\"}},\n}"
+        }
+      ]
+    },
+    {
+      "id": "native-library-config",
+      "name": "native_library",
+      "signature": "modules.NAME = {native_library=PATH, startup_args={...}}",
+      "category": "启动配置",
+      "summary": "在可信运行配置中声明原生module。",
+      "description": [
+        "与entry_script互斥。动态库通过唯一ws_native_module_v1入口返回版本化descriptor；每VM调用create/init，继续使用原有MQ、限额、实例模式与restart策略。",
+        "库在进程内保持加载至runtime退出；关闭所有Task及VM终结器后才destroy实例，随后最终释放库句柄；首版不提供C代码热替换。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "src/runtime.c",
+      "params": [
+        {
+          "name": "native_library",
+          "type": "string",
+          "required": true,
+          "description": "相对配置目录或绝对共享库路径。"
+        },
+        {
+          "name": "entry_script",
+          "type": "nil",
+          "required": false,
+          "description": "设置native_library时不得同时出现。",
+          "default": "不设置"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "示例中的build/macos-arm64为macOS arm64本机路径；其它平台或显式BUILD请按make -s print-build-dir查询值替换。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "ws",
+          "code": "return {source_root=\"build/app/current\",modules={\n calc={native_library=\"build/macos-arm64/modules/c/counter/module.dylib\",startup_args={initial=3}},\n},start={{name=\"calc\"}}}"
+        }
+      ]
+    },
+    {
+      "id": "native-export",
+      "name": "ws native export",
+      "signature": "ws native export LIBRARY --out DIR",
+      "category": "命令行",
+      "summary": "从实际SDK描述符显式导出类型声明与受控RPC代理。",
+      "description": [
+        "此命令会加载可信C库读取descriptor，库构造器可能执行；普通ws check/build不会执行该命令、加载动态库或隐式生成接口。",
+        "输出固定interface.wd、client.ws、package.wd和schema.json。client.connect(target)通过__ws_native_contract MQ握手校验契约ID；生成方法使用普通dot调用并走module.call，不直接调用别的VM函数。",
+        "新建/空输出目录使用完整stage发布；已有四文件字节完全相同允许幂等，其余差异/额外文件拒绝且保留。更新接口须使用新的导出目录，再审查整体替换。"
+      ],
+      "status": "implemented",
+      "language": "sh",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "LIBRARY",
+          "type": "path",
+          "required": true,
+          "description": "实际共享库路径；必须提供兼容WSNativeABIv1的入口。"
+        },
+        {
+          "name": "--out DIR",
+          "type": "path",
+          "required": true,
+          "description": "导出目录，不能覆盖无关/不同内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0成功；1加载/校验/导出失败；2参数错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        ".wd只提供声明，C binding仍由共享库实现；schema是契约而非C内存布局自动反射。",
+        "原生schema支持boolean/integer/number/string/ByteBuf/any/nil、具名record、T[]、{string:T}及后缀?；record值不允许未知字段，数组必须稠密，验证有深度/节点预算。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "BUILD_DIR=$(make -s print-build-dir)\nWS=$(make -s print-ws-path)\n\"$WS\" native export \"$BUILD_DIR/modules/c/counter/module.dylib\" --out /tmp/counter-contract-v1"
+        }
+      ]
+    },
+    {
+      "id": "native-framework-build",
+      "name": "框架module显式构建",
+      "signature": "python3 tools/build_framework_modules.py [--binary WS] [--build BUILD] [--initialize-contracts]",
+      "category": "构建工具",
+      "summary": "显式编译C counter、构建WS counter并核对示例契约。",
+      "description": [
+        "C编译仅使用WS SDK头和host函数表，不链接Lua。macOS产出.dylib，Linux产出.so；不隐式调用make，不访问网络。",
+        "导出缓存位于BUILD/native-contracts/<库SHA256>-<导出器SHA256前16>/；正常模式只比较authored示例契约，不覆盖。库编译使用源/头/编译器参数内容指纹缓存。",
+        "工具从CC/CFLAGS/CPPFLAGS/LDFLAGS环境读取argv flags，使用shell=false；不展开项目文本为shell命令。",
+        "导出器二进制指纹参与缓存目录，避免模板升级在同库SHA目录中触发不可覆盖冲突；authored差异仍需显式审查。"
+      ],
+      "status": "implemented",
+      "language": "sh",
+      "source": "tools/build_framework_modules.py",
+      "params": [
+        {
+          "name": "--binary WS",
+          "type": "path",
+          "required": false,
+          "description": "刚构建的ws可执行文件。",
+          "default": "build/<platform>/bin/ws"
+        },
+        {
+          "name": "--build BUILD",
+          "type": "path",
+          "required": false,
+          "description": "仓库build/或其子目录。",
+          "default": "build"
+        },
+        {
+          "name": "--initialize-contracts",
+          "type": "flag",
+          "required": false,
+          "description": "显式初始化不存在/空的examples/native_module/modules/contracts；正常构建不得写authored文件。",
+          "default": "false"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "integer",
+          "description": "0成功，1构建/导出/陈旧契约失败，2参数错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "sh",
+          "code": "BUILD_DIR=$(make -s print-build-dir)\nWS=$(make -s print-ws-path)\npython3 tools/build_framework_modules.py --binary \"$WS\" --build \"$BUILD_DIR\""
+        }
+      ]
+    },
+    {
+      "id": "native-host-instance",
+      "name": "WsNativeHostV1.instance",
+      "signature": "void *(*instance)(WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "返回当前实例create提供的借用指针；不转移所有权，不能借此访问其他VM。",
+      "description": [
+        "返回当前实例create提供的借用指针；不转移所有权，不能借此访问其他VM。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "void *",
+          "description": "返回当前实例create提供的借用指针；不转移所有权，不能借此访问其他VM。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nvoid * result = host->instance(call);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-identity",
+      "name": "WsNativeHostV1.identity",
+      "signature": "const WsNativeInstanceV1 *(*identity)(WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "返回当前精确实例的借用身份；只活到实例销毁，不把名字当作incarnation。",
+      "description": [
+        "返回当前精确实例的借用身份；只活到实例销毁，不把名字当作incarnation。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const WsNativeInstanceV1 *",
+          "description": "返回当前精确实例的借用身份；只活到实例销毁，不把名字当作incarnation。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nconst WsNativeInstanceV1 * result = host->identity(call);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-top",
+      "name": "WsNativeHostV1.top",
+      "signature": "int (*top)(WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "返回当前调用栈可见值数量。",
+      "description": [
+        "返回当前调用栈可见值数量。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "返回当前调用栈可见值数量。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nint result = host->top(call);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-set-top",
+      "name": "WsNativeHostV1.set_top",
+      "signature": "void (*set_top)(WsNativeCall *call, int top);",
+      "category": "原生扩展SDK",
+      "summary": "仅截断当前可见栈，不允许增长。",
+      "description": [
+        "top范围0..当前top，负数或增长抛NATIVE_STACK；丢弃值可能影响GC，不得保留其借用指针。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "top",
+          "type": "int",
+          "required": true,
+          "description": "新的可见栈顶。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->set_top(call, top);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-kind",
+      "name": "WsNativeHostV1.kind",
+      "signature": "enum WsNativeValueKind (*kind)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "查询枚举类型；ByteBuf单独区分，其他原生对象为OBJECT，不赋予跨MQ传递能力。",
+      "description": [
+        "查询枚举类型；ByteBuf单独区分，其他原生对象为OBJECT，不赋予跨MQ传递能力。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "enum WsNativeValueKind",
+          "description": "查询枚举类型；ByteBuf单独区分，其他原生对象为OBJECT，不赋予跨MQ传递能力。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nenum WsNativeValueKind result = host->kind(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-integer",
+      "name": "WsNativeHostV1.get_integer",
+      "signature": "int64_t (*get_integer)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "读取严格int64整数；类型/范围错误抛当前Task错误。",
+      "description": [
+        "读取严格int64整数；类型/范围错误抛当前Task错误。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int64_t",
+          "description": "读取严格int64整数；类型/范围错误抛当前Task错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nint64_t result = host->get_integer(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-number",
+      "name": "WsNativeHostV1.get_number",
+      "signature": "double (*get_number)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "读取有限number；遵循schema number规则。",
+      "description": [
+        "读取有限number；遵循schema number规则。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "double",
+          "description": "读取有限number；遵循schema number规则。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\ndouble result = host->get_number(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-boolean",
+      "name": "WsNativeHostV1.get_boolean",
+      "signature": "int (*get_boolean)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "读取boolean，返回0/非0；不是Lua任意值truthiness转换。",
+      "description": [
+        "读取boolean，返回0/非0；不是Lua任意值truthiness转换。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "读取boolean，返回0/非0；不是Lua任意值truthiness转换。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nint result = host->get_boolean(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-string",
+      "name": "WsNativeHostV1.get_string",
+      "signature": "const char *(*get_string)(WsNativeCall *call, int index, size_t *length);",
+      "category": "原生扩展SDK",
+      "summary": "返回带显式长度的借用二进制字符串，可含NUL；必须在yield/retaining前复制，不能保存借用指针。",
+      "description": [
+        "返回带显式长度的借用二进制字符串，可含NUL；必须在yield/retaining前复制，不能保存借用指针。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        },
+        {
+          "name": "length",
+          "type": "size_t *",
+          "required": true,
+          "description": "字符串字节长度；get_string时为size_t输出指针。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const char *",
+          "description": "返回带显式长度的借用二进制字符串，可含NUL；必须在yield/retaining前复制，不能保存借用指针。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nconst char * result = host->get_string(call, index, length);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-nil",
+      "name": "WsNativeHostV1.push_nil",
+      "signature": "void (*push_nil)(WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "压入nil。",
+      "description": [
+        "压入nil。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_nil(call);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-integer",
+      "name": "WsNativeHostV1.push_integer",
+      "signature": "void (*push_integer)(WsNativeCall *call, int64_t value);",
+      "category": "原生扩展SDK",
+      "summary": "压入int64整数。",
+      "description": [
+        "压入int64整数。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "value",
+          "type": "int64_t",
+          "required": true,
+          "description": "按签名类型的值，范围检查错误会raise。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_integer(call, value);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-number",
+      "name": "WsNativeHostV1.push_number",
+      "signature": "void (*push_number)(WsNativeCall *call, double value);",
+      "category": "原生扩展SDK",
+      "summary": "压入有限number。",
+      "description": [
+        "压入有限number。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "value",
+          "type": "double",
+          "required": true,
+          "description": "按签名类型的值，范围检查错误会raise。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_number(call, value);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-boolean",
+      "name": "WsNativeHostV1.push_boolean",
+      "signature": "void (*push_boolean)(WsNativeCall *call, int value);",
+      "category": "原生扩展SDK",
+      "summary": "把0/非0压为boolean。",
+      "description": [
+        "把0/非0压为boolean。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "value",
+          "type": "int",
+          "required": true,
+          "description": "按签名类型的值，范围检查错误会raise。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_boolean(call, value);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-string",
+      "name": "WsNativeHostV1.push_string",
+      "signature": "void (*push_string)(WsNativeCall *call, const char *bytes, size_t length);",
+      "category": "原生扩展SDK",
+      "summary": "按length复制字节为本VM字符串；输入只在同步调用期间借用，可含NUL。",
+      "description": [
+        "按length复制字节为本VM字符串；输入只在同步调用期间借用，可含NUL。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "bytes",
+          "type": "const char *",
+          "required": true,
+          "description": "本次同步调用借用的二进制字节。"
+        },
+        {
+          "name": "length",
+          "type": "size_t",
+          "required": true,
+          "description": "字符串字节长度；get_string时为size_t输出指针。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_string(call, bytes, length);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-value",
+      "name": "WsNativeHostV1.push_value",
+      "signature": "void (*push_value)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "复制当前栈值引用；仍在本VM，不是跨VM拷贝。",
+      "description": [
+        "复制当前栈值引用；仍在本VM，不是跨VM拷贝。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_value(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-new-table",
+      "name": "WsNativeHostV1.new_table",
+      "signature": "void (*new_table)(WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "压入本VM普通空table。",
+      "description": [
+        "压入本VM普通空table。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->new_table(call);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-field",
+      "name": "WsNativeHostV1.get_field",
+      "signature": "void (*get_field)(WsNativeCall *call, int index, const char *key);",
+      "category": "原生扩展SDK",
+      "summary": "把指定table的字符串键值压栈，索引按调用开始时解释。",
+      "description": [
+        "把指定table的字符串键值压栈，索引按调用开始时解释。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        },
+        {
+          "name": "key",
+          "type": "const char *",
+          "required": true,
+          "description": "字符串键（NUL终止）或整数键，按本字段签名。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "仅接受table并使用raw访问，不执行metamethod；字符串键为NUL终止且长度<=255。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->get_field(call, index, key);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-set-field",
+      "name": "WsNativeHostV1.set_field",
+      "signature": "void (*set_field)(WsNativeCall *call, int index, const char *key);",
+      "category": "原生扩展SDK",
+      "summary": "把栈顶值写入指定table的字符串键并弹出；table不能跨VM引用。",
+      "description": [
+        "把栈顶值写入指定table的字符串键并弹出；table不能跨VM引用。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        },
+        {
+          "name": "key",
+          "type": "const char *",
+          "required": true,
+          "description": "字符串键（NUL终止）或整数键，按本字段签名。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "仅接受table并使用raw访问，不执行metamethod；字符串键为NUL终止且长度<=255。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->set_field(call, index, key);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-get-index",
+      "name": "WsNativeHostV1.get_index",
+      "signature": "void (*get_index)(WsNativeCall *call, int index, int64_t key);",
+      "category": "原生扩展SDK",
+      "summary": "以整数key取table值压栈。",
+      "description": [
+        "以整数key取table值压栈。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        },
+        {
+          "name": "key",
+          "type": "int64_t",
+          "required": true,
+          "description": "字符串键（NUL终止）或整数键，按本字段签名。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "仅接受table，以raw整数键访问，不执行metamethod。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->get_index(call, index, key);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-set-index",
+      "name": "WsNativeHostV1.set_index",
+      "signature": "void (*set_index)(WsNativeCall *call, int index, int64_t key);",
+      "category": "原生扩展SDK",
+      "summary": "以整数key写入栈顶值并弹出。",
+      "description": [
+        "以整数key写入栈顶值并弹出。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        },
+        {
+          "name": "key",
+          "type": "int64_t",
+          "required": true,
+          "description": "字符串键（NUL终止）或整数键，按本字段签名。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "仅接受table，以raw整数键访问，不执行metamethod。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->set_index(call, index, key);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-length",
+      "name": "WsNativeHostV1.length",
+      "signature": "size_t (*length)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "查询适用值的长度；不等同ByteBuf容量。",
+      "description": [
+        "只接受table/string，返回raw长度，不执行__len；ByteBuf长度请通过invoke_method/readable_bytes查询。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "size_t",
+          "description": "只接受table/string，返回raw长度，不执行__len；ByteBuf长度请通过invoke_method/readable_bytes查询。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nsize_t result = host->length(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-ref",
+      "name": "WsNativeHostV1.ref",
+      "signature": "int (*ref)(WsNativeCall *call, int index);",
+      "category": "原生扩展SDK",
+      "summary": "建立VM-local registry引用并返回编号；直到unref或VM关闭，不能跨实例保存编号。",
+      "description": [
+        "建立VM-local registry引用并返回编号；直到unref或VM关闭，不能跨实例保存编号。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "index",
+          "type": "int",
+          "required": true,
+          "description": "1-based或负相对栈索引；必须指向当前可见值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "建立VM-local registry引用并返回编号；直到unref或VM关闭，不能跨实例保存编号。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nint result = host->ref(call, index);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-ref",
+      "name": "WsNativeHostV1.push_ref",
+      "signature": "void (*push_ref)(WsNativeCall *call, int reference);",
+      "category": "原生扩展SDK",
+      "summary": "压入该VM有效引用的值，不消费引用。",
+      "description": [
+        "压入该VM有效引用的值，不消费引用。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "reference",
+          "type": "int",
+          "required": true,
+          "description": "只在当前VM有效的registry编号。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_ref(call, reference);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-unref",
+      "name": "WsNativeHostV1.unref",
+      "signature": "void (*unref)(WsNativeCall *call, int reference);",
+      "category": "原生扩展SDK",
+      "summary": "释放该VM registry引用，不yield，不能在destroy中无call句柄调用。",
+      "description": [
+        "释放该VM registry引用，不yield，不能在destroy中无call句柄调用。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "reference",
+          "type": "int",
+          "required": true,
+          "description": "只在当前VM有效的registry编号。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->unref(call, reference);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-push-function",
+      "name": "WsNativeHostV1.push_function",
+      "signature": "void (*push_function)(WsNativeCall *call, WsNativeHandler function);",
+      "category": "原生扩展SDK",
+      "summary": "压入由同一SDK约定调用的原生函数闭包；函数代码所属库必须保持加载。",
+      "description": [
+        "压入由同一SDK约定调用的原生函数闭包；函数代码所属库必须保持加载。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "function",
+          "type": "WsNativeHandler",
+          "required": true,
+          "description": "库内WsNativeHandler函数指针，库必须保持加载。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nhost->push_function(call, function);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-error",
+      "name": "WsNativeHostV1.error",
+      "signature": "int (*error)(WsNativeCall *call, const char *message);",
+      "category": "原生扩展SDK",
+      "summary": "使用给定文本抛当前受保护任务错误；不会作为普通成功结果返回。",
+      "description": [
+        "使用给定文本抛当前受保护任务错误；不会作为普通成功结果返回。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "message",
+          "type": "const char *",
+          "required": true,
+          "description": "错误文本，当前调用期间有效。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "使用给定文本抛当前受保护任务错误；不会作为普通成功结果返回。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nint result = host->error(call, message);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-invoke",
+      "name": "WsNativeHostV1.invoke",
+      "signature": "int (*invoke)(WsNativeCall *call, const char *api, const char *method, int nargs,\n                  WsNativeContinuation k, WsNativeCancel cancel, uintptr_t context);",
+      "category": "原生扩展SDK",
+      "summary": "用栈顶nargs作为参数调用受控ws API，可yield；必须直接return结果。原参数栈被丢弃，k只收到结果或一个错误值。",
+      "description": [
+        "用栈顶nargs作为参数调用受控ws API，可yield；必须直接return结果。原参数栈被丢弃，k只收到结果或一个错误值。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "api",
+          "type": "const char *",
+          "required": true,
+          "description": "受控ws.*模块名，不能任意require其他module实现。"
+        },
+        {
+          "name": "method",
+          "type": "const char *",
+          "required": true,
+          "description": "受控方法名称，不能调用任意全局。"
+        },
+        {
+          "name": "nargs",
+          "type": "int",
+          "required": true,
+          "description": "栈顶参数数，不含receiver；非负且不能超过top。"
+        },
+        {
+          "name": "k",
+          "type": "WsNativeContinuation",
+          "required": true,
+          "description": "可选continuation；NULL表示转发结果，此时cancel必须NULL且context必须0。"
+        },
+        {
+          "name": "cancel",
+          "type": "WsNativeCancel",
+          "required": true,
+          "description": "在continuation未执行而调用被遗弃时调用一次；只释放C资源，不yield、不用栈API。"
+        },
+        {
+          "name": "context",
+          "type": "uintptr_t",
+          "required": true,
+          "description": "uintptr_t调用上下文。提交成功后由k或cancel其中之一接管；在提交前发生host错误的资源仍须由instance拥有。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "宿主调度/继续执行的返回值，必须直接return，不当作普通业务结果数量改写。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "k与cancel互斥完成；cancel没有call句柄，只允许原生清理。调用者不得保留WsNativeCall或借用字符串跨yield。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nreturn host->invoke(call, api, method, nargs, k, cancel, context);"
+        }
+      ]
+    },
+    {
+      "id": "native-host-invoke-method",
+      "name": "WsNativeHostV1.invoke_method",
+      "signature": "int (*invoke_method)(WsNativeCall *call, int object_index, const char *method, int nargs,\n                         WsNativeContinuation k, WsNativeCancel cancel, uintptr_t context);",
+      "category": "原生扩展SDK",
+      "summary": "调用本VM拥有对象的受控方法；object_index指向receiver，nargs仅计方法显式参数，可yield，必须直接return。",
+      "description": [
+        "调用本VM拥有对象的受控方法；object_index指向receiver，nargs仅计方法显式参数，可yield，必须直接return。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "当前受保护调用的临时opaque句柄，不能保存、转交线程或在回调返回后使用。"
+        },
+        {
+          "name": "object_index",
+          "type": "int",
+          "required": true,
+          "description": "本VM方法receiver的栈索引，不能跨yield保留索引。"
+        },
+        {
+          "name": "method",
+          "type": "const char *",
+          "required": true,
+          "description": "受控方法名称，不能调用任意全局。"
+        },
+        {
+          "name": "nargs",
+          "type": "int",
+          "required": true,
+          "description": "栈顶参数数，不含receiver；非负且不能超过top。"
+        },
+        {
+          "name": "k",
+          "type": "WsNativeContinuation",
+          "required": true,
+          "description": "可选continuation；NULL表示转发结果，此时cancel必须NULL且context必须0。"
+        },
+        {
+          "name": "cancel",
+          "type": "WsNativeCancel",
+          "required": true,
+          "description": "在continuation未执行而调用被遗弃时调用一次；只释放C资源，不yield、不用栈API。"
+        },
+        {
+          "name": "context",
+          "type": "uintptr_t",
+          "required": true,
+          "description": "uintptr_t调用上下文。提交成功后由k或cancel其中之一接管；在提交前发生host错误的资源仍须由instance拥有。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "宿主调度/继续执行的返回值，必须直接return，不当作普通业务结果数量改写。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "所有host回调只限所属worker线程，可能分配/抛可恢复错误；C资源应先归instance或已登记cancel所有，不能依赖C栈自动析构。",
+        "k与cancel互斥完成；cancel没有call句柄，只允许原生清理。调用者不得保留WsNativeCall或借用字符串跨yield。"
+      ],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 当前handler/continuation中，除call外各参数已按参数表准备。 */\nreturn host->invoke_method(call, object_index, method, nargs, k, cancel, context);"
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativecall",
+      "name": "WsNativeCall",
+      "signature": "typedef struct WsNativeCall WsNativeCall;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeCall",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [
+        "WsNativeCall"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativehostv1",
+      "name": "WsNativeHostV1",
+      "signature": "struct WsNativeHostV1 {\n    uint32_t abi_version;\n    size_t struct_size;\n    void *(*instance)(WsNativeCall *call);\n    const WsNativeInstanceV1 *(*identity)(WsNativeCall *call);\n    int (*top)(WsNativeCall *call);\n    void (*set_top)(WsNativeCall *call, int top);\n    enum WsNativeValueKind (*kind)(WsNativeCall *call, int index);\n    int64_t (*get_integer)(WsNativeCall *call, int index);\n    double (*get_number)(WsNativeCall *call, int index);\n    int (*get_boolean)(WsNativeCall *call, int index);\n    const char *(*get_string)(WsNativeCall *call, int index, size_t *length);\n    void (*push_nil)(WsNativeCall *call);\n    void (*push_integer)(WsNativeCall *call, int64_t value);\n    void (*push_number)(WsNativeCall *call, double value);\n    void (*push_boolean)(WsNativeCall *call, int value);\n    void (*push_string)(WsNativeCall *call, const char *bytes, size_t length);\n    void (*push_value)(WsNativeCall *call, int index);\n    void (*new_table)(WsNativeCall *call);\n    void (*get_field)(WsNativeCall *call, int index, const char *key);\n    void (*set_field)(WsNativeCall *call, int index, const char *key);\n    void (*get_index)(WsNativeCall *call, int index, int64_t key);\n    void (*set_index)(WsNativeCall *call, int index, int64_t key);\n    size_t (*length)(WsNativeCall *call, int index);\n    /* References are VM-local and automatically disappear at VM close. */\n    int (*ref)(WsNativeCall *call, int index);\n    void (*push_ref)(WsNativeCall *call, int reference);\n    void (*unref)(WsNativeCall *call, int reference);\n    void (*push_function)(WsNativeCall *call, WsNativeHandler function);\n    int (*error)(WsNativeCall *call, const char *message);\n    /* Pass the top nargs values. The continuation receives ONLY return values\n     * (or one error value); the original argument stack is discarded. Always\n     * return invoke(...) directly from your handler/continuation. k may be NULL\n     * for forwarding results; then context must be0 and cancel must be NULL.\n     * Cancellation transfers context ownership to cancel, success to k.\n     * Only controlled ws.* APIs and methods of VM-owned values are callable. */\n    int (*invoke)(WsNativeCall *call, const char *api, const char *method, int nargs,\n                  WsNativeContinuation k, WsNativeCancel cancel, uintptr_t context);\n    int (*invoke_method)(WsNativeCall *call, int object_index, const char *method, int nargs,\n                         WsNativeContinuation k, WsNativeCancel cancel, uintptr_t context);\n};",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeHostV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "abi_version",
+          "type": "uint32_t",
+          "required": true,
+          "description": "宿主ABI版本，当前1。"
+        },
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "宿主函数表实际布局字节数；插件使用前验证所需字段存在。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。",
+        "其余每个函数指针均在WsNativeHostV1.<name>独立条目列出完整参数、返回及生命周期。"
+      ],
+      "aliases": [
+        "WsNativeHostV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativehandler",
+      "name": "WsNativeHandler",
+      "signature": "typedef int (*WsNativeHandler)(const WsNativeHostV1 *host, WsNativeCall *call);",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeHandler",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "host",
+          "type": "const WsNativeHostV1 *",
+          "required": true,
+          "description": "借用的版本化host函数表，仅当前owner线程调用。"
+        },
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "本次临时opaque栈句柄，不能保存或跨线程/yield使用。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "返回栈顶结果数量，0..当前top；宿主依方法schema校验。使用invoke时必须直接return该调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [
+        "WsNativeHandler"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativecontinuation",
+      "name": "WsNativeContinuation",
+      "signature": "typedef int (*WsNativeContinuation)(const WsNativeHostV1 *host, WsNativeCall *call,\n                                    int status, uintptr_t context);",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeContinuation",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。",
+        "status为OK/ERROR；返回值数量语义与handler相同，输入栈只有被调用API结果/错误，没有原参数。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "host",
+          "type": "const WsNativeHostV1 *",
+          "required": true,
+          "description": "借用的版本化host函数表，仅当前owner线程调用。"
+        },
+        {
+          "name": "call",
+          "type": "WsNativeCall *",
+          "required": true,
+          "description": "本次临时opaque栈句柄，不能保存或跨线程/yield使用。"
+        },
+        {
+          "name": "status",
+          "type": "int",
+          "required": true,
+          "description": "WS_NATIVE_OK=0或WS_NATIVE_ERROR=1；输入栈仅结果或单个错误。"
+        },
+        {
+          "name": "context",
+          "type": "uintptr_t",
+          "required": true,
+          "description": "invoke登记的C上下文；由continuation或cancel其中一条路径接管。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "count",
+          "type": "int",
+          "description": "返回栈顶结果数量或直接return后续invoke；status错误可host.error抛出。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [
+        "WsNativeContinuation"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativecancel",
+      "name": "WsNativeCancel",
+      "signature": "typedef void (*WsNativeCancel)(void *instance, uintptr_t context);",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeCancel",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。",
+        "仅在调用在continuation前被遗弃时执行一次；instance/context借用到回调结束，只进行原生释放。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "instance",
+          "type": "void *",
+          "required": true,
+          "description": "create提供的实例原生状态；只限本回调清理，不调用栈API。"
+        },
+        {
+          "name": "context",
+          "type": "uintptr_t",
+          "required": true,
+          "description": "invoke登记的C上下文；由continuation或cancel其中一条路径接管。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [
+        "WsNativeCancel"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativeinstancev1",
+      "name": "WsNativeInstanceV1",
+      "signature": "typedef struct WsNativeInstanceV1 {\n    size_t struct_size;\n    const char *name;\n    const char *definition;\n    uint64_t number;\n    uint64_t incarnation;\n} WsNativeInstanceV1;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeInstanceV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "宿主提供的完整结构字节数。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "精确实例名称，借用至实例销毁。"
+        },
+        {
+          "name": "definition",
+          "type": "const char *",
+          "required": true,
+          "description": "定义/逻辑module名。"
+        },
+        {
+          "name": "number",
+          "type": "uint64_t",
+          "required": true,
+          "description": "多例公开编号，单例为0。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零世代，新VM递增，不能用number代替。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。"
+      ],
+      "aliases": [
+        "WsNativeInstanceV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativefieldv1",
+      "name": "WsNativeFieldV1",
+      "signature": "typedef struct WsNativeFieldV1 {\n    const char *name;\n    const char *type;\n    const char *description;\n} WsNativeFieldV1;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeFieldV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "WS identifier参数/字段名；不得保留字或__ws_内部名前缀。"
+        },
+        {
+          "name": "type",
+          "type": "const char *",
+          "required": true,
+          "description": "schema类型表达式，最大1024字节；不是任意C类型或可执行WS。"
+        },
+        {
+          "name": "description",
+          "type": "const char *",
+          "required": true,
+          "description": "字段用途文本，最大4096字节。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。"
+      ],
+      "aliases": [
+        "WsNativeFieldV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "static const WsNativeFieldV1 fields[]={{\"amount\",\"integer\",\"Signed increment.\"}};"
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativerecordv1",
+      "name": "WsNativeRecordV1",
+      "signature": "typedef struct WsNativeRecordV1 {\n    const char *name;\n    const char *description;\n    const WsNativeFieldV1 *fields;\n    size_t field_count;\n} WsNativeRecordV1;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeRecordV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "唯一record名称，不能覆盖primitive/ByteBuf/保留名。"
+        },
+        {
+          "name": "description",
+          "type": "const char *",
+          "required": true,
+          "description": "record用途文本。"
+        },
+        {
+          "name": "fields",
+          "type": "const WsNativeFieldV1 *",
+          "required": true,
+          "description": "静态字段数组，field_count=0可NULL。"
+        },
+        {
+          "name": "field_count",
+          "type": "size_t",
+          "required": true,
+          "description": "0..128个字段，名字唯一。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。"
+      ],
+      "aliases": [
+        "WsNativeRecordV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativemethodv1",
+      "name": "WsNativeMethodV1",
+      "signature": "typedef struct WsNativeMethodV1 {\n    const char *name;\n    const char *description;\n    const WsNativeFieldV1 *parameters;\n    size_t parameter_count;\n    const WsNativeFieldV1 *returns;\n    size_t return_count;\n    WsNativeHandler handler;\n} WsNativeMethodV1;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeMethodV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "唯一WS identifier方法名，非保留名。"
+        },
+        {
+          "name": "description",
+          "type": "const char *",
+          "required": true,
+          "description": "方法用途文本。"
+        },
+        {
+          "name": "parameters",
+          "type": "const WsNativeFieldV1 *",
+          "required": true,
+          "description": "静态参数数组，数目为0可NULL；尾部?参数可省略。"
+        },
+        {
+          "name": "parameter_count",
+          "type": "size_t",
+          "required": true,
+          "description": "0..128，实际多传参数拒绝。"
+        },
+        {
+          "name": "returns",
+          "type": "const WsNativeFieldV1 *",
+          "required": true,
+          "description": "静态结果schema数组，数目为0可NULL。"
+        },
+        {
+          "name": "return_count",
+          "type": "size_t",
+          "required": true,
+          "description": "0..128，宿主校验实际返回数量/值。"
+        },
+        {
+          "name": "handler",
+          "type": "WsNativeHandler",
+          "required": true,
+          "description": "非NULL，同owner线程执行，返回栈顶结果个数或直接return invoke。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。"
+      ],
+      "aliases": [
+        "WsNativeMethodV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "static const WsNativeMethodV1 method={\"add\",\"Add value\",parameters,1,returns,1,handler};\n/* arrays/handler remain alive for descriptor loading; metadata is validated. */"
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativemodulev1",
+      "name": "WsNativeModuleV1",
+      "signature": "typedef struct WsNativeModuleV1 {\n    uint32_t abi_version;\n    size_t struct_size;\n    const char *name;\n    const char *version;\n    const char *description;\n    const WsNativeRecordV1 *records;\n    size_t record_count;\n    const WsNativeMethodV1 *methods;\n    size_t method_count;\n    /* create is synchronous, performs no WS calls, and reports1/0. Publish any\n     * partial allocation to *instance before failure so destroy can reclaim it.\n     * destroy is called once even after partial create failure (if non-NULL),\n     * after VM tasks/finalizers are closed. It must not yield or call stack APIs.\n     * init receives the startup argument table as its first stack value. */\n    int (*create)(const WsNativeHostV1 *host, const WsNativeInstanceV1 *identity,\n                  void **instance, char *error, size_t error_capacity);\n    WsNativeHandler init;\n    void (*destroy)(const WsNativeHostV1 *host, void *instance);\n} WsNativeModuleV1;",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeModuleV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。",
+        "create同步且不能WS调用，返回1/0；任何部分分配先发布到*instance，失败也会destroy（若非NULL）。init以启动参数表为首值，可通过invoke等待；destroy在Tasks/VM终结器关闭后一次调用，不yield或使用栈API。",
+        "每个VM/实例必须有独立可变状态，不可把lua值或call保存在库全局。",
+        "create可NULL表示stateless；若create非NULL则必须提供destroy。destroy也允许instance为NULL，不能假定create成功。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [
+        {
+          "name": "abi_version",
+          "type": "uint32_t",
+          "required": true,
+          "description": "必须WS_NATIVE_ABI_V1=1。"
+        },
+        {
+          "name": "struct_size",
+          "type": "size_t",
+          "required": true,
+          "description": "必须提供兼容V1布局的实际字节数。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "逻辑module名，例如c.counter；目录load要求与目标一致。"
+        },
+        {
+          "name": "version",
+          "type": "const char *",
+          "required": true,
+          "description": "契约版本文本，参与contract ID。"
+        },
+        {
+          "name": "description",
+          "type": "const char *",
+          "required": true,
+          "description": "库用途文本，不参与contract ID。"
+        },
+        {
+          "name": "records",
+          "type": "const WsNativeRecordV1 *",
+          "required": true,
+          "description": "静态record数组，空可NULL；宿主验证后保存快照。"
+        },
+        {
+          "name": "record_count",
+          "type": "size_t",
+          "required": true,
+          "description": "0..256。"
+        },
+        {
+          "name": "methods",
+          "type": "const WsNativeMethodV1 *",
+          "required": true,
+          "description": "静态方法数组，宿主验证后保存快照；handler代码仍依赖库保持加载。"
+        },
+        {
+          "name": "method_count",
+          "type": "size_t",
+          "required": true,
+          "description": "0..256，保留握手方法不能覆盖。"
+        },
+        {
+          "name": "create",
+          "type": "int (*)(const WsNativeHostV1 *,const WsNativeInstanceV1 *,void **,char *,size_t)",
+          "required": true,
+          "description": "同步可选初始化；*instance先置NULL，部分分配需先发布。返回1成功/0失败，若提供create必须提供destroy。"
+        },
+        {
+          "name": "init",
+          "type": "WsNativeHandler",
+          "required": true,
+          "description": "可选启动任务，首参数为启动args；可invoke/yield，返回READY前执行完毕。"
+        },
+        {
+          "name": "destroy",
+          "type": "void (*)(const WsNativeHostV1 *,void *)",
+          "required": true,
+          "description": "create提供时必填；在VM关闭后一次执行，instance可NULL，不yield或调用栈API。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [
+        "结构字段是SDK布局，不是业务Lua参数；所有指针借用约定和callback线程/错误要求仍适用。"
+      ],
+      "aliases": [
+        "WsNativeModuleV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-type-wsnativeentryv1",
+      "name": "WsNativeEntryV1",
+      "signature": "typedef const WsNativeModuleV1 *(*WsNativeEntryV1)(void);",
+      "category": "原生扩展SDK",
+      "summary": "SDK类型：WsNativeEntryV1",
+      "description": [
+        "这是公开SDK类型；ABI版本必须WS_NATIVE_ABI_V1，struct_size用于结构兼容校验；descriptor及其字符串/数组必须在库加载期间保持静态有效。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [
+        "WsNativeEntryV1"
+      ],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "/* 完整SDK见头文件，插件只需此头，无Lua链接依赖。 */\n#include \"native/ws_native.h\""
+        }
+      ]
+    },
+    {
+      "id": "native-module-entry",
+      "name": "ws_native_module_v1",
+      "signature": "WS_NATIVE_EXPORT const WsNativeModuleV1 *ws_native_module_v1(void);",
+      "category": "原生扩展SDK",
+      "summary": "动态库唯一公开入口，返回只读descriptor。",
+      "description": [
+        "入口只返回静态元数据，不创建VM状态、不调用WS；host验证ABI/schema后，才为实例执行create/init。C++实现使用extern \"C\"。",
+        "通过host函数表调用框架，无Lua全局符号依赖，不链接另一份liblua。动态库是受信任原生代码，dlopen阶段构造器已可能执行。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "descriptor",
+          "type": "const WsNativeModuleV1 *",
+          "description": "借用静态指针；库加载期间有效，宿主不释放。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / host error",
+          "description": "参数、ABI、描述符、类型或生命周期错误按对应阶段报告；原生致命错误不能在同进程安全恢复。host访问/分配错误会中止当前受保护Task。"
+        }
+      ],
+      "notes": [],
+      "aliases": [],
+      "examples": [
+        {
+          "title": "使用样例",
+          "language": "c",
+          "code": "static const WsNativeModuleV1 descriptor={.abi_version=WS_NATIVE_ABI_V1,.struct_size=sizeof(WsNativeModuleV1),/* 其余字段按SDK填写 */};\nWS_NATIVE_EXPORT const WsNativeModuleV1 *ws_native_module_v1(void){return &descriptor;}"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-library-open",
+      "name": "ws_native_library_open",
+      "signature": "WsNativeLibrary * ws_native_library_open(const char *path, char *error, size_t capacity);",
+      "category": "内部C接口",
+      "summary": "显式dlopen并验证/复制descriptor，返回一个拥有型library引用；失败NULL。普通check/build不得调用。",
+      "description": [
+        "显式dlopen并验证/复制descriptor，返回一个拥有型library引用；失败NULL。普通check/build不得调用。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "可信显式共享库路径；dlopen可执行库构造器。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供错误输出。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "错误缓冲区容量，字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsNativeLibrary *",
+          "description": "显式dlopen并验证/复制descriptor，返回一个拥有型library引用；失败NULL。普通check/build不得调用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nWsNativeLibrary * value = ws_native_library_open(path, error, capacity);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-library-release",
+      "name": "ws_native_library_release",
+      "signature": "void ws_native_library_release(WsNativeLibrary *library);",
+      "category": "内部C接口",
+      "summary": "释放library拥有引用，必须晚于所有plugin实例/VM/回调/终结器。",
+      "description": [
+        "释放library拥有引用，必须晚于所有plugin实例/VM/回调/终结器。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nws_native_library_release(library);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-library-path",
+      "name": "ws_native_library_path",
+      "signature": "const char * ws_native_library_path(const WsNativeLibrary *library);",
+      "category": "内部C接口",
+      "summary": "返回规范库路径借用文本。",
+      "description": [
+        "返回规范库路径借用文本。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const char *",
+          "description": "返回规范库路径借用文本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nconst char * value = ws_native_library_path(library);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-library-descriptor",
+      "name": "ws_native_library_descriptor",
+      "signature": "const WsNativeModuleV1 * ws_native_library_descriptor(const WsNativeLibrary *library);",
+      "category": "内部C接口",
+      "summary": "返回宿主保存的不可变descriptor快照，借用到library release。",
+      "description": [
+        "返回宿主保存的不可变descriptor快照，借用到library release。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const WsNativeModuleV1 *",
+          "description": "返回宿主保存的不可变descriptor快照，借用到library release。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nconst WsNativeModuleV1 * value = ws_native_library_descriptor(library);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-method-find",
+      "name": "ws_native_method_find",
+      "signature": "const WsNativeMethodV1 * ws_native_method_find(const WsNativeLibrary *library, const char *name);",
+      "category": "内部C接口",
+      "summary": "查找方法，返回descriptor内借用指针，缺失NULL。",
+      "description": [
+        "查找方法，返回descriptor内借用指针，缺失NULL。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        },
+        {
+          "name": "name",
+          "type": "const char *",
+          "required": true,
+          "description": "查找的方法名。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const WsNativeMethodV1 *",
+          "description": "查找方法，返回descriptor内借用指针，缺失NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nconst WsNativeMethodV1 * value = ws_native_method_find(library, name);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-validate-values",
+      "name": "ws_native_validate_values",
+      "signature": "int ws_native_validate_values(const WsNativeLibrary *library, const WsNativeMethodV1 *method, lua_State *L, int first, int count, int returns, char *error, size_t capacity);",
+      "category": "内部C接口",
+      "summary": "严格验证实际参数/结果；1接受/0拒绝，保留正常返回时Lua栈。深度48/节点100000，拒循环、未知record字段、稀疏数组、非有限数及不支持userdata。栈增长仍可能raise，需保护。",
+      "description": [
+        "严格验证实际参数/结果；1接受/0拒绝，保留正常返回时Lua栈。深度48/节点100000，拒循环、未知record字段、稀疏数组、非有限数及不支持userdata。栈增长仍可能raise，需保护。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        },
+        {
+          "name": "method",
+          "type": "const WsNativeMethodV1 *",
+          "required": true,
+          "description": "此library descriptor内的借用方法指针。"
+        },
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "受保护的Lua栈，不对外插件暴露。"
+        },
+        {
+          "name": "first",
+          "type": "int",
+          "required": true,
+          "description": "连续值起始Lua栈索引。"
+        },
+        {
+          "name": "count",
+          "type": "int",
+          "required": true,
+          "description": "实际参数/结果数。"
+        },
+        {
+          "name": "returns",
+          "type": "int",
+          "required": true,
+          "description": "0验证参数，非0验证返回值。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用者提供错误输出。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "错误缓冲区容量，字节。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "严格验证实际参数/结果；1接受/0拒绝，保留正常返回时Lua栈。深度48/节点100000，拒循环、未知record字段、稀疏数组、非有限数及不支持userdata。栈增长仍可能raise，需保护。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nint value = ws_native_validate_values(library, method, L, first, count, returns, error, capacity);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-contract-id",
+      "name": "ws_native_contract_id",
+      "signature": "const char * ws_native_contract_id(const WsNativeLibrary *library);",
+      "category": "内部C接口",
+      "summary": "返回非加密fnv1a64契约标识借用文本；包含name/version/规范schema，不含description。",
+      "description": [
+        "返回非加密fnv1a64契约标识借用文本；包含name/version/规范schema，不含description。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "const char *",
+          "description": "返回非加密fnv1a64契约标识借用文本；包含name/version/规范schema，不含description。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nconst char * value = ws_native_contract_id(library);"
+        }
+      ]
+    },
+    {
+      "id": "internal-ws-native-push-schema",
+      "name": "ws_native_push_schema",
+      "signature": "int ws_native_push_schema(lua_State *L, const WsNativeLibrary *library);",
+      "category": "内部C接口",
+      "summary": "压入一个schema元数据table，返回1；不执行create/init/handler，但可能Lua分配raise。",
+      "description": [
+        "压入一个schema元数据table，返回1；不执行create/init/handler，但可能Lua分配raise。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "受保护的Lua栈，不对外插件暴露。"
+        },
+        {
+          "name": "library",
+          "type": "const WsNativeLibrary *",
+          "required": true,
+          "description": "仍存活的library借用指针；只有open返回的引用由调用者release。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "压入一个schema元数据table，返回1；不执行create/init/handler，但可能Lua分配raise。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_* / Lua allocation error",
+          "description": "按返回状态/error诊断处理；Lua相关调用必须置于受保护边界。"
+        }
+      ],
+      "notes": [
+        "这是运行时/导出器内部接口，插件只使用ws_native.h。"
+      ],
+      "examples": [
+        {
+          "title": "内部调用",
+          "language": "c",
+          "code": "/* 参数按表准备，并保持library引用有效。 */\nint value = ws_native_push_schema(L, library);"
+        }
+      ]
+    },
+    {
+      "id": "native-library-type",
+      "name": "WsNativeLibrary",
+      "signature": "typedef struct WsNativeLibrary WsNativeLibrary;",
+      "category": "内部C接口",
+      "summary": "已验证原生库的拥有型句柄。",
+      "description": [
+        "open创建，release释放；内部拥有dlopen句柄、规范路径、描述符快照、schema和contract ID。不得在原生代码仍可能执行时卸载。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/library.h",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "不向业务Lua或外部插件暴露。"
+      ],
+      "examples": [
+        {
+          "title": "引用生命周期",
+          "language": "c",
+          "code": "WsNativeLibrary *library=ws_native_library_open(path,error,sizeof error);\n/* keep alive through instance/VM finalization */\nws_native_library_release(library);"
+        }
+      ]
+    },
+    {
+      "id": "native-export-main",
+      "name": "ws_native_main",
+      "signature": "int ws_native_main(int argc,char **argv);",
+      "category": "内部C接口",
+      "summary": "显式原生元数据导出的CLI调度入口。",
+      "description": [
+        "参数不含ws/native，从export开始。只执行库构造器和descriptor入口，不创建/初始化module实例。使用独立128MiB/10s控制VM生成四份artifact，单份最多4MiB；文件IO/dlopen/plugin代码不受Lua指令超时抢占。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/native/export.h",
+      "params": [
+        {
+          "name": "argc",
+          "type": "int",
+          "required": true,
+          "description": "argv元素数量。"
+        },
+        {
+          "name": "argv",
+          "type": "char **",
+          "required": true,
+          "description": "有效借用参数数组，形如export,LIB,--out,DIR。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "exit_code",
+          "type": "int",
+          "description": "0成功，1元数据/渲染/输出失败，2命令参数失败。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NATIVE_*",
+          "description": "按stderr诊断与返回码处理，已有不同输出目录不覆盖。"
+        }
+      ],
+      "notes": [
+        "不在普通check/build、业务handler或prepare中自动调用。"
+      ],
+      "examples": [
+        {
+          "title": "CLI内部入口",
+          "language": "c",
+          "code": "char *args[]={\"export\",library,\"--out\",directory};\nint status=ws_native_main(4,args);"
+        }
+      ]
+    },
+    {
+      "id": "native-sdk-enums",
+      "name": "WsNativeStatus / WsNativeValueKind",
+      "signature": "enum WsNativeStatus {WS_NATIVE_OK=0,WS_NATIVE_ERROR=1}; enum WsNativeValueKind {WS_NATIVE_NIL,WS_NATIVE_BOOLEAN,WS_NATIVE_INTEGER,WS_NATIVE_NUMBER,WS_NATIVE_STRING,WS_NATIVE_TABLE,WS_NATIVE_BYTEBUF,WS_NATIVE_OBJECT};",
+      "category": "原生扩展SDK",
+      "summary": "continuation状态与栈值类型枚举。",
+      "description": [
+        "状态只表示host invoke成功或错误，错误栈保留一个值。ValueKind用于严格getter之前判断；其他原生对象/函数/thread归OBJECT，不自动赋予MQ传输权限。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "src/native/ws_native.h",
+      "params": [],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "整数与浮点分别标记；NIL也代表不存在的栈槽。"
+      ],
+      "examples": [
+        {
+          "title": "查询类型",
+          "language": "c",
+          "code": "if(host->kind(call,1)==WS_NATIVE_INTEGER){int64_t value=host->get_integer(call,1);/* use value */}"
+        }
+      ]
+    }
+  ]
+}

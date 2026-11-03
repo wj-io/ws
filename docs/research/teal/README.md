@@ -11,14 +11,14 @@
 | v0.24.8 | `2b6b3c2e53249f3b910e07fc9e7cc03f6b14f3ea` | `5.4`，`gen_compat=off` |
 | main，0.25.0-alpha+dev | `28b9e8148adf3aaec029c753c96034adcfd86c6b` | `5.5`，`gen_compat=off` |
 
-两个版本均由 ws 的内部 Lua 5.5.1 解释器执行编译器；生成代码再交同一 Lua 5.5.1 解析。服务实验实际调用 `build/bin/ws`，不是系统 Lua。稳定版选择5.4目标不代表获得完整5.5兼容承诺；实验特意保留了其循环变量赋值的产物不兼容案例。
+两个版本均由 ws 的内部 Lua 5.5.1 解释器执行编译器；生成代码再交同一 Lua 5.5.1 解析。服务实验实际调用 `build/<platform>/bin/ws`，不是系统 Lua。稳定版选择5.4目标不代表获得完整5.5兼容承诺；实验特意保留了其循环变量赋值的产物不兼容案例。
 
 ## 重现
 
 在仓库根目录执行；上游代码下载在临时目录，不修改 vendor，不安装 LuaRocks 或系统包：
 
 ```sh
-make build/tools/lua build/bin/ws
+make
 git clone https://github.com/teal-language/tl.git /tmp/ws-teal-stable
 git -C /tmp/ws-teal-stable checkout --detach 2b6b3c2e53249f3b910e07fc9e7cc03f6b14f3ea
 git clone https://github.com/teal-language/tl.git /tmp/ws-teal-development

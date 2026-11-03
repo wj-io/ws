@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 import errno
 import hashlib
@@ -18,7 +19,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 PUBLIC = 'return { public = true }\n'
 
 

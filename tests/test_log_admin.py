@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real-process acceptance of bounded concurrent log administration."""
+from build_paths import default_binary
 from contextlib import contextmanager
 import argparse
 import json
@@ -11,7 +12,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class LogAdminScenarios(unittest.TestCase):

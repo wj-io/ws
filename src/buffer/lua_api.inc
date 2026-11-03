@@ -73,7 +73,7 @@ static LuaPin *new_pin_guard(lua_State *L) {
 }
 void ws_bytebuf_push(lua_State *L, WsByteBuf *buffer) {
     LuaBuffer *u = new_handle(L);
-    if (!buffer || ws_bytebuf_owner(L) != buffer->owner)
+    if (!buffer || ws_bytebuf_owner(L) != ws_buf_owner(buffer))
         luaL_error(L, "BUF_OWNER_MISMATCH");
     ws_buf_retain(buffer);
     u->buffer = buffer;
@@ -102,8 +102,10 @@ static int success_self(lua_State *L) {
 }
 static int buffer_alloc(lua_State *L) {
     WsBufOwner *o = check_owner(L);
+    WsBufLimits limits;
+    ws_buf_owner_limits(o, &limits);
     size_t initial = size_arg(L, 1, 256),
-           maximum = size_arg(L, 2, o->pool->limits.max_buffer_bytes);
+           maximum = size_arg(L, 2, limits.max_buffer_bytes);
     LuaBuffer *u = new_handle(L);
     char error[128];
     if (!ws_buf_new(o, initial, maximum, &u->buffer, error, sizeof error))
@@ -116,9 +118,11 @@ static int buffer_from(lua_State *L) {
     size_t size;
     const char *bytes = lua_tolstring(L, 1, &size);
     WsBufOwner *o = check_owner(L);
+    WsBufLimits limits;
+    ws_buf_owner_limits(o, &limits);
     LuaBuffer *u = new_handle(L);
     char error[128];
-    if (!ws_buf_new(o, size, o->pool->limits.max_buffer_bytes, &u->buffer, error, sizeof error) ||
+    if (!ws_buf_new(o, size, limits.max_buffer_bytes, &u->buffer, error, sizeof error) ||
         !ws_buf_write(u->buffer, bytes, size, error, sizeof error))
         return luaL_error(L, "%s", error);
     return 1;
@@ -126,8 +130,10 @@ static int buffer_from(lua_State *L) {
 static int buffer_compose(lua_State *L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     WsBufOwner *o = check_owner(L);
+    WsBufLimits limits;
+    ws_buf_owner_limits(o, &limits);
     size_t count = lua_rawlen(L, 1);
-    if (count > o->pool->limits.max_segments)
+    if (count > limits.max_segments)
         return luaL_error(L, "BUF_COMPONENT_LIMIT");
     if (lua_getmetatable(L, 1))
         return luaL_error(L, "BUF_ARGUMENT: plain array required");
@@ -199,10 +205,11 @@ static int buffer_clear(lua_State *L) {
     return success_self(L);
 }
 static void optional_range(lua_State *L, WsByteBuf *b, size_t *index, size_t *length) {
-    *index = size_arg(L, 2, b->reader);
-    if (*index > b->writer)
+    *index = size_arg(L, 2, ws_buf_reader_index(b));
+    size_t writer = ws_buf_writer_index(b);
+    if (*index > writer)
         luaL_error(L, "BUF_BOUNDS");
-    *length = size_arg(L, 3, b->writer - *index);
+    *length = size_arg(L, 3, writer - *index);
 }
 static int buffer_slice(lua_State *L) {
     WsByteBuf *b = check_buffer(L, 1);
@@ -219,7 +226,7 @@ static int buffer_read_slice(lua_State *L) {
     size_t size = size_arg(L, 2, SIZE_MAX);
     LuaBuffer *u = new_handle(L);
     WsByteBuf *b = check_buffer(L, 1);
-    size_t index = b->reader;
+    size_t index = ws_buf_reader_index(b);
     char error[128];
     if (!ws_buf_slice(b, index, size, &u->buffer, error, sizeof error))
         return luaL_error(L, "%s", error);
@@ -250,19 +257,9 @@ static int buffer_to_string(lua_State *L) {
         return luaL_error(L, "%s", error);
     luaL_Buffer output;
     char *bytes = luaL_buffinitsize(L, &output, length);
-    struct iovec vectors[WS_BUF_HARD_SEGMENTS];
-    size_t total = 0, count = ws_buf_pin_iov(guard->pin, 0, vectors, WS_BUF_HARD_SEGMENTS, &total);
-    assert(total == length);
-    size_t offset = 0;
-    for (size_t i = 0; i < count; i++) {
-        memcpy(bytes + offset, vectors[i].iov_base, vectors[i].iov_len);
-        offset += vectors[i].iov_len;
-    }
+    if (!ws_buf_pin_copy(guard->pin, 0, bytes, length, error, sizeof error))
+        return luaL_error(L, "%s", error);
     luaL_pushresultsize(&output, length);
-    WsBufPool *p = guard->pin->owner->pool;
-    lock(p);
-    p->stats.copied_bytes += length;
-    unlock(p);
     ws_buf_pin_release(guard->pin);
     guard->pin = NULL;
     lua_remove(L, guard_index);
@@ -360,7 +357,7 @@ static int read_integer(lua_State *L) {
     bool little, is_signed;
     integer_options(L, 2, 3, 4, &width, &little, &is_signed);
     WsByteBuf *b = check_buffer(L, 1);
-    size_t index = b->reader;
+    size_t index = ws_buf_reader_index(b);
     unsigned char bytes[8];
     char error[128];
     if (!ws_buf_get(b, index, bytes, width, error, sizeof error))
@@ -414,7 +411,7 @@ static int read_float(lua_State *L) {
     bool little;
     float_options(L, 2, 3, &width, &little);
     WsByteBuf *b = check_buffer(L, 1);
-    size_t index = b->reader;
+    size_t index = ws_buf_reader_index(b);
     unsigned char bytes[8];
     char error[128];
     if (!ws_buf_get(b, index, bytes, width, error, sizeof error))
@@ -443,7 +440,7 @@ static int read_float(lua_State *L) {
 static int buffer_stats(lua_State *L) {
     WsBufOwner *o = check_owner(L);
     WsBufStats s;
-    ws_buf_pool_stats(o->pool, o, &s);
+    ws_buf_pool_stats(ws_buf_owner_pool(o), o, &s);
     lua_createtable(L, 0, 14);
 #define STAT(field)                                                                                \
     lua_pushinteger(L, (lua_Integer)s.field);                                                      \
@@ -466,7 +463,7 @@ static int buffer_stats(lua_State *L) {
     return 1;
 }
 static int buffer_trim(lua_State *L) {
-    ws_buf_pool_trim(check_owner(L)->pool);
+    ws_buf_pool_trim(ws_buf_owner_pool(check_owner(L)));
     return 0;
 }
 static const luaL_Reg bytebuf_methods[] = {

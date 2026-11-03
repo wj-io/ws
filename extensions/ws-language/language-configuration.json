@@ -7,6 +7,9 @@
     {"open":"'","close":"'","notIn":["string","comment"]}
   ],
   "surroundingPairs": [["{", "}"], ["[", "]"], ["(", ")"], ["\"", "\""], ["'", "'"]],
+  "onEnterRules": [
+    { "beforeText": "^\\s*---(?!-).*$", "action": { "indent": "none", "appendText": "---" } }
+  ],
   "indentationRules": {
     "increaseIndentPattern": "((^\\s*|(\\b(local|global)\\b\\s*)|=\\s*)\\bfunction\\b((?!\\bend\\b).)*$)|(((\\b(else|then|do|repeat|record|enum|interface)\\b((?!\\b(end|until)\\b).)*)|(\\{\\s*))$)",
     "decreaseIndentPattern": "^\\s*((\\b(elseif|else|end|until)\\b)|(\\})|(\\)))"

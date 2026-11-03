@@ -61,7 +61,7 @@ DAP 走独立 socket，不使用业务 stdout/stderr；print 和日志不污染�
 ## 实际验收记录
 
 - 普通构建：`make TEST_MONITOR=0 TEST_IDE=0 test` 通过，含 vendor 校验、API/声明检查、全部原生单测和运行时/配置/测试框架回归；本机 socket 与插件测试另行运行并通过。
-- ASan/UBSan：独立 `build/sanitize/` 构建的同一套核心测试通过；原生 DAP 8、在线 monitor 11、日志管理 7、插件 Node 5 项全部通过，无 sanitizer 告警。
+- ASan/UBSan：独立 `build/<platform>/sanitize/` 构建的同一套核心测试通过；原生 DAP 8、在线 monitor 11、日志管理 7、插件 Node 5 项全部通过，无 sanitizer 告警。
 - 日志原生回归含 6800 条并发记录及 144 个 Lua OOM 边界；运行时故障驱动逐一拒绝增长分配，检查所有 Lua 内存释放，另在 admin 启用时覆盖新协程观察登记路径。
 - DAP 验证断点/单步、嵌套变量和普通协程、捕获源码、过期引用、无效断点事务、多进程独立、休眠时暂停与逻辑时钟冻结、超限包和断线恢复。
 - 插件验收使用 VSCode API 替身和真实 ws，贯穿统一 Listener、每进程会话、Inline adapter、原生断点/调用栈与继续运行；VSIX 经过 ZIP/XML 回读校验，未自动安装或发布。

@@ -6,6 +6,7 @@ example business code or the explicitly documented unsafe-nil example.
 """
 from __future__ import annotations
 
+from build_paths import default_build_dir
 import argparse
 import json
 import os
@@ -14,9 +15,17 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from ws_lualib import catalog_data, discover
 
 
 def lua_literal(value):
+    if value is None:
+        return "nil"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
     if isinstance(value, str):
         return '"' + "".join(f"\\{byte:03d}" for byte in value.encode()) + '"'
     if isinstance(value, dict):
@@ -28,7 +37,7 @@ def lua_literal(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lua", type=Path, default=ROOT / "build/tools/lua")
+    parser.add_argument("--lua", type=Path, default=default_build_dir() / "tools/lua")
     parser.add_argument("--core", type=Path, default=Path(os.environ.get("WS_COMPILER_CORE_ROOT", ROOT / "src/compiler/core")))
     args = parser.parse_args()
     examples = []
@@ -47,8 +56,8 @@ def main():
                 examples.append({"name": entry["id"] + ": " + example["title"], "files": files,
                                  "mode": example.get("mode", "production"), "profile": example.get("profile", "business"),
                                  "entry": entry_path, "expect": expected})
-    sdk = {"ws." + path.name.removesuffix(".wd"): path.read_text()
-           for path in (ROOT / "language/sdk/ws").glob("*.wd")}
+    sdk = {row["name"]: (ROOT / "language/sdk" / row["path"]).read_text()
+           for row in json.loads((ROOT / "language/sdk/index.json").read_text())["modules"]}
     script = """table.insert(package.searchers,1,function(name)
    if name=='tl' or name=='teal' or name:match('^teal%.') then error('unexpected upstream compiler dependency: '..name) end
 end)
@@ -59,10 +68,11 @@ local original_path=package.path
     script += "package.preload['ws.compiler.generator']=function() return dofile('src/compiler/generator.lua') end\n"
     script += "package.preload['ws.compiler.directives']=function() return dofile('src/compiler/directives.lua') end\n"
     script += "local frontend=dofile('src/compiler/frontend.lua')\nlocal sdk=" + lua_literal(sdk) + "\n"
+    script += "local libraries=" + lua_literal(catalog_data(discover())) + "\n"
     script += "local cases=" + lua_literal(examples) + "\n"
     script += r"""
 for _, case in ipairs(cases) do
-   local result=frontend.compile({files=case.files,entries={case.entry},sdk=sdk,mode=case.mode,
+   local result=frontend.compile({files=case.files,entries={case.entry},sdk=sdk,libraries=libraries,mode=case.mode,
       options={profile=case.profile,allow_declaration_entries=case.entry:match('%.wd$')~=nil}})
    if result.ok ~= (case.expect=='pass') then
       io.stderr:write(case.name, ': expected ',case.expect,'\n')

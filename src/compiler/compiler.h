@@ -30,6 +30,26 @@ int ws_compiler_build_project_report(const char *project,const char *out,
                                     char **report_json,size_t *report_size,
                                     char *error,size_t error_size);
 
+/* Internal management snippet compiler. It never reads project files,
+ * executes imports, or publishes artifacts. Dynamic globals/project imports
+ * are runtime-checked; explicit/known SDK types are checked, but this is not
+ * the full production type guarantee. Known SDK/function arity remains checked. name is a unique relative ordinary
+ * .ws identity <=512 bytes; source <=64KiB. Compiler heap 128MiB, Lua-hook wall
+ * budget 1000ms. Returns 0 success, 1 diagnostics, 2 resource/argument failure.
+ * All result fields are malloc-owned; clear even on failure. Generated code
+ * <=256KiB and WSMP1 map <=1MiB retain exact original bytes/lines/bindings. */
+typedef struct WsAdminCompiled {
+    unsigned char *code;
+    size_t code_size;
+    unsigned char *source_map;
+    size_t source_map_size;
+    char *diagnostics_json;
+    size_t diagnostics_size;
+} WsAdminCompiled;
+int ws_compiler_compile_admin(const char *name,const char *source,size_t size,
+                              WsAdminCompiled *out,char *error,size_t error_size);
+void ws_compiler_admin_clear(WsAdminCompiled *result);
+
 /* Pure lexical discovery; never executes source or commands. Source <=4MiB,
  * max4096 directives, isolated scanner VM <=64MiB/2s. Commands are raw bytes
  * without leading spaces/tabs or line endings, borrowed until callback returns.

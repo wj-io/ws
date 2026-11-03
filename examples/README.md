@@ -5,14 +5,15 @@
 在仓库根目录先构建运行时和示例，再运行：
 
 ```sh
+WS=$(make -s print-ws-path)
 make
 python3 tools/build_examples.py
-build/bin/ws examples/demo/runtime.ws
-build/bin/ws test --project examples/testing/modules --config examples/testing/ws.tests.ws
+"$WS" examples/demo/runtime.ws
+"$WS" test --project examples/testing/modules --config examples/testing/ws.tests.ws
 python3 tests/test_examples.py
 ```
 
-`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`，生产代在 `build/examples/<name>/current`。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
+`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/<platform>/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`，生产代在 `build/examples/<name>/current`。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
 
 `ws test --project examples/testing/modules --module app` 自动发现 `*.test.ws` 并构建到源码根的 `.ws-test/current`，不要求配置和手写文件清单。测试助手同样用 `.test.ws`，可以 `require "helper.test"` 互引；普通代码不能引用它们。`--config` 只在需要 runtime、fixture 或预算配置时提供，配置名使用 `ws.tests.ws`。默认只输出终端汇总，`--report-dir` 才生成 HTML/JSON。
 

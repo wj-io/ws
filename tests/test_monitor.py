@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 from contextlib import contextmanager
 import json
@@ -15,7 +16,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 BUSY = """
 local module = require 'ws.module'

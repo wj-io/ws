@@ -4,12 +4,21 @@
 *.a
 .DS_Store
 __pycache__/
+.ws-build/
 .ws-test/
 .ws-gen/
 .ws-run/
-/patches/
+/patches/*
+!/patches/lua/
+/patches/lua/*
+!/patches/lua/local-series.json
+!/patches/lua/local/
 !.luarc.json
 !.vscode/
 .vscode/*
 !.vscode/extensions.json
 !.vscode/launch.json
+
+# Public independent C libraries must override developer-global clib ignores.
+!/clib/
+/clib/**/build*/

@@ -2,8 +2,10 @@
 """Lifecycle, artifact and profiler boundaries for the native test runner."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 import json
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,7 +14,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class TestingEdges(unittest.TestCase):
@@ -198,12 +200,12 @@ end)}}
         self.assertIn("profile", output)
         self.assertEqual(before, sorted(str(path.relative_to(self.directory)) for path in self.directory.rglob("*")))
 
-    def baseline_report(self, name: str, values: list[float], *, cpu: str = "test-cpu", version: str = "build-1") -> dict:
+    def baseline_report(self, name: str, values: list[float], *, cpu: str = "test-cpu", version: str = "build-1", provider: str = "wsio-1") -> dict:
         environment = {key: "fixed" for key in (
             "os", "os_release", "arch", "compiler", "cflags", "cppflags", "ldflags", "gc_policy", "log_policy", "load_generator",
             "ws_version", "lua_base", "vm_build_id", "vm_abi", "host_abi", "compiler_abi")}
         environment.update(schema_version=1, cpu_model=cpu, worker_count=1, profile="off", random_seed=1,
-                           ws_binary_fingerprint=version)
+                           ws_binary_fingerprint=version, wsio_binary_fingerprint=provider)
         scenario = dict(file="app/suite.test.lua", mode="unit", config_fingerprint="configuration", dataset_fingerprint="data",
                         random_seed=1, kind="micro", warmup_ms=0, measure_ms=10, concurrency=1)
         report = dict(schema_version=1, environment=environment, results=[
@@ -242,6 +244,29 @@ end)}}
         self.baseline_report("upgrade", [100, 100, 100], version="build-2")
         self.assert_exit(self.report_cli("upgrade", "--baseline", "baseline"), 3)
         self.assert_exit(self.report_cli("upgrade", "--baseline", "baseline", "--compare-variable", "runtime"), 0)
+
+    def test_report_comparison_tracks_provider_bytes_and_requires_legacy_metadata(self) -> None:
+        self.baseline_report("baseline", [100, 100, 100])
+        self.baseline_report("changed-provider", [100, 100, 100], provider="wsio-2")
+        output = self.assert_exit(self.report_cli("changed-provider", "--baseline", "baseline"), 3)
+        self.assertIn("wsio_binary_fingerprint", output)
+        self.assert_exit(self.report_cli("changed-provider", "--baseline", "baseline", "--compare-variable", "runtime"), 0)
+        legacy = self.baseline_report("legacy", [100, 100, 100])
+        del legacy["environment"]["wsio_binary_fingerprint"]
+        self.write("legacy/summary.json", json.dumps(legacy))
+        self.assert_exit(self.report_cli("legacy", "--baseline", "baseline"), 3)
+        self.assert_exit(self.report_cli("legacy", "--baseline", "baseline", "--compare-variable", "runtime"), 3)
+
+    def test_report_environment_hashes_executable_relative_provider_without_loading_parent(self) -> None:
+        self.write("modules/app/suite.test.lua", 'local test=require "ws.test"\nreturn test.suite{name="identity",cases={test.case("one",function() end)}}\n')
+        self.assert_exit(self.run_ws("--report-dir", "identity-report"), 0)
+        summary = json.loads((self.directory / "identity-report/summary.json").read_text())
+        suffix = "dylib" if sys.platform == "darwin" else "so"
+        provider = BINARY.resolve().parent.parent / "lib" / ("libwsio." + suffix)
+        expected = 14695981039346656037
+        for byte in provider.read_bytes():
+            expected = ((expected ^ byte) * 1099511628211) & ((1 << 64) - 1)
+        self.assertEqual(summary["environment"]["wsio_binary_fingerprint"], f"{expected:016x}")
 
     def test_offline_report_parser_rejects_code_duplicate_keys_and_invalid_json(self) -> None:
         invalid = ["return {schema_version=1}", '{"schema_version":1,"schema_version":1,"results":[]}',

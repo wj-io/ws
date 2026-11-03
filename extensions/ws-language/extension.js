@@ -2,7 +2,8 @@
 
 const vscode = require('vscode');
 const { createController } = require('./controller');
-const { registerSdkProviders, sdkDirectory } = require('./sdk');
+const { sdkDirectory } = require('./sdk');
+const { registerNavigationProviders } = require('./navigation');
 const { createWsDebugger } = require('./debugger');
 let controller;
 let debuggerController;
@@ -10,7 +11,7 @@ let debuggerController;
 function activate(context) {
     controller = createController(vscode, undefined, sdkDirectory(context.extensionPath));
     debuggerController = createWsDebugger(vscode);
-    context.subscriptions.push(controller, debuggerController, ...registerSdkProviders(vscode, context.extensionPath));
+    context.subscriptions.push(controller, debuggerController, ...registerNavigationProviders(vscode, context.extensionPath));
     return controller;
 }
 

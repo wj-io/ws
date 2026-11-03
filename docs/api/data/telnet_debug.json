@@ -1,0 +1,386 @@
+{
+  "system": "Telnet调试终端",
+  "module": "ws.telnet_debug内置系统module",
+  "description": "通过WS NIO实现的内置系统管理终端；可信内置来源自动授权，默认loopback，统计默认关闭。",
+  "entries": [
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "module.load在READY后返回精确单例名ws.telnet_debug。CLI在监听任务存续时持续运行，直至等待资源耗尽或发生退出错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT / SYSTEM_MODULE_MODE_CONFLICT",
+          "description": "系统部署代无效或请求多例；调用失败，不从业务搜索根放行替代。"
+        },
+        {
+          "code": "MODULE_START_FAILED / NET_* / 启动参数错误",
+          "description": "启动参数、绑定或监听失败按实际Lua/网络错误报告；module.load抛错。通过--mod请求的终端启动失败使进程非零退出。"
+        }
+      ],
+      "notes": [],
+      "id": "telnet-debug-load",
+      "name": "ws.telnet_debug",
+      "signature": "module.load(\"ws.telnet_debug\"[, {args=options}]) -> \"ws.telnet_debug\"",
+      "category": "内置系统module",
+      "summary": "按需启动内置Telnet管理终端。",
+      "description": [
+        "实现位于modules/ws/telnet_debug，使用独立VM、MQ与socket。module.load等待其READY；也可使用ws --mod telnet_debug [CONFIG.ws]从CLI以默认参数加载，无需应用先编写加载代码。",
+        "module.load只能在managed启动任务或消息处理器等允许等待的位置调用，可能yield至目标READY；不得在require源码准备、普通coroutine或关闭阶段调用。本条options专指外层load选项的args；instance_mode、auto_restart及timeout_ms等外层字段遵循module.load通用契约，系统终端只支持singleton。",
+        "框架仅对真实内置来源自动授予ws.admin，不要求admin_modules重复授权，也不按名称信任业务代码。统计默认关闭；仅加载终端不会启动CPU计时或额外持续采样。默认监听127.0.0.1:2323，module.load的args可配置端口和资源预算。",
+        "init先绑定监听器，再建立accept子任务并返回；连接在独立managed任务中处理，输入、命令、输出串行。module.stop会关闭监听和会话socket并进入排空。",
+        "这是高权限运维入口，支持修改日志和在业务VM执行代码。非loopback监听须显式设置口令，Telnet仍是明文协议；通过本机端口或已有安全隧道访问。",
+        "真实部署路径为BINDIR/../modules/ws/telnet_debug/current，WS源码未嵌入二进制；必须保留其完整构建代。业务module_paths.ws不影响这个固定系统根。仅支持singleton；CLI别名/重复项去重，不重复初始化。",
+        "无配置启动时配置基目录为调用cwd，业务source_root为空而不捕获cwd；终端只捕获自身真实构建代。监听成功后通过ws.log写日志名telnet_debug的INFO记录，message=\"telnet_debug listening\"，host与port为实际绑定地址；端口0记录系统分配值，不输出口令。日志遵守现有等级、过滤和输出路由，绑定失败不写成功记录。"
+      ],
+      "params": [
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "终端启动参数，放在module.load的外层选项args字段中；省略时采用下列默认值。CLI --mod始终使用默认参数，不在CLI后追加这些字段。未知字段或不符合类型/范围的值使初始化失败。",
+          "default": "{}"
+        },
+        {
+          "name": "options.host",
+          "type": "string|nil",
+          "required": false,
+          "description": "数字IP；默认只监听本机。非loopback地址必须提供至少16字节token；loopback包括127.*及::1的等价完整写法。",
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "options.port",
+          "type": "integer|nil",
+          "required": false,
+          "description": "0..65535；0由系统分配空闲端口，可通过status查询。",
+          "default": "2323"
+        },
+        {
+          "name": "options.token",
+          "type": "string|nil",
+          "required": false,
+          "description": "可选登录口令；显式配置不得为空，最长4096字节；非loopback至少16字节。配置后所有连接都需auth。Telnet明文传输，不记录口令。",
+          "default": "nil"
+        },
+        {
+          "name": "options.max_clients",
+          "type": "integer|nil",
+          "required": false,
+          "description": "并行终端会话上限，1..64。",
+          "default": "4"
+        },
+        {
+          "name": "options.idle_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "一次等待输入的超时，毫秒，1..3600000。",
+          "default": "300000"
+        },
+        {
+          "name": "options.write_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "description": "每次最多4096字节写入的超时，毫秒，1..60000；不是整个大响应的总墙钟上限。",
+          "default": "5000"
+        },
+        {
+          "name": "options.max_line_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "单个输入行字节上限，1..65536。",
+          "default": "8192"
+        },
+        {
+          "name": "options.max_output_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "description": "单命令终端展示编码后的字节上限，1024..1048576，含截断标记；同时传给管理脚本的输出预算。脚本执行另有时间、指令及内存预算。",
+          "default": "65536"
+        }
+      ],
+      "examples": [
+        {
+          "title": "无需配置文件，默认参数启动",
+          "language": "sh",
+          "code": "make -j4 native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 2323"
+        },
+        {
+          "title": "在应用启动任务内设置端口",
+          "language": "ws",
+          "code": "local module=require(\"ws.module\")\nreturn {init=function()\n local name=module.load(\"ws.telnet_debug\", {args={host=\"127.0.0.1\",port=2323}})\n print(module.call(name,\"lua\",\"status\"))\nend}\n-- 真实内置module无需admin_modules配置。"
+        },
+        {
+          "title": "构建并运行现有显式加载示例",
+          "language": "sh",
+          "code": "make -j4 native\nWS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only telnet_debug\n\"$WS\" examples/telnet_debug/runtime.ws\n# 应用app的init通过module.load加载终端；另一终端连接后可执行exec app。"
+        }
+      ]
+    },
+    {
+      "id": "telnet-debug-startup-log",
+      "name": "telnet_debug 启动INFO日志",
+      "aliases": [
+        "telnet_debug listening",
+        "Telnet监听成功日志"
+      ],
+      "signature": "log.info(\"telnet_debug\", \"message\", \"telnet_debug listening\", \"host\", address.host, \"port\", bound_port)",
+      "category": "启动与日志",
+      "summary": "监听成功后通过ws.log记录实际地址和端口。",
+      "description": [
+        "默认CLI启动和显式module.load均在成功绑定监听器、取得local_address并建立accept子任务后记录一次INFO日志。端口参数为0时，port是系统分配的实际端口；host取监听器实际返回的地址。",
+        "这是终端内部对现有ws.log的调用，不是新增日志API或status返回结构。记录使用日志名telnet_debug、等级info和以下键值；输出文本/JSON形态由当前日志格式配置决定。",
+        "记录遵守总等级、指定日志名等级、开关、临时屏蔽、格式、终端/文件目的地和输出路由，不强制突破过滤。重复加载同一READY单例不会再次初始化或重复写这条启动日志。",
+        "绑定或启动监听任务失败时不写成功日志；成功记录不包含token或终端命令源码。若INFO被过滤，日志缺席不能单独作为未启动的判断，应通过module.load的READY结果或status确认。"
+      ],
+      "status": "implemented",
+      "language": "日志记录",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "传给现有log.info的固定日志名telnet_debug；可按该名字设置等级、屏蔽或输出配置。"
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "required": true,
+          "description": "固定键值message=\"telnet_debug listening\"。"
+        },
+        {
+          "name": "host",
+          "type": "string",
+          "required": true,
+          "description": "监听器local_address返回的实际数字IP；不是客户端地址。"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "required": true,
+          "description": "监听器实际端口，1..65535；请求端口0时记录系统分配值，而不是0。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "这些参数描述既有内部log.info调用的内容；没有新增业务调用、日志强制输出保证或可查询状态字段。"
+      ],
+      "examples": [
+        {
+          "title": "默认参数启动",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 若现有日志配置允许INFO，启动记录含message、host、port。"
+        },
+        {
+          "title": "记录内容示意，具体渲染由日志格式决定",
+          "language": "text",
+          "code": "日志名: telnet_debug\n等级: info\nmessage: telnet_debug listening\nhost: 127.0.0.1\nport: 2323\n\n# port=0启动时，port字段将是系统分配的实际端口。"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "id": "telnet-debug-commands",
+      "name": "telnet_debug commands",
+      "signature": "help | list [definition] | status NAME | memory [NAME] | cpu [interval_ms] | load NAME [id] | start NAME | stop NAME | restart NAME | quit",
+      "category": "终端扩展",
+      "summary": "通过终端查看实例并管理其生命周期。",
+      "description": [
+        "list枚举当前进程已创建的实例，可按定义名过滤；status接受精确实例名。状态、active、queued和sessions来自框架；sessions是RPC等待数。",
+        "memory在统计开启时显示Lua堆、ByteBuf配额计费、MQ和网络计费，不能将共享块重复计费求和当RSS。cpu默认等待1000ms后取第二次快照，以Δtask_cpu_ns/Δmonotonic_ns计算一个核心100%的区间占比。",
+        "load按c./ws.目录module机制加载，可为多例指定编号；start用于已定义单例，stop表示接纳停止排空请求，restart仅适用于已关闭/失败实例。load返回时目标READY，超时不会回放或取消公共初始化。",
+        "基础命令错误只影响本次响应，不关闭整个进程。未知命令给出help提示；quit只关闭本连接。"
+      ],
+      "params": [
+        {
+          "name": "NAME",
+          "type": "string",
+          "required": true,
+          "description": "精确实例名或对应命令的目录module名。"
+        },
+        {
+          "name": "interval_ms",
+          "type": "integer",
+          "required": false,
+          "description": "1..10000毫秒；期间统计开关代次变化或VM重启不计算错误百分比。",
+          "default": "1000"
+        }
+      ],
+      "examples": [
+        {
+          "title": "查看与控制",
+          "language": "text",
+          "code": "list\nstatus room#7\nload ws.counter\nstop ws.counter\nrestart ws.counter\nquit"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "id": "telnet-debug-stats",
+      "name": "telnet_debug stats",
+      "signature": "stats on | stats off | stats status",
+      "category": "终端扩展",
+      "summary": "显式控制额外统计，默认关闭。",
+      "description": [
+        "stats on调用admin.set_stats(true)，开始新一代统计。stats off关闭额外统计。stats status查看enabled/generation/started_at_ns。",
+        "关闭时不做每次任务CPU计时、不读取额外内存统计，list/status仍提供基本状态并将附加指标标为不可用。memory/cpu提示先开启统计，不自动开启。",
+        "CPU是当前VM世代的task resume片段累计，不完整涵盖VM启动/析构或调度器原生成本。开启统计有额外成本，使用完可关闭。"
+      ],
+      "params": [],
+      "examples": [
+        {
+          "title": "按需采样",
+          "language": "text",
+          "code": "stats status\nstats on\nmemory\ncpu 1000\nstats off"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [],
+      "errors": [],
+      "notes": [],
+      "id": "telnet-debug-log",
+      "name": "telnet_debug log",
+      "signature": "log status | config | configure FILE | level ... | enable ... | mute ... | unmute ... | reset | reload | flush",
+      "category": "终端扩展",
+      "summary": "在终端管理进程日志状态和配置。",
+      "description": [
+        "由命令解析器构造ws.admin.log纯数据请求，复用现有日志验证/定时屏蔽/基线与overlay，不执行shell命令。",
+        "可设置总等级/指定日志名等级、总开关/指定日志名开关、临时屏蔽及解除、刷新和配置reload/reset；具体命令参数以help输出和扩展README为准。日志默认名使用引号空串\"\"，带空格名称支持引号。",
+        "log configure从服务端配置目录相对/绝对路径读取最多64KiB的YAML/INI数据文件，通过ws.conf解析后提交日志patch，可管理格式、输出目的地/轮转和对象渲染限额。不执行配置脚本，也不会注册新的配置watcher。"
+      ],
+      "params": [],
+      "examples": [
+        {
+          "title": "日志管理",
+          "language": "text",
+          "code": "log status\nlog level warn\nlog enable off\nlog enable on\nlog reload"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [
+        {
+          "name": "terminal response",
+          "type": "text",
+          "description": "等待脚本完成后展示有界捕获输出、返回值字符串或错误；不是任意Lua对象或MQ数据返回。输出经过Telnet控制字符编码并受max_output_bytes限制。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "usage / target / compile / budget / execution error",
+          "description": "参数、目标状态、WS编译或脚本预算/执行错误在当前会话响应中报告，不回滚已发生副作用；输入/协议超限或网络失败可能关闭该会话。"
+        }
+      ],
+      "notes": [
+        "execfile默认根为运行配置目录，无CONFIG启动时为调用cwd；直接exec不受文件定位影响。"
+      ],
+      "id": "telnet-debug-exec",
+      "name": "telnet_debug exec",
+      "signature": "exec INSTANCE -- WS_SOURCE | exec INSTANCE … .end | execfile INSTANCE PATH",
+      "category": "终端扩展",
+      "summary": "在指定业务module VM中运行WS脚本。",
+      "description": [
+        "INSTANCE必须是精确实例。优先使用直接单行或多行exec；单行--后保留源码原字节，多行模式累积到.end执行，.abort取消尚未执行的输入，总源码最多64KiB。execfile保留为可选兼容命令，仅读取admin_script_root内普通.ws文件；直接exec不需要配置脚本目录。",
+        "使用ws.admin.exec/exec_file的编译、分配、时间、指令和输出预算，目标READY且绑定当次incarnation。脚本允许目标VM受控require和全局状态，不自动读取其他函数的局部变量。",
+        "输入出错、编译错误或脚本失败会返回本会话错误结果；先前的业务副作用不会回滚。脚本执行期间连接中断可能在后续I/O时才发现，已启动任务仍受自身预算控制，不承诺断线立即撤销。停止管理module会撤销它拥有的等待；不构成跨module事务。"
+      ],
+      "params": [
+        {
+          "name": "INSTANCE",
+          "type": "string",
+          "required": true,
+          "description": "精确目标实例名，如app或room#7，不做组负载均衡。目标须READY且有任务额度，执行绑定该次incarnation；含空格时使用终端参数引号规则。"
+        },
+        {
+          "name": "WS_SOURCE",
+          "type": "WS source text",
+          "required": false,
+          "default": "省略时进入多行收集",
+          "description": "单行模式放在--加至少一个空格/tab之后，分隔符后的源码保留原字节而不按终端参数重新分词。单行源码最多65536字节；多行按每行字节加换行累计最多65536字节，并仍受max_line_bytes限制。"
+        },
+        {
+          "name": ".end / .abort",
+          "type": "整行控制文本",
+          "required": false,
+          "default": "多行模式继续收集",
+          "description": "仅多行收集中识别精确整行.end提交执行、.abort丢弃未执行源码；不执行其它尚未提交的行。"
+        },
+        {
+          "name": "PATH（仅execfile）",
+          "type": "string",
+          "required": true,
+          "description": "可选文件命令的.ws路径。相对admin_script_root，默认配置目录，无CONFIG时为调用cwd；绝对路径也须位于允许根内。普通文件最多64KiB，拒绝测试/生成角色、package.wd、目录与越界。直接exec不需要该参数或任何脚本文件。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "独立终端中先加载目标，再直接执行单行WS",
+          "language": "text",
+          "code": "load ws.counter\nexec ws.counter -- local m=require(\"ws.module\"); print(m.self()); return 6*7"
+        },
+        {
+          "title": "多行WS：提交执行或放弃尚未执行的输入",
+          "language": "text",
+          "code": "exec ws.counter\nlocal m=require(\"ws.module\")\nm.sleep(5)\nprint(m.self())\nreturn 6*7\n.end\n\nexec ws.counter\nprint(\"this is discarded\")\n.abort"
+        },
+        {
+          "title": "可选文件模式，需已有目标和允许目录内的文件",
+          "language": "text",
+          "code": "execfile app scripts/check_app.ws"
+        }
+      ]
+    },
+    {
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/telnet_debug/main.ws",
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "Telnet子协商原始数据最多1024字节；口令连续错误3次关闭连接。"
+      ],
+      "id": "telnet-debug-protocol",
+      "name": "telnet_debug line protocol",
+      "signature": "Telnet IAC negotiation + bounded UTF-8 command lines",
+      "category": "终端扩展",
+      "summary": "支持普通Telnet客户端和有界行模式输入。",
+      "description": [
+        "增量解析跨TCP分片的CRLF、裸LF、IAC命令和子协商。CR NUL表示单独回车，不提交命令。支持BS/DEL删除及Ctrl-U清空当前行，客户端负责本地回显。",
+        "不实现完整ANSI编辑、历史记录或补全。未知DO/WILL选项分别拒绝为WONT/DONT，DONT/WONT不重复响应；子协商和行缓冲有界。",
+        "有限连接、输入行、脚本和输出预算用于避免空闲或慢客户端无限保留资源；写超时或协议/输入超限可关闭该连接。授权token不写日志。"
+      ],
+      "params": [],
+      "examples": [
+        {
+          "title": "基本会话",
+          "language": "text",
+          "code": "WS telnet_debug\nws> help\nws> list\nws> stats on\nws> cpu 500\nws> quit"
+        }
+      ]
+    }
+  ]
+}

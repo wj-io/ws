@@ -2,6 +2,7 @@
 """Real WS test discovery, strict isolated builds and owner/fixture semantics."""
 from __future__ import annotations
 
+from build_paths import default_binary
 import argparse
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = ROOT / "build/bin/ws"
+BINARY = default_binary()
 
 
 class DiscoveryTests(unittest.TestCase):

@@ -1,0 +1,24 @@
+-- Generated native contract: c.counter 1.0.0
+-- Contract: fnv1a64:88f0a1c8e0c805cf
+-- Generated from explicit trusted native metadata; do not hand-edit.
+
+local type __ws_types = require("ws.types")
+
+local record __ws_contract
+   record Client
+      -- Add to this instance.
+      add: function(amount: integer): integer
+      -- Read this instance.
+      get: function(): integer
+      -- Return a ByteBuf without copying payload bytes.
+      echo: function(value: __ws_types.WsByteBuf): __ws_types.WsByteBuf
+      -- Wait asynchronously, then return the value captured at submission.
+      wait: function(delay_ms: integer): integer
+      -- Call another module through the managed MQ.
+      forward: function(target: string, amount: integer): integer
+      -- Fail this instance to exercise supervision.
+      fail: function()
+   end
+end
+
+return __ws_contract

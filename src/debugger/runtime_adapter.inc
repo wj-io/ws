@@ -150,17 +150,34 @@ static DebugSource *rd_source(RuntimeDebug *d, Module *m, const char *relative, 
 }
 static void rd_push_source(lua_State *L, RuntimeDebug *d, Module *m, const char *relative, bool original) {
     DebugSource *source = rd_source(d, m, relative, original);
+    const WsLoaderLibrarySource *library = ws_lualib_source_lookup(relative, NULL);
+    bool embedded = library && relative && !strcmp(relative, library->chunk_tag);
+    bool admin_source = relative && !strncmp(relative, "=ws.admin/", 10);
     lua_newtable(L);
     const char *display = original ? ws_loader_display_path(m->loader, relative) : NULL;
-    rd_string(L, "name", display ? display : relative ? relative : "native");
-    if (relative) {
-        char path[PATH_MAX]; int n = snprintf(path, sizeof path, "%s/%s", ws_loader_root(m->loader), relative);
+    const char *name = embedded ? (original ? library->path : library->executable_path) :
+                                 display ? display : relative ? relative : "native";
+    rd_string(L, "name", name);
+    if (relative && !embedded && !admin_source) {
         if (display) rd_string(L, "path", display);
-        else if (n > 0 && (size_t)n < sizeof path) rd_string(L, "path", path);
+        else {
+            /* source_path can preserve an exact captured tag when a legal
+             * relative path resembles an embedded-library tag. Resolve its
+             * real project executable instead of joining the tag to root. */
+            const char *execution = ws_loader_executable_path(m->loader, relative);
+            if (execution) {
+                char path[PATH_MAX];
+                int n = snprintf(path, sizeof path, "%s/%s", ws_loader_root(m->loader), execution);
+                if (n > 0 && (size_t)n < sizeof path) rd_string(L, "path", path);
+            }
+        }
     }
     if (source) rd_integer(L, "sourceReference", source->id);
-    /* Prefer captured content over current on-disk content in VSCode. */
-    rd_string(L, "origin", original && ws_loader_has_source_map(m->loader, relative) ? "ws immutable original source / ws-source-map-v1" : "ws immutable VM source capture");
+    /* Embedded sources have a virtual name and sourceReference only. A fake
+     * project path could select an unrelated current file in the editor. */
+    rd_string(L, "origin", admin_source ? "ws immutable management source / ws-source-map-v1" : embedded ?
+        (original && library->lines ? "ws immutable embedded original source / ws-source-map-v1" : "ws immutable embedded library source") :
+        (original && ws_loader_has_source_map(m->loader, relative) ? "ws immutable original source / ws-source-map-v1" : "ws immutable VM source capture"));
 }
 
 static DebugReference *rd_reference(RuntimeDebug *d, int id) {

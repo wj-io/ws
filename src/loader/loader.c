@@ -49,6 +49,7 @@ typedef struct {
     bool public_scope;
     bool declaration;
     bool metadata;
+    bool admin_builtin_only;
     char *source_tag;
     WsSourceMap *map;
 } Source;
@@ -61,11 +62,24 @@ typedef struct {
     char error[1024];
 } Capture;
 
+typedef struct AdminAttachment {
+    Source files[2];
+    size_t charge;
+    struct AdminAttachment *next;
+} AdminAttachment;
+
 struct WsLoader {
     char *root;
     char *definition;
     Capture capture;
+    AdminAttachment *admin;
+    size_t admin_count,admin_bytes;
     WsNativeRequire native;
+    WsNativeRequire library;
+    WsLibraryContains library_contains;
+    WsLibraryCaller library_caller;
+    WsLibrarySourceLookup library_source;
+    void *library_context;
     bool tool;
     bool script;
     bool tool_started;
@@ -623,8 +637,21 @@ WsLoader *ws_loader_create(const char *root, const char *definition,
     return loader;
 }
 
+void ws_loader_clear_admin(WsLoader *loader) {
+    if (!loader) return;
+    while (loader->admin) {
+        AdminAttachment *next = loader->admin->next;
+        source_free(&loader->admin->files[0]);
+        source_free(&loader->admin->files[1]);
+        free(loader->admin);
+        loader->admin = next;
+    }
+    loader->admin_count = loader->admin_bytes = 0;
+}
+
 void ws_loader_destroy(WsLoader *loader) {
     if (!loader) return;
+    ws_loader_clear_admin(loader);
     capture_free(&loader->capture);
     free(loader->root);
     free(loader->definition);
@@ -676,6 +703,31 @@ void ws_loader_set_native(WsLoader *loader, WsNativeRequire resolver,
     loader->native_context = context;
 }
 
+void ws_loader_set_library(WsLoader *loader, WsNativeRequire resolver,
+                           WsLibraryContains contains,
+                           WsLibrarySourceLookup source_lookup,
+                           WsLibraryCaller is_caller, void *context) {
+    if (!loader) return;
+    loader->library = resolver;
+    loader->library_contains = contains;
+    loader->library_caller = is_caller;
+    loader->library_source = source_lookup;
+    loader->library_context = context;
+}
+
+static const WsLoaderLibrarySource *library_source(const WsLoader *loader,
+                                                    const char *path) {
+    return loader && path && loader->library_source ?
+        loader->library_source(path, loader->library_context) : NULL;
+}
+
+static Source *admin_source(const WsLoader *loader,const char *tag) {
+    if(!loader||!tag)return NULL;
+    for(AdminAttachment *a=loader->admin;a;a=a->next)
+        if(!strcmp(a->files[0].source_tag,tag))return &a->files[0];
+    return NULL;
+}
+
 const char *ws_loader_error(const WsLoader *loader) {
     return loader->error;
 }
@@ -686,18 +738,32 @@ const char *ws_loader_root(const WsLoader *loader) {
 
 const char *ws_loader_source_path(const WsLoader *loader, const char *source_tag) {
     if (!loader || !source_tag) return NULL;
+    const Source *admin=admin_source(loader,source_tag);if(admin)return admin->source_tag;
     for (size_t i = 0; i < loader->capture.count; ++i) {
         const Source *source = &loader->capture.files[i];
-        if (!source->declaration && !source->metadata && !strcmp(source->source_tag, source_tag))
+        if (!source->declaration && !source->metadata && !strcmp(source->source_tag, source_tag)) {
+            const WsLoaderLibrarySource *library = library_source(loader, source->relative);
+            /* A legal project relative path can look like a library chunk
+             * tag. Preserve its own exact tag rather than losing identity. */
+            if (library && !strcmp(source->relative, library->chunk_tag))
+                return source->source_tag;
             return source->relative;
+        }
     }
-    return NULL;
+    const WsLoaderLibrarySource *source = library_source(loader, source_tag);
+    return source ? source->chunk_tag : NULL;
 }
 
 const char *ws_loader_source_content(const WsLoader *loader, const char *path_or_tag,
                                       size_t *length) {
     if (length) *length = 0;
     if (!loader || !path_or_tag) return NULL;
+    const Source *admin=admin_source(loader,path_or_tag);if(admin){if(length)*length=admin->length;return admin->bytes;}
+    const WsLoaderLibrarySource *library = library_source(loader, path_or_tag);
+    if (library && !strcmp(path_or_tag, library->chunk_tag)) {
+        if (length) *length = library->source_size;
+        return (const char *)library->source;
+    }
     for (size_t i = 0; i < loader->capture.count; ++i) {
         const Source *source = &loader->capture.files[i];
         if (!source->declaration && !source->metadata && (!strcmp(source->source_tag, path_or_tag) ||
@@ -706,7 +772,9 @@ const char *ws_loader_source_content(const WsLoader *loader, const char *path_or
             return source->bytes;
         }
     }
-    return NULL;
+    const WsLoaderLibrarySource *source = library_source(loader, path_or_tag);
+    if (source && length) *length = source->source_size;
+    return source ? (const char *)source->source : NULL;
 }
 
 size_t ws_loader_source_count(const WsLoader *loader) {
@@ -729,7 +797,7 @@ static Source *find_relative(WsLoader *loader, const char *relative) {
     return NULL;
 }
 
-static const Source *display_source(const WsLoader *loader,const char *path) {
+static const Source *project_display_source(const WsLoader *loader,const char *path) {
     if(!loader||!path)return NULL;
     for(size_t i=0;i<loader->capture.count;i++){
         const Source *s=&loader->capture.files[i];if(s->declaration||s->metadata)continue;
@@ -737,32 +805,88 @@ static const Source *display_source(const WsLoader *loader,const char *path) {
            (s->map&&(!strcmp(path,s->map->path)||!strcmp(path,s->map->display_path))))return s;
     }return NULL;
 }
-const char *ws_loader_executable_path(const WsLoader *loader,const char *path) {
-    const Source *s=display_source(loader,path);return s?s->relative:NULL;
+static const Source *display_source(const WsLoader *loader, const char *path) {
+    const Source *admin=admin_source(loader,path);if(admin)return admin;
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    if (library && !strcmp(path, library->chunk_tag)) return NULL;
+    return project_display_source(loader, path);
 }
-const char *ws_loader_display_path(const WsLoader *loader,const char *path) {
-    const Source *s=display_source(loader,path);return s?(s->map?s->map->display_path:s->canonical):NULL;
+const char *ws_loader_executable_path(const WsLoader *loader, const char *path) {
+    const Source *source = display_source(loader, path);
+    if (source) return source->relative;
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    return library ? library->executable_path : NULL;
 }
-const char *ws_loader_display_relative(const WsLoader *loader,const char *path) {
-    const Source *s=display_source(loader,path);return s?(s->map?s->map->path:s->relative):NULL;
+const char *ws_loader_display_path(const WsLoader *loader, const char *path) {
+    const Source *source = display_source(loader, path);
+    if (source) return source->map ? source->map->display_path : source->canonical;
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    return library ? library->path : NULL;
 }
-const char *ws_loader_display_content(const WsLoader *loader,const char *path,size_t *length) {
-    if(length)*length=0;const Source *s=display_source(loader,path);if(!s)return NULL;
-    if(length)*length=s->map?s->map->length:s->length;return s->map?s->map->text:s->bytes;
+const char *ws_loader_display_relative(const WsLoader *loader, const char *path) {
+    const Source *source = display_source(loader, path);
+    if (source) return source->map ? source->map->path : source->relative;
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    return library ? library->path : NULL;
 }
-int ws_loader_display_line(const WsLoader *loader,const char *path,int line) {
-    const Source *s=display_source(loader,path);if(!s||line<=0)return 0;
-    if(!s->map)return line;
-    return (size_t)line<=s->map->line_count?(int)map_u32(s->map->lines+4*((size_t)line-1)):0;
+const char *ws_loader_display_content(const WsLoader *loader, const char *path,
+                                      size_t *length) {
+    if (length) *length = 0;
+    const Source *source = display_source(loader, path);
+    if (source) {
+        if (length) *length = source->map ? source->map->length : source->length;
+        return source->map ? source->map->text : source->bytes;
+    }
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    if (!library) return NULL;
+    if (length) *length = library->original ? library->original_size : library->source_size;
+    return (const char *)(library->original ? library->original : library->source);
 }
-int ws_loader_has_source_map(const WsLoader *loader,const char *path) {
-    const Source *s=display_source(loader,path);return s&&s->map;
+int ws_loader_display_line(const WsLoader *loader, const char *path, int line) {
+    if (line <= 0) return 0;
+    const Source *source = display_source(loader, path);
+    if (source) {
+        if (!source->map) return line;
+        return (size_t)line <= source->map->line_count ?
+            (int)map_u32(source->map->lines + 4 * ((size_t)line - 1)) : 0;
+    }
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    if (!library) return 0;
+    if (!library->lines) return line;
+    return (size_t)line <= library->line_count ? (int)library->lines[line - 1] : 0;
 }
-int ws_loader_source_line_exists(const WsLoader *loader,const char *path,int line) {
-    const Source *s=display_source(loader,path);if(!s||line<=0)return 0;
-    if(!s->map){size_t lines=1;for(size_t i=0;i<s->length;i++)if(s->bytes[i]=='\n')lines++;return (size_t)line<=lines;}
-    for(size_t i=0;i<s->map->line_count;i++)if(map_u32(s->map->lines+4*i)==(unsigned)line)return 1;
-    return 0;
+int ws_loader_has_source_map(const WsLoader *loader, const char *path) {
+    const Source *source = display_source(loader, path);
+    if (source) return source->map != NULL;
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    return library && library->lines;
+}
+int ws_loader_source_line_exists(const WsLoader *loader, const char *path, int line) {
+    if (line <= 0) return 0;
+    const Source *source = display_source(loader, path);
+    if (source) {
+        if (source->map) {
+            for (size_t i = 0; i < source->map->line_count; ++i)
+                if (map_u32(source->map->lines + 4 * i) == (unsigned)line) return 1;
+        } else {
+            size_t lines = 1;
+            for (size_t i = 0; i < source->length; ++i)
+                if (source->bytes[i] == '\n') ++lines;
+            return (size_t)line <= lines;
+        }
+        return 0;
+    }
+    const WsLoaderLibrarySource *library = library_source(loader, path);
+    if (!library) return 0;
+    if (library->lines) {
+        for (size_t i = 0; i < library->line_count; ++i)
+            if (library->lines[i] == (unsigned)line) return 1;
+        return 0;
+    }
+    size_t lines = 1;
+    for (size_t i = 0; i < library->source_size; ++i)
+        if (library->source[i] == '\n') ++lines;
+    return (size_t)line <= lines;
 }
 int ws_loader_compiler_binding(const WsLoader *loader,const char *path,int line,const char *name) {
     const Source *s=display_source(loader,path);if(!s||!s->map||!name||line<=0)return 0;
@@ -817,6 +941,7 @@ static Source *caller_source(lua_State *L, WsLoader *loader) {
     for (int level = 0; lua_getstack(L, level, &frame); ++level) {
         if (!lua_getinfo(L, "S", &frame)) return NULL;
         if (!strcmp(frame.what, "C")) continue;
+        Source *admin=admin_source(loader,frame.source);if(admin)return admin;
         /* Unknown Lua code does not inherit a more distant caller's identity. */
         for (size_t i = 0; i < loader->capture.count; ++i) {
             Source *source = &loader->capture.files[i];
@@ -826,6 +951,17 @@ static Source *caller_source(lua_State *L, WsLoader *loader) {
         return NULL;
     }
     return NULL;
+}
+
+static bool caller_is_library(lua_State *L, WsLoader *loader) {
+    if (!loader->library_source) return false;
+    lua_Debug frame;
+    for (int level = 0; lua_getstack(L, level, &frame); ++level) {
+        if (!lua_getinfo(L, "S", &frame)) return false;
+        if (!strcmp(frame.what, "C")) continue;
+        return library_source(loader, frame.source) != NULL;
+    }
+    return false;
 }
 
 static bool allowed(WsLoader *loader, const Source *caller, const Source *target) {
@@ -888,6 +1024,27 @@ static Source *candidate(WsLoader *loader, const char *prefix,
         return NULL;
     }
     return file ? file : init;
+}
+
+static bool library_name_conflict(WsLoader *loader, Source *caller,
+                                    const char *name) {
+    char name_path[PATH_MAX];
+    if (!module_path(name, name_path)) return false;
+    const Source *scope = scope_root(loader, caller);
+    const char *prefix = scope ? scope->scope_directory + strlen(loader->root) : "";
+    if (*prefix == '/') ++prefix;
+    const char *prefixes[] = {prefix, ""};
+    const char *suffixes[] = {".lua", "/init.lua", ".wd", "/init.wd"};
+    for (size_t i = 0; i < sizeof prefixes / sizeof prefixes[0]; ++i) {
+        for (size_t j = 0; j < sizeof suffixes / sizeof suffixes[0]; ++j) {
+            char path[PATH_MAX];
+            int size = snprintf(path, sizeof path, "%s%s%s%s", prefixes[i],
+                                *prefixes[i] ? "/" : "", name_path, suffixes[j]);
+            if (size > 0 && size < PATH_MAX && find_relative(loader, path))
+                return true;
+        }
+    }
+    return false;
 }
 
 static Source *resolve(lua_State *L, WsLoader *loader,
@@ -1014,7 +1171,8 @@ int ws_loader_mock_import(lua_State *L, WsLoader *loader, const char *name,
                           int replacement_index, int setup_allowed) {
     int top = lua_gettop(L);
     replacement_index = lua_absindex(L, replacement_index);
-    if (!loader || !name || !strncmp(name, "ws.", 3))
+    if (!loader || !name || !strncmp(name, "ws.", 3) ||
+        (loader->library_contains && loader->library_contains(name, loader->library_context)))
         return luaL_error(L, "TEST_IMPORT_FORBIDDEN: native imports cannot be replaced");
     if (lua_isnoneornil(L, replacement_index))
         return luaL_error(L, "TEST_IMPORT_ARGUMENT: replacement cannot be nil");
@@ -1093,6 +1251,28 @@ static int controlled_require(lua_State *L) {
         }
         lua_settop(L, before);
     }
+    if (loader->library) {
+        bool library_caller = loader->library_caller ? loader->library_caller(L) != 0 :
+                                                       caller_is_library(L, loader);
+        if (!library_caller && caller && !caller->admin_builtin_only && loader->library_contains &&
+            loader->library_contains(name, loader->library_context) &&
+            library_name_conflict(loader, caller, name))
+            return luaL_error(L, "LUALIB_NAME_CONFLICT: %s", name);
+        int before = lua_gettop(L);
+        int found = loader->library(L, name, loader->library_context);
+        if (found) {
+            if (lua_gettop(L) != before + 1)
+                return luaL_error(L, "LUALIB_LOADER_CONTRACT: expected one result");
+            return 1;
+        }
+        lua_settop(L, before);
+        if (library_caller)
+            return luaL_error(L, "LUALIB_IMPORT_FORBIDDEN: %s", name);
+    }
+    if (caller_is_library(L, loader))
+        return luaL_error(L, "LUALIB_IMPORT_FORBIDDEN: %s", name);
+    if (caller && caller->admin_builtin_only)
+        return luaL_error(L, "ADMIN_IMPORT_FORBIDDEN: native-module scripts may import only builtins and linked libraries");
     if (!caller) return luaL_error(L, "IMPORT_NOT_ALLOWED: unknown caller origin");
     Source *target = resolve(L, loader, caller, name);
     int status = load_source(L, loader, target);
@@ -1120,7 +1300,11 @@ int ws_loader_load_entry(lua_State *L, WsLoader *loader,
         lua_pushstring(L, loader->error);
         return LUA_ERRRUN;
     }
-    const char *execution = ws_loader_executable_path(loader, relative_path);
+    /* Entry permission is based only on the captured project. A relative
+     * project filename resembling an embedded chunk tag remains legal and
+     * cannot redirect entry loading into the library catalog. */
+    const Source *entry_source = project_display_source(loader, relative_path);
+    const char *execution = entry_source ? entry_source->relative : NULL;
     Source *source = execution ? find_relative(loader, execution) : NULL;
     if (!source) {
         errorf(loader->error, sizeof(loader->error),
@@ -1148,5 +1332,76 @@ int ws_loader_load_entry(lua_State *L, WsLoader *loader,
         errorf(loader->error, sizeof(loader->error), "%s",
                message ? message : "ENTRY_ERROR");
     } else loader->error[0] = '\0';
+    return status;
+}
+
+
+int ws_loader_load_admin(lua_State *L,WsLoader *loader,const char *anchor_entry,
+                          const char *tag,const char *code,size_t code_size,
+                          const char *source_map,size_t source_map_size) {
+    if(!loader||loader->tool||!tag||strncmp(tag,"=ws.admin/",10)||
+       strlen(tag)>128||!code||!source_map||code_size>256u*1024u||source_map_size>1024u*1024u){
+        lua_pushliteral(L,"ADMIN_SOURCE_INVALID");return LUA_ERRRUN;
+    }
+    unsigned components=0;bool digit=false;
+    for(const char *p=tag+10;*p;p++){
+        if(*p>='0'&&*p<='9')digit=true;
+        else if(*p=='/'&&digit){components++;digit=false;}
+        else {lua_pushliteral(L,"ADMIN_SOURCE_INVALID: invalid unique tag");return LUA_ERRRUN;}
+    }
+    if(!digit||components!=1||admin_source(loader,tag)){lua_pushliteral(L,"ADMIN_SOURCE_CONFLICT");return LUA_ERRRUN;}
+    const Source *anchor=anchor_entry?project_display_source(loader,anchor_entry):NULL;
+    if(anchor_entry&&(!anchor||anchor->declaration||anchor->metadata||anchor->public_scope||!anchor->owner||
+       strcmp(anchor->owner,loader->definition)||source_test(anchor)||source_gen(anchor))){
+        lua_pushliteral(L,"ADMIN_ANCHOR_FORBIDDEN");return LUA_ERRRUN;
+    }
+    Source *scope=anchor?effective_declaration(&loader->capture,loader->root,anchor->canonical):NULL;
+    const char *scope_directory=scope&&scope->scope_directory?scope->scope_directory:"";
+    const char *canonical=anchor?anchor->canonical:tag;
+    size_t charge=sizeof(AdminAttachment)+sizeof(WsSourceMap)+code_size+source_map_size+4u*PATH_MAX+strlen(tag)+(anchor?strlen(anchor->owner):0)+strlen(canonical)+strlen(scope_directory)+16;
+    if(loader->admin_count>=64||charge>4u*1024u*1024u-loader->admin_bytes){lua_pushliteral(L,"ADMIN_SOURCE_BUDGET");return LUA_ERRRUN;}
+    const unsigned char *p=(const unsigned char *)source_map,*end=p+source_map_size;
+    if((size_t)(end-p)<71||memcmp(p,"WSMP1\n",6)){lua_pushliteral(L,"INVALID_SOURCE_MAP");return LUA_ERRRUN;}
+    p+=71;size_t root,path,text,lines,bindings;
+    if(!map_number(&p,end,&root,' ')||!map_number(&p,end,&path,' ')||!map_number(&p,end,&text,' ')||
+       !map_number(&p,end,&lines,' ')||!map_number(&p,end,&bindings,'\n')||root>(size_t)(end-p)||path>(size_t)(end-p)-root||!path||path>=PATH_MAX){
+        lua_pushliteral(L,"INVALID_SOURCE_MAP");return LUA_ERRRUN;
+    }
+    if(bindings>65536||root!=10||memcmp(p,"/@ws-admin",10)){lua_pushliteral(L,"INVALID_SOURCE_MAP");return LUA_ERRRUN;}
+    charge+=bindings*sizeof(SourceBinding);
+    if(charge>4u*1024u*1024u-loader->admin_bytes){lua_pushliteral(L,"ADMIN_SOURCE_BUDGET");return LUA_ERRRUN;}
+    char relative[PATH_MAX];memcpy(relative,p+root,path);relative[path]=0;
+    if(memchr(p+root,0,path)||!map_relative(relative)||path<4||strcmp(relative+path-3,".ws")||test_source_path(relative)||gen_source_path(relative)){
+        lua_pushliteral(L,"ADMIN_SOURCE_INVALID");return LUA_ERRRUN;
+    }
+    for(AdminAttachment *a=loader->admin;a;a=a->next)if(a->files[0].map&&!strcmp(a->files[0].map->path,relative)){
+        lua_pushliteral(L,"ADMIN_SOURCE_CONFLICT");return LUA_ERRRUN;
+    }
+    char execution[PATH_MAX],metadata[PATH_MAX];
+    if(path+8>=sizeof metadata){lua_pushliteral(L,"ADMIN_SOURCE_INVALID");return LUA_ERRRUN;}
+    memcpy(execution,relative,path-3);memcpy(execution+path-3,".lua",5);
+    snprintf(metadata,sizeof metadata,"%s.wsmap",execution);
+    AdminAttachment *a=calloc(1,sizeof *a);
+    if(!a){lua_pushliteral(L,"OUT_OF_MEMORY");return LUA_ERRMEM;}
+    Source *source=&a->files[0],*map=&a->files[1];
+    source->relative=copy_string(execution);source->canonical=copy_string(canonical);
+    source->scope_directory=copy_string(scope_directory);source->owner=anchor?copy_string(anchor->owner):NULL;
+    source->admin_builtin_only=anchor==NULL;
+    source->source_tag=copy_string(tag);source->bytes=malloc(code_size+1);source->length=code_size;
+    map->relative=copy_string(metadata);map->bytes=malloc(source_map_size+1);map->length=source_map_size;map->metadata=true;
+    if(!source->relative||!source->canonical||!source->scope_directory||(anchor&&!source->owner)||!source->source_tag||!source->bytes||!map->relative||!map->bytes){
+        source_free(source);source_free(map);free(a);lua_pushliteral(L,"OUT_OF_MEMORY");return LUA_ERRMEM;
+    }
+    memcpy(source->bytes,code,code_size);source->bytes[code_size]=0;
+    memcpy(map->bytes,source_map,source_map_size);map->bytes[source_map_size]=0;
+    Capture captured={.files=a->files,.count=2};
+    if(!parse_source_map(&captured,map)){
+        char error[1024];snprintf(error,sizeof error,"%s",captured.error);
+        source_free(source);source_free(map);free(a);lua_pushstring(L,error);return LUA_ERRRUN;
+    }
+    if(source->map->length>65536){source_free(source);source_free(map);free(a);lua_pushliteral(L,"ADMIN_SOURCE_INVALID");return LUA_ERRRUN;}
+    a->charge=charge;a->next=loader->admin;loader->admin=a;loader->admin_count++;loader->admin_bytes+=charge;
+    int status=luaL_loadbufferx(L,source->bytes,source->length,source->source_tag,"t");
+    if(status!=LUA_OK){loader->admin=a->next;loader->admin_count--;loader->admin_bytes-=charge;source_free(source);source_free(map);free(a);}
     return status;
 }

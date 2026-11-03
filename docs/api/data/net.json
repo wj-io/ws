@@ -1,7 +1,7 @@
 {
   "system": "网络系统",
   "module": "ws.net",
-  "description": "协程等待式TCP/UDP NIO；socket单module VM所有，数字IP，不提供DNS/TLS。",
+  "description": "协程等待式TCP/UDP NIO；socket单module VM所有，数字IP，不提供DNS/TLS。 原生核心独立维护于clib/wsio；动态C宿主通过版本化WsIoApiV1调用，WS继续使用本页的ws.*接口。",
   "entries": [
     {
       "id": "net-tcp-listen",
@@ -1559,9 +1559,9 @@
       "description": [
         "写入完整默认限制结构；无内存分配，调用者必须提供非NULL输出。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "limits",
@@ -1578,7 +1578,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1598,9 +1599,9 @@
       "description": [
         "验证完整限制及字段间关系；1合法/0失败，失败填有界error文本，不修改限制。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "limits",
@@ -1635,7 +1636,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1655,9 +1657,9 @@
       "description": [
         "创建单owner线程reactor：macOS kqueue/Linux epoll LT，无Lua回调；NULL limits采用默认。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "limits",
@@ -1692,7 +1694,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1712,9 +1715,9 @@
       "description": [
         "注销并关闭所有socket，释放active/completed操作及未取走结果；此前不得再持有外部op指针。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -1731,7 +1734,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1751,9 +1755,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "numeric",
@@ -1794,7 +1798,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1814,9 +1819,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "address",
@@ -1851,7 +1856,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1871,9 +1877,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -1926,7 +1932,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -1946,9 +1953,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -1995,7 +2002,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2015,9 +2023,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2064,7 +2072,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2084,9 +2093,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2133,7 +2142,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2153,9 +2163,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2202,7 +2212,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2222,9 +2233,9 @@
       "description": [
         "提交accept操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2283,7 +2294,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2303,9 +2315,9 @@
       "description": [
         "提交connect操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2364,7 +2376,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2385,9 +2398,9 @@
         "提交read操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。",
         "原生max_bytes=0采用默认TCP65536/UDP65507；非零分别限1MiB/65507。结果为freeze后的只读ByteBuf。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2458,7 +2471,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2478,9 +2492,9 @@
       "description": [
         "提交write操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2545,7 +2559,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2566,9 +2581,9 @@
         "提交recvfrom操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。",
         "原生max_bytes=0采用默认TCP65536/UDP65507；非零分别限1MiB/65507。结果为freeze后的只读ByteBuf。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2639,7 +2654,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2659,9 +2675,9 @@
       "description": [
         "提交sendto操作；即时拒绝返回NULL，接受后即使立即完成/失败也必须经completion取回一次。context借用到release，接纳时保留buffer只读快照；receive结果按目标WsBufOwner分配。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2732,7 +2748,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2752,9 +2769,9 @@
       "description": [
         "在配置操作/字节配额内处理就绪和超时，绝不恢复Lua；返回0成功/-1失败。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2795,7 +2812,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2815,9 +2833,9 @@
       "description": [
         "取下一条已完成记录；返回借用op，调用者必须release，不表示转交其socket/buffer结果。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -2840,7 +2858,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2860,9 +2879,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -2885,7 +2904,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2905,9 +2925,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -2930,7 +2950,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2950,9 +2971,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -2975,7 +2996,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -2995,9 +3017,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3020,7 +3042,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3040,9 +3063,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3065,7 +3088,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3085,9 +3109,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3110,7 +3134,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3130,9 +3155,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3155,7 +3180,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3175,9 +3201,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3200,7 +3226,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3220,9 +3247,9 @@
       "description": [
         "只读查询已接受操作状态；返回的地址/字符串/上下文为借用，不能在op_release后使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3245,7 +3272,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3265,9 +3293,9 @@
       "description": [
         "借用成功socket结果，不改变所有权；只有take_socket会转移。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3290,7 +3318,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3310,9 +3339,9 @@
       "description": [
         "借用成功ByteBuf结果，不增加引用；只有take_buffer会转移。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3335,7 +3364,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3355,9 +3385,9 @@
       "description": [
         "把成功socket结果转交给调用者，最多一次；未取走结果由op_release关闭。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3380,7 +3410,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3400,9 +3431,9 @@
       "description": [
         "把成功ByteBuf结果引用转交给调用者，最多一次；未取走结果由op_release释放。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3425,7 +3456,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3445,9 +3477,9 @@
       "description": [
         "取消操作并进入完成队列；仍需take/release，不能直接释放context。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3464,7 +3496,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3484,9 +3517,9 @@
       "description": [
         "撤销active或completed记录，释放pin/未取走结果，不再访问context；部分TCP写取消同时关闭socket。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "operation",
@@ -3503,7 +3536,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3523,9 +3557,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3566,7 +3600,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3586,9 +3621,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3629,7 +3664,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3649,9 +3685,9 @@
       "description": [
         "同步reactor/地址/资源操作；归属线程调用，不执行Lua；失败通过返回值与error结构报告，不转交裸fd。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3674,7 +3710,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3694,9 +3731,9 @@
       "description": [
         "按非零module incarnation关闭socket并settle所属挂起操作，reason作为统一失败原因。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3725,7 +3762,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3745,9 +3783,9 @@
       "description": [
         "owner=0返回全reactor统计，否则仅该module incarnation；pending含完成未释放操作。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3776,7 +3814,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3796,9 +3835,9 @@
       "description": [
         "返回最早未完成网络期限（逻辑毫秒），没有期限返回UINT64_MAX。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3821,7 +3860,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3841,9 +3881,9 @@
       "description": [
         "返回是否仍有socket或未释放操作，供调度器liveness使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [
         {
           "name": "net",
@@ -3866,7 +3906,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3888,9 +3929,9 @@
         "WsBufAllocator回调遵守(void*context,void*pointer,size_t old_size,size_t new_size)->void*；new_size0释放、old_size精确，不调用Lua/重入/抛错。",
         "WsNetAddress.family=4/6、port为host-order、scope_id用于IPv6、bytes按网络地址字节；WsNetError.code为稳定code、system_error为errno，仅失败时使用。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/net.h",
+      "source": "clib/wsio/include/wsio/net.h",
       "params": [],
       "returns": [],
       "errors": [
@@ -3900,7 +3941,8 @@
         }
       ],
       "notes": [
-        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。"
+        "仅运行时/内部测试使用，不是WS业务可直接调用的函数；所有权与线程要求不能用类型声明替代。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3932,9 +3974,9 @@
         "创建kqueue/epoll LT，失败NULL并写有界error。",
         "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [
         {
           "name": "error",
@@ -3963,7 +4005,8 @@
         }
       ],
       "notes": [
-        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -3983,9 +4026,9 @@
         "注销并释放reactor内核对象；监控的业务fd由net层管理，不由该API接管。",
         "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [
         {
           "name": "reactor",
@@ -4002,7 +4045,8 @@
         }
       ],
       "notes": [
-        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -4022,9 +4066,9 @@
         "更新LT兴趣；fd必须已nonblocking，token复制到event不解引用。previous为旧兴趣，interests为新READ/WRITE位。",
         "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [
         {
           "name": "reactor",
@@ -4071,7 +4115,8 @@
         }
       ],
       "notes": [
-        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -4091,9 +4136,9 @@
         "撤销fd兴趣，不关闭fd；在fd关闭/复用前调用。",
         "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [
         {
           "name": "reactor",
@@ -4122,7 +4167,8 @@
         }
       ],
       "notes": [
-        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -4142,9 +4188,9 @@
         "等待就绪事件，不执行Lua/回调；每次最多capacity项。",
         "全部调用限所属worker线程；无Lua、无线程安全转交fd能力。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [
         {
           "name": "reactor",
@@ -4185,7 +4231,8 @@
         }
       ],
       "notes": [
-        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。"
+        "fd和token必须通过net层世代校验；迟到事件不得访问释放的Task。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
@@ -4208,14 +4255,15 @@
       "description": [
         "token为复制的世代标识；events为WS_REACTOR_READ=1、WRITE=2、ERROR=4、HUP=8位集合。就绪只说明应尝试非阻塞系统调用，不保证读写一定成功。"
       ],
-      "status": "internal",
+      "status": "implemented",
       "language": "C",
-      "source": "src/net/reactor.h",
+      "source": "clib/wsio/include/wsio/reactor.h",
       "params": [],
       "returns": [],
       "errors": [],
       "notes": [
-        "opaque reactor由create/destroy配对；事件table不持有Lua对象。"
+        "opaque reactor由create/destroy配对；事件table不持有Lua对象。",
+        "动态库调用须经已校验的WsIoApiV1同名表项；直接函数调用样例用于可选libwsio.a静态C接入。WS宿主通过动态provider适配，不能跨provider释放对象。"
       ],
       "examples": [
         {
