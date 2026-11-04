@@ -22,7 +22,7 @@
           "type": "path",
           "required": false,
           "default": "当前目录（自动发现模式）",
-          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口。指定后不会使用生产产物作为测试执行根。"
+          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口；跳过build、vendor和node_modules子目录，与编译捕获保持一致。指定后不会使用生产产物作为测试执行根。"
         },
         {
           "name": "--module NAME",
@@ -438,7 +438,7 @@
           "type": "path",
           "required": false,
           "default": "当前目录（自动发现模式）",
-          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口。指定后不会使用生产产物作为测试执行根。"
+          "description": "WS源码根；递归发现*.test.ws，自动检查并构建至该根/.ws-test/current。隐藏文件/目录、符号链接不作为发现入口；跳过build、vendor和node_modules子目录，与编译捕获保持一致。指定后不会使用生产产物作为测试执行根。"
         },
         {
           "name": "--module NAME",

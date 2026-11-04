@@ -117,11 +117,12 @@
       "name": "WsRuntimeOptions",
       "signature": "typedef struct WsRuntimeOptions { ... } WsRuntimeOptions",
       "category": "内部 C 接口",
-      "summary": "选择运行时诊断、日志、共享分配器及启动内置系统module。",
+      "summary": "选择诊断、日志、分配器、系统module和全局配置数据预载。",
       "description": [
         "普通调用使用全零结构。结构由运行时按值复制，字符串与 allocator_context 在调用期间借用；函数返回前所有由本次调用创建的 VM 都已关闭。各业务 module 仍拥有独立 VM。此类型是内部 C 嵌入接口，业务 Lua 不可访问。 同一allocator还用于本次ByteBuf原生pool；所有相关owner/view/pin均须在返回前回收，allocator_context至少活到调用返回。",
         "startup_modules的数组及每个NUL结尾字符串同样在整个run_options调用期间借用，不复制到可提前释放的调用方缓冲。最多128项；只接受内置系统catalog名称，不是动态业务module路径。",
-        "全部启动名称在执行配置前验证；别名及重复项复用同一系统单例，不重复init。无配置时配置基目录是调用cwd，不将cwd捕获为业务源码。系统module使用二进制相邻的固定部署根，独立于用户module_paths.ws。"
+        "全部启动名称在执行配置前验证；别名及重复项复用同一系统单例，不重复init。无配置时配置基目录是调用cwd，不将cwd捕获为业务源码。系统module使用二进制相邻的固定部署根，独立于用户module_paths.ws。",
+        "configuration_files按借用数组给出显式配置数据路径，最多128项，排在CONFIG.conf_files之后逐文件全局open/close，module VM创建前完成；相对CONFIG真实目录，无CONFIG时cwd。失败停止启动，不自动watch；字符串及数组均须活到run_options返回。"
       ],
       "params": [
         {
@@ -178,7 +179,7 @@
           "type": "const char *const *",
           "required": false,
           "default": "NULL",
-          "description": "启动内置系统module的借用字符串数组。首版接受telnet_debug及ws.telnet_debug别名，使用module默认参数；只有startup_module_count个元素有效，数组及字符串须存活到run_options返回。"
+          "description": "启动内置系统module的借用字符串数组。接受telnet_debug、http_debug、http_server及各自ws.全名，使用module默认参数；只有startup_module_count个元素有效，数组及字符串须存活到run_options返回。"
         },
         {
           "name": "startup_module_count",
@@ -186,6 +187,20 @@
           "required": false,
           "default": "0",
           "description": "startup_modules的有效项数，0..128；非零时数组及有效名称均须提供。至少一个有效系统module时configuration_path可为NULL。"
+        },
+        {
+          "name": "configuration_files",
+          "type": "const char *const *",
+          "required": false,
+          "default": "NULL",
+          "description": "借用配置数据文件路径数组；前configuration_file_count个元素有效，文件按原扩展名解析，全部预载先于module，排列在根conf_files之后。"
+        },
+        {
+          "name": "configuration_file_count",
+          "type": "size_t",
+          "required": false,
+          "default": "0",
+          "description": "0..128；非零必须提供数组和非空有效路径。列表自身不放宽configuration_path=NULL的前提，仍须至少一个startup_module。"
         }
       ],
       "returns": [],
@@ -193,6 +208,10 @@
         {
           "code": "INVALID_STARTUP_MODULES / SYSTEM_MODULE_UNKNOWN",
           "description": "数量超过128、非零count缺少数组、存在NULL元素或未知名称；保护边界中报告，run_options返回1。"
+        },
+        {
+          "code": "INVALID_CONFIG / CONF_*",
+          "description": "无效预载数组/路径，或读取、解析、全局缓存接受失败，保护边界中报告，run_options返回1。"
         }
       ],
       "notes": [],

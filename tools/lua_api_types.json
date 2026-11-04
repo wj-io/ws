@@ -38,7 +38,11 @@
         "incarnation": "integer",
         "active": "integer",
         "queued": "integer",
-        "sessions": "integer"
+        "sessions": "integer",
+        "restart_pending": "boolean",
+        "restart_error": "string|nil",
+        "shutdown_pending": "boolean",
+        "shutdown_error": "string|nil"
       },
       "entry": "module-status",
       "prefix": "info.",
@@ -134,7 +138,9 @@
         "interval_ms": "integer",
         "last_error": "string|nil",
         "reloads": "integer",
-        "closed": "boolean"
+        "closed": "boolean",
+        "source_version": "integer|nil",
+        "global_version": "integer|nil"
       },
       "entry": "conf-file-status",
       "prefix": "",
@@ -254,7 +260,9 @@
         "network": "WsNetworkLimits|nil",
         "module_paths": "WsModulePaths|nil",
         "admin_modules": "string[]|nil",
-        "admin_script_root": "string|nil"
+        "admin_script_root": "string|nil",
+        "restart_sources": "table<string,WsRestartSourceOptions>|nil",
+        "conf_files": "string[]|nil"
       },
       "entry": "config-root",
       "prefix": "",
@@ -281,7 +289,9 @@
         "auto_restart": "boolean|nil",
         "restart": "WsRestartPolicy|nil",
         "routing": "WsRoutingPolicy|nil",
-        "native_library": "string|nil"
+        "native_library": "string|nil",
+        "shutdown_export": "string|nil",
+        "shutdown_timeout_ms": "integer|nil"
       },
       "entry": "config-module",
       "prefix": "",
@@ -536,7 +546,9 @@
         "id": "integer|nil",
         "args": "table|nil",
         "auto_restart": "boolean|nil",
-        "timeout_ms": "integer|nil"
+        "timeout_ms": "integer|nil",
+        "shutdown_export": "string|nil",
+        "shutdown_timeout_ms": "integer|nil"
       },
       "entry": "module-load",
       "prefix": "options.",
@@ -576,7 +588,10 @@
         "net_write_bytes": "integer|nil",
         "task_cpu_ns": "integer|nil",
         "cpu_available": "boolean|nil",
-        "sampled_at_ns": "integer|nil"
+        "sampled_at_ns": "integer|nil",
+        "restart_error": "string|nil",
+        "shutdown_pending": "boolean",
+        "shutdown_error": "string|nil"
       },
       "entry": "admin-modules",
       "prefix": "info.",
@@ -587,7 +602,9 @@
         "timeout_ms": "integer|nil",
         "instruction_limit": "integer|nil",
         "max_output_bytes": "integer|nil",
-        "memory_limit_bytes": "integer|nil"
+        "memory_limit_bytes": "integer|nil",
+        "echo_print": "boolean|nil",
+        "expected_incarnation": "integer|nil"
       },
       "entry": "admin-exec",
       "prefix": "options.",
@@ -629,6 +646,38 @@
       },
       "entry": "telnet-debug-load",
       "prefix": "options.",
+      "rows": "params"
+    },
+    "WsModuleCaller": {
+      "fields": {
+        "name": "string",
+        "incarnation": "integer"
+      },
+      "entry": "module-caller",
+      "prefix": "info.",
+      "rows": "returns"
+    },
+    "WsAdminRuntimeInfo": {
+      "fields": {
+        "ws_version": "string",
+        "lua_base": "string",
+        "process_id": "integer",
+        "hot_update_supported": "boolean",
+        "hot_update_mode": "string",
+        "source_map_kind": "string",
+        "profiling_web_supported": "boolean"
+      },
+      "entry": "admin-runtime-info",
+      "prefix": "info.",
+      "rows": "returns"
+    },
+    "WsRestartSourceOptions": {
+      "fields": {
+        "project_root": "string",
+        "build_root": "string|nil"
+      },
+      "entry": "config-restart-sources",
+      "prefix": "",
       "rows": "params"
     }
   },
@@ -2991,6 +3040,71 @@
         ]
       ],
       "documented_signature": "admin.exec_file(instance_name, filename[, options]) -> result"
+    },
+    "module.now_ms": {
+      "module": "module",
+      "entry": "module-now-ms",
+      "params": [],
+      "returns": [
+        [
+          "integer",
+          "milliseconds"
+        ]
+      ],
+      "documented_signature": "module.now_ms() -> milliseconds"
+    },
+    "module.caller": {
+      "module": "module",
+      "entry": "module-caller",
+      "params": [],
+      "returns": [
+        [
+          "WsModuleCaller|nil",
+          "info"
+        ]
+      ],
+      "documented_signature": "module.caller() -> info"
+    },
+    "admin.runtime_info": {
+      "module": "admin",
+      "entry": "admin-runtime-info",
+      "params": [],
+      "returns": [
+        [
+          "WsAdminRuntimeInfo",
+          "info"
+        ]
+      ],
+      "documented_signature": "admin.runtime_info() -> info"
+    },
+    "conf.load_section": {
+      "module": "conf",
+      "entry": "conf-load-section",
+      "params": [
+        [
+          "name",
+          "string"
+        ],
+        [
+          "obj",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "ok"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "integer|nil",
+          "version"
+        ]
+      ],
+      "documented_signature": "conf.load_section(name, obj) -> true, nil, version | false, error"
     }
   }
 }

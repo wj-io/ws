@@ -146,13 +146,15 @@ class DiscoveryTests(unittest.TestCase):
         (self.project / "app/alias.test.ws").symlink_to("one.test.ws")
         self.assertIn("TEST_DISCOVERY_SOURCE", self.outcome(self.run_ws(), 2))
 
-    def test_hidden_sources_follow_compiler_capture_policy(self):
+    def test_hidden_and_dependency_sources_follow_compiler_capture_policy(self):
         self.suite("app/one.test.ws")
         self.write("app/.hidden.test.ws", 'local wrong:integer="bad"\nreturn {}')
         self.write(".hidden/nested.test.ws", 'error("HIDDEN_TEST_EXECUTED")')
+        self.write("app/web/node_modules/dependency/ignored.test.ws", 'error("DEPENDENCY_TEST_EXECUTED")')
         text = self.outcome(self.run_ws())
         self.assertIn("1 passed", text)
         self.assertNotIn("HIDDEN_TEST_EXECUTED", text)
+        self.assertNotIn("DEPENDENCY_TEST_EXECUTED", text)
 
     def test_explicit_manifest_cannot_treat_ordinary_ws_or_its_lua_artifact_as_a_suite(self):
         self.write("app/ordinary.ws", "return {}\n")

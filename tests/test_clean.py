@@ -91,6 +91,33 @@ class CleanBoundaries(unittest.TestCase):
         self.cleaner.clean_all(self.root)
         self.assertTrue(all(path.is_dir() for path in kept))
 
+    def test_restart_cache_requires_the_original_project_marker(self):
+        project = self.root / "applications/chat"
+        cache = project / ".ws-restart/room"
+        cache.mkdir(parents=True)
+        (cache / ".ws-build-root").write_text("WS-BUILD-ROOT 1\n" + str(project) + "\n")
+        (cache / "generated.lua").write_text("return 42")
+        wrong = project / ".ws-restart/unowned"
+        wrong.mkdir()
+        (wrong / ".ws-build-root").write_text("WS-BUILD-ROOT 1\n" + str(wrong.parent) + "\n")
+        kept = wrong / "notes.ws"
+        kept.write_text("authored source")
+        outside = self.cache("outside")
+        (project / ".ws-restart/alias").symlink_to(outside, target_is_directory=True)
+        self.cleaner.clean_all(self.root)
+        self.assertFalse(cache.exists())
+        self.assertEqual(kept.read_text(), "authored source")
+        self.assertTrue((project / ".ws-restart/alias").is_symlink())
+        self.assertTrue((project / ".ws-restart").is_dir())
+
+    def test_empty_restart_container_is_pruned_after_owned_cache_removal(self):
+        project = self.root / "application"
+        cache = project / ".ws-restart/app"
+        cache.mkdir(parents=True)
+        (cache / ".ws-build-root").write_text("WS-BUILD-ROOT 1\n" + str(project) + "\n")
+        self.cleaner.clean_all(self.root)
+        self.assertFalse(cache.parent.exists())
+
     def test_build_leaf_symlinks_are_unlinked_without_touching_targets(self):
         outside = self.root / "external-source"
         outside.mkdir(); sentinel = outside / "main.ws"; sentinel.write_text("source")

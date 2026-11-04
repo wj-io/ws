@@ -225,6 +225,10 @@ static unsigned symbol_for(WsProfiler *p, Coroutine *co, lua_Debug *info) {
     uint64_t key = UINT64_C(14695981039346656037);
     for (const unsigned char *byte = (const unsigned char *)path; *byte; ++byte)
         key = (key ^ *byte) * UINT64_C(1099511628211);
+    /* A restarted VM may keep the same relative file and line while running
+     * different bytes. Never merge its function metrics with the old VM. */
+    for (unsigned i = 0; i < 8; ++i)
+        key = (key ^ (unsigned char)(co->incarnation >> (i * 8))) * UINT64_C(1099511628211);
     if (native) {
         const char *name = info->name ? info->name : "[C]";
         key = (key ^ 0xffu) * UINT64_C(1099511628211);

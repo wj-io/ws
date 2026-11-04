@@ -693,11 +693,17 @@
       "title": "配置默认值与类型化调用",
       "section": "框架规则",
       "status": "limited",
-      "summary": "conf.load 保留已有默认值覆盖语义；配置内容和重载仍在运行时读取与验证。",
+      "summary": "默认值对象按需覆盖，成功文件接受全局分段；跨module读取仍按各自schema转换。",
       "description": [
         "conf.load(filename,obj,section1,sectionobj1,...) 更新已有默认值对象；编译器检查调用结构，实际 INI/YAML 解析、点路径覆盖、类型转换和 shared 发布在运行时完成。",
         "ConfigFile 是框架拥有的 Lua 对象，SDK 暴露 get/reload/watch/publish/close 等方法。显式 F|nil 返回用 is F 缩窄后访问方法。",
-        "外部文件可能在编译后变化，编译器不会把配置值内联到 Lua，也不会证明任意 conf.parse 结果符合业务 record；使用 required/validate 及业务入口检查建立这种保证。"
+        "外部文件可能在编译后变化，编译器不会把配置值内联到 Lua，也不会证明任意 conf.parse 结果符合业务 record；使用 required/validate 及业务入口检查建立这种保证。",
+        "业务conf.load/open与已提交File:reload接受文件全部命名分段到Runtime全局缓存；conf.parse保持纯解析与旧分段注册规则。未绑定INI段、有显式CONF时的未绑定YAML mapping只保留不混入原obj；无CONF的YAML仍是原根映射，同时每个顶层mapping可按大写段名读取。ENV仅展开，不能读取为段。",
+        "conf.load_section(name,obj)不读FS、不走MQ、不yield，以调用时obj当前默认值原地overlay，成功返回true,nil,global_snapshot_version，缺段或ENV为false,CONF_SECTION_NOT_FOUND；已识别缺段、转换或配置预算失败保持obj。这是一次快照，不是live绑定；再次读取用当时obj为默认，原始类型/引号/null信息不受发布者默认值影响，变量在接受文件时冻结。",
+        "同名段按最近成功文件整段优先，不逐字段拼接；同源新代删除段后回退其它文件保留段。close/GC/发布module stop或restart不撤销缓存。源已被其它handle更新时旧File.reload先报CONF_SOURCE_STALE，即使字节相同；no-op reload不重新发布/提升版本，force成功才重提。普通解析、校验、CAS和提交前准备失败保留File/obj/cache/shared CAS全部旧值。",
+        "File.status.source_version和global_version表示该句柄最后接受的源代及全局提交序号，无registry为nil；原version与reload第二返回值仍是shared DataVersion。业务File接受后可直接watch，无需显式shared.publish；NULLregistry兼容内部工厂继续旧前提。",
+        "原数据由Runtime registry及每来源稳定有预算Lua控制状态持有，不复制全文件到每个VM、不跨VM共享业务table指针；只对defaults/result做有限codec传输。缓存128来源/每源1024段、每源64MiB/总256MiB，wire16MiB+100000节点/48层，control每操作20000000指令/1000ms；原4MiB/100000节点/32层配置限制仍适用。",
+        "根conf_files plain稠密数组最多128项，先于CLI重复--conf（最多128项）逐文件接受，发生在任何module VM前；相对CONFIG实际目录，无CONFIG时cwd，失败终止启动，不自动watch。普通文件接受是用户选择的ambient配置写作用域，所有module可读取包括token等字段，不声称秘密隔离。"
       ],
       "examples": [
         {
@@ -705,10 +711,19 @@
           "language": "ws",
           "code": "local conf = require(\"ws.conf\")\nlocal type T = require(\"ws.types\")\nreturn {init=function()\n   local defaults: table = {server={port=8000}}\n   local ok, err = conf.load(\"app.yaml\", defaults)\n   assert(ok, err)\n   local file, why = conf.open(\"app.yaml\", {format=\"yaml\"})\n   if file is T.WsConfigFile then\n      print(file:get(\"server\", \"port\"))\n      file:close()\n   else\n      error(why)\n   end\nend}",
           "expect": "pass"
+        },
+        {
+          "title": "WS：以当前VM默认值读取预载全局段",
+          "language": "ws",
+          "code": "local conf=require(\"ws.conf\")\nreturn {init=function()\n local options: {string:any} = {port=2323,max_clients=4}\n local ok,err,version=conf.load_section(\"telnet_debug\",options)\n assert(ok,err)\n print(options.port,version)\nend}",
+          "expect": "pass"
         }
       ],
       "notes": [
-        "schema、只读数据和配置版本仍属于运行时边界；类型断言不能验证外部输入。"
+        "schema、只读数据和配置版本仍属于运行时边界；类型断言不能验证外部输入。",
+        "load_section返回元组不具备跨返回值的完整静态判别；缓存版本只用于快照诊断，不使table变只读或实时更新，类型断言不能验证外部配置。",
+        "仅有界、可信的内部原子提交/回滚暂停GC和Lua hooks；读取、解析、转换、用户validate及候选准备照常受预算约束。完成后恢复原GC状态及精确hook倒计数，反复提交不能重置指令预算。",
+        "外部admin/script预算hook可能在整笔事务提交、hooks恢复后才报错；外层脚本报错或pcall失败不能证明配置未更新。核对当前对象、File状态和缓存版本，不把完整提交后的预算中断当作未发生副作用。"
       ],
       "sources": []
     },
@@ -936,19 +951,22 @@
       "status": "implemented",
       "summary": "通过启动参数或module.load启用系统终端，直接在指定module的VM中执行WS代码。",
       "description": [
-        "ws --mod telnet_debug使用默认参数启动内置终端，也接受完整名称ws.telnet_debug；可随业务CONFIG.ws启动，省略配置时独立运行。默认监听127.0.0.1:2323，重复名称与别名复用同一单例。完整启动参数见“运行与启动”章节。",
+        "ws --mod telnet_debug使用默认参数启动内置终端，也接受完整名称ws.telnet_debug；可随业务CONFIG.ws启动，省略配置时独立运行。默认监听127.0.0.1:32323，重复名称与别名复用同一单例。完整启动参数见“运行与启动”章节。",
         "真实内置ws.telnet_debug由框架根据固定部署来源自动取得ws.admin权限，应用无需重复配置admin_modules；业务代码仅声明同名或修改package.wd不会取得系统身份。自定义管理module仍可通过admin_modules精确授权。",
-        "需要定制端口等参数时，在应用managed任务中调用module.load(\"ws.telnet_debug\", {args=...})；调用返回时终端已READY。port=0可让系统选择空闲端口。CLI --mod使用默认参数，不用于传递终端args。",
+        "定制参数可在managed任务module.load(\"ws.telnet_debug\",{args=...})；优先级内置默认 < load args < 全局[telnet_debug]。CLI --mod不提供args，但同样在init读取已接受全局段；缺段沿默认/args，非法值失败。已运行监听/token不随cache自动切换，restart按最新cache和原args重合并。",
         "监听成功后输出日志名telnet_debug、级别info的启动记录，message为telnet_debug listening，host和port记录实际绑定结果，port=0时显示系统分配后的端口。绑定失败不输出成功记录；日志继续遵守等级过滤与输出路由。",
         "Telnet内使用exec INSTANCE -- SOURCE输入单行WS源码，或exec INSTANCE进入多行输入，以.end执行、.abort取消；不需要脚本文件或admin_script_root。INSTANCE使用list列出的精确实例名。独立启动时可选择ws.telnet_debug本身；业务进程中可选择app、room#7等实例。",
         "源码在目标VM的独立managed任务中检查和执行，可通过print查看输出、访问该VM的全局状态，以及调用module.call/sleep等协程API。目标VM的原有导入权限继续生效，不继承终端的管理权限，也不会自动取得已有函数的local/upvalue。",
-        "部署需保留ws旁的../modules/ws/telnet_debug/current及完整构建代，WS实现未嵌入可执行文件。无配置启动不捕获调用cwd中的业务源码，统计默认关闭，按需通过stats on/off启停。"
+        "部署需保留ws旁的../modules/ws/telnet_debug/current及完整构建代，WS实现未嵌入可执行文件。无配置启动不捕获调用cwd中的业务源码，统计默认关闭，按需通过stats on/off启停。",
+        "help列出命令用途与语法，help COMMAND查看详细参数、子命令、默认值、前提、结果语义和示例；例如help log、help exec、help restart。未认证只开放help/auth/quit主题，帮助查询不会执行命令或显示真实token。",
+        "conf_files/--conf可在所有module前预载Telnet段；全局段所有module可读（包括token），无按module秘密隔离。业务conf.open/load/reload可更新缓存，但更改监听需显式restart。",
+        "module.load也接受真实系统catalog的短别名telnet_debug、http_debug、http_server，在定义/实例查找前原子归一为ws.telnet_debug、ws.http_debug、ws.http_server；随后仍核对固定可信来源和catalog模式，短名不是业务搜索根或授权绕过。未知短业务名仍INVALID_EXTENSION_NAME，普通目录module继续用c./ws.前缀。"
       ],
       "examples": [
         {
           "title": "不带配置文件，以默认参数启动",
           "language": "sh",
-          "code": "make native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 2323"
+          "code": "make native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 32323"
         },
         {
           "title": "随业务配置启动终端",
@@ -974,13 +992,30 @@
         {
           "title": "监听成功的日志字段示意",
           "language": "text",
-          "code": "[info] [telnet_debug] module=ws.telnet_debug ... message=\"telnet_debug listening\" host=\"127.0.0.1\" port=2323"
+          "code": "[info] [telnet_debug] module=ws.telnet_debug ... message=\"telnet_debug listening\" host=\"127.0.0.1\" port=32323"
+        },
+        {
+          "title": "终端帮助导航",
+          "language": "text",
+          "code": "help\nhelp log\nhelp exec\nhelp restart\nhelp help"
+        },
+        {
+          "title": "启动前预载全局Telnet段",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --conf app.ini --mod telnet_debug\n# app.ini内的[telnet_debug]端口等覆盖默认/load args，启动后更新需restart。"
+        },
+        {
+          "title": "系统短别名加载仍返回canonical单例名称",
+          "language": "ws",
+          "code": "local m=require(\"ws.module\")\nreturn {init=function()\n local name=m.load(\"telnet_debug\",{args={port=0}})\n assert(name==\"ws.telnet_debug\")\nend}",
+          "expect": "pass"
         }
       ],
       "notes": [
         "业务实例示例中的app需替换为当前list列出的真实实例名；exec会影响目标VM的状态，执行失败不会回滚已发生的状态修改或外部副作用。",
         "此处终端输入是管理命令，不是普通.ws文件的顶层语法；管理执行使用有预算的内部动态profile，具体类型与来源映射范围见“目标VM中的WS管理脚本”。",
-        "execfile作为可选兼容入口保留；admin_script_root只影响从文件读取的路径，不是直接exec的前置条件。"
+        "execfile作为可选兼容入口保留；admin_script_root只影响从文件读取的路径，不是直接exec的前置条件。",
+        "每次实际module.load失败（包括被pcall恢复及READY等待TIMEOUT）由框架记录日志名ws.module的ERROR：operation=module.load、phase=load、target和安全code，并带调用方module/任务/incarnation上下文。日志不输出raw args、原始错误文本、脚本源码或token；失败日志不增加Runtime.errors、不改变原异常或超时仅结束等待的副作用语义。日志写入失败采用已有有界stderr兜底；正常筛选仍遵守日志配置。"
       ],
       "sources": []
     },
@@ -997,7 +1032,9 @@
         "内部ws-admin-dynamic-0.1 profile不向普通check/build开放。保留WS词法、类型标注和默认初始化；未知目标global及项目require结果保守为动态，已知SDK参数类型/数量和显式类型冲突仍检查。不能把这称为production完整类型保证或严格非空。",
         "脚本通过内存封存编译，不执行编译期import、不读取当前磁盘业务实现、不发布generation。运行时建立managed Task，允许module.call/sleep/NIO按框架规则等待；不自动访问已有函数的local/upvalue。",
         "原始WS字节、Lua哈希、行与binding映射作为独立附件保留到VM关闭；保存到全局的新闭包后续仍可正确映射。附件每VM有64条/4MiB上限，不覆盖原业务capture。",
-        "统计默认关闭，执行脚本时才启用该次预算和临时allocator包装。只有stats on才开启额外CPU计时与按需内存指标；这两个开关与管理权限分开。"
+        "统计默认关闭，执行脚本时才启用该次预算和临时allocator包装。只有stats on才开启额外CPU计时与按需内存指标；这两个开关与管理权限分开。",
+        "HTTP工作台的options.echo_print默认true，print同时作为有界页面output和尽力回显到WS进程stdout；设false仅关闭stdout回显。原生admin.exec/exec_file默认false，不能因Web默认值改变所有管理调用。回显只使用捕获预算内的新print字节，不额外输出返回值、不经过ws.log路由，stdout满/关闭/错误不改变脚本捕获或成功状态。",
+        "Web提交可携带顶层expected_incarnation正安全整数；原生入口原子校验并绑定目标VM世代，避免同名重启后执行到新VM。换代返回HTTP409/ADMIN_INSTANCE_CHANGED且uncertain=false；NO_INSTANCE/MODULE_NOT_READY/INSTANCE_ACTION_BUSY同样明确本次未执行。浏览器全部module模式为每个快照目标分别设置预期世代。"
       ],
       "examples": [
         {
@@ -1117,8 +1154,8 @@
       "description": [
         "在仓库执行make install，先完成本机native构建，再把ws、运行库及C/WS具名module安装到默认$(HOME)/.local前缀。入口为~/.local/bin/ws，运行时位于~/.local/share/ws。默认make/build仍只生成开发产物，不执行安装。",
         "编译器和框架SDK已嵌入可执行文件，安装后的ws check/build/run/test等命令无需依赖源码仓库中的外置SDK。外置声明、stubs、HTML和VSIX不随运行时安装；WS项目、配置与cwd由应用自身指定。",
-        "PREFIX/share/ws/releases/<VERSION>-<platform>-<包摘要前16位>保存独立发布槽，current相对链接选择完整发布。PREFIX/bin/ws链接到share/ws/launcher，由launcher固定发布槽的绝对路径后exec其中的bin/ws，保持参数、cwd和进程信号；升级原子切换current，旧发布槽保留。",
-        "安装前校验源码VERSION、构建信息与二进制一致性，只更新安全的受管理安装，不覆盖未知文件或目录。默认安装不链接回源码/build，清理项目生成物不影响默认安装。",
+        "用户版本入口统一为PREFIX/share/ws/releases/<VERSION>，不追加平台或哈希；它相对链接到内部隐藏的../.builds/<digest>不可变快照，current相对链接到releases/<VERSION>。PREFIX/bin/ws链接到share/ws/launcher，由launcher固定物理快照的绝对路径后exec其中的bin/ws，保持参数、cwd和进程信号。",
+        "安装前校验源码VERSION、构建信息与二进制一致性，平台和内容身份保留在清单中，内容摘要也用于内部隐藏快照目录。同版本重装可原子更新版本入口并切换current，旧快照继续保留；此前受管理的长目录名安装也不自动删除。只更新安全的受管理安装，不覆盖未知内容。默认安装不链接回源码/build，清理项目生成物不影响默认安装。",
         "PREFIX可改为其它安装前缀，BUILD仍按本机精确目录覆盖。安装器不修改shell配置；如PREFIX/bin不在PATH，按提示加入该目录，VSCode也应继承相同PATH或显式配置wsLanguage.compilerPath。"
       ],
       "examples": [
@@ -1138,6 +1175,224 @@
         "完整安装参数和错误行为见API手册的make install条目。"
       ],
       "sources": []
+    },
+    {
+      "id": "language-module-restart",
+      "title": "后台源码重启与原启动参数",
+      "section": "运行时与部署",
+      "status": "implemented",
+      "summary": "运行中直接请求精确实例重启：先准备新来源，成功后新VM按原参数初始化；状态与旧协程不保留。",
+      "signature": "module.restart(instance_name) → instance_name（仅接纳）；restart_sources[定义名]={project_root,build_root?}",
+      "description": [
+        "可对READY、STARTING、QUIESCING、CLOSED或FAILED实例直接restart，无需先stop；LOADING/原生closing拒绝。每Runtime最多一个后台源码准备任务，同实例重复RESTART_PENDING，其它准备占位RESTART_BUSY。当前实例可在底层API中请求自身重启，由调度器安全边界提交；Web后台仍保护自身，不开放页面自停/自重启。",
+        "接纳后restart_pending=true，旧READY在准备期间继续处理业务，state/incarnation仍为旧值。后台只捕获和检查/编译候选，不执行入口；失败清pending、记录最多2047字节restart_error并保留旧VM。成功才安全关闭旧VM与旧任务/MQ/RPC/net，创建新VM和新incarnation，以保存的原实例startup_args重新init，name/#id保持。",
+        "restart_sources只在可信启动配置中按定义名登记，最多128项，project_root必需、build_root可选，启动时按配置目录保存绝对选择路径，后台准备时解析真实项目根；缺省输出project_root/.ws-restart/<定义名>。只编译原entry_script普通.ws（普通目录WS为main.ws），server生产profile，独立缓存并按报告build_id固定代，不覆盖共享生产output。拒系统catalog保留名、c.及已知native定义，不能借配置替换内置管理代码或C库。",
+        "重启缓存按真实路径隔离：不同定义不能共用同一真实build_root，缓存根不能等于或包含进程初始source_root/各Definition.source_root，不能位于内置系统catalog内部或包含其目录；项目输入/输出所有权继续由编译器检查。隔离冲突在后台以RESTART_CACHE_CONFLICT报告，不可解析的缓存路径或末级符号链接以RESTART_CACHE_PATH报告，旧VM保留，不改配置或已有发布current。",
+        "未登记源码项目时，刷新保存的原source_root或catalog/current并加载最新已发布Lua/WS构建代；不从WSMP1/display路径、manifest中的原始根或HTTP请求推导读取权限。编译和loader继续检查package.wd的module/public边界，不读取别的VM堆，不继承管理调用者权限。",
+        "pending覆盖自动退避、后台准备、切换和新init的STARTING；进入READY或FAILED后结束，成功清错。新init失败已关闭旧VM，不承诺回滚初始化副作用；stop取消未提交准备会立即清pending并记录RESTART_CANCELLED，后台编译只丢结果而不能强制中断。",
+        "auto_restart仍遵守原退避/次数，但同样使用新来源。C动态库保持驻留，只重建原生实例；WS测试框架保持原捕获身份及profile限制。共享数据最后发布值不因重启隐式清空。完整保状态热更新继续未实现，不将重启、重新init或取消旧协程描述为热更新。",
+        "入口可提供shutdown(reason)关闭回调，默认导出名shutdown，可用shutdown_export更改。shutdown_timeout_ms默认5000ms、范围1..60000；字段来自定义或首次module.load，不能后续改写定义。候选准备成功才在旧VM/旧源码捕获中执行回调，旧VM完整关闭后新init才开始。",
+        "回调在QUIESCING中是独立managed task，可以sleep/call其它module，不能继续接纳新业务。正常回调完成后取消剩余旧任务并清理全部资源；回调报错/超时同样强制关闭并继续新init。shutdown_pending表示回调未结束；shutdown_error保留上一关闭错误，下一次关闭开始清空，新READY仍可保留警告。没有shutdown的普通stop继续兼容排空；fatal/OOM/初始化失败/进程销毁不调用不可靠业务回调。",
+        "相关失败都以日志名ws.module的error级记录，包含精确module、编号、旧/新incarnation和阶段；遵守日志配置，日志自身失败有stderr兜底。callback返回值忽略；纯Lua执行和协程等待受回调预算限制，阻塞C调用与finalizer不能安全抢占。"
+      ],
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "精确实例名，不按裸组负载均衡；多例使用#id。返回名称仅表示接纳，不等待编译/初始化完成。"
+        },
+        {
+          "name": "restart_sources",
+          "type": "可信配置map",
+          "required": false,
+          "default": "{}（刷新已发布来源）",
+          "description": "最多128个定义名→project_root/build_root映射，不是restart或HTTP参数；project_root存在，build_root缺省项目/.ws-restart/定义名。"
+        },
+        {
+          "name": "status.restart_pending / restart_error",
+          "type": "boolean / string|nil",
+          "required": false,
+          "default": "false / nil",
+          "description": "以module.status/admin.status查询；失败文本最多2047字节。结合state及incarnation判断完成，原READY不表示已切换。"
+        },
+        {
+          "name": "shutdown_export / shutdown_timeout_ms",
+          "type": "string / integer 1..60000",
+          "required": false,
+          "default": "shutdown / 5000ms",
+          "description": "定义或首次load的关闭函数名与等待预算；回调接收stop/restart。"
+        },
+        {
+          "name": "status.shutdown_pending / shutdown_error",
+          "type": "boolean / string|nil",
+          "required": false,
+          "default": "false / nil",
+          "description": "关闭回调状态与最多2047字节独立诊断；成功新READY不清掉上一关闭警告。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "RESTART_PENDING / RESTART_BUSY / MODULE_BUSY",
+          "description": "重启尚未结束、准备槽占用或目标正LOADING/closing，登记失败。"
+        },
+        {
+          "code": "restart_error",
+          "description": "异步来源/编译/新init错误或RESTART_CANCELLED；准备失败保留旧VM，新init失败不能回滚旧状态。"
+        },
+        {
+          "code": "restart_error=RESTART_CACHE_CONFLICT",
+          "description": "重启缓存真实路径与其它定义缓存、初始发布来源或项目输入冲突，后台准备失败并保留旧VM；不是修改启动配置或已完成代码切换。"
+        },
+        {
+          "code": "SHUTDOWN_TIMEOUT / shutdown callback error",
+          "description": "写shutdown_error和ws.module日志，强制关闭旧VM及资源后仍启动新实例；不让新init与旧关闭重叠。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "WS：向已运行实例提交重启",
+          "language": "ws",
+          "code": "local m=require(\"ws.module\")\nlocal type T=require(\"ws.types\")\nreturn {init=function()\n local name=m.restart(\"room#17\")\n local info=m.status(name)\n if info is T.WsModuleStatus then print(info.restart_pending,info.restart_error) end\nend}",
+          "expect": "pass"
+        },
+        {
+          "title": "可信runtime.ws配置片段：原项目可重新编译",
+          "language": "text",
+          "code": "restart_sources={\n room={project_root=\"modules\",build_root=\"../../build/restart/room\"},\n}\n-- 插入runtime.ws根table；原定义entry_script=\"room/main.ws\"。\n-- 不提供映射时先ws build发布，再restart刷新原current。"
+        },
+        {
+          "title": "WS：旧VM的异步关闭清理",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local m=require(\"ws.module\")\nlocal log=require(\"ws.log\")\nlocal function shutdown(reason:string)\n log.info(\"app\",\"shutdown_reason\",reason)\n m.sleep(10) -- 可等待清理，受shutdown_timeout_ms预算约束\nend\nreturn {shutdown=shutdown}"
+        }
+      ],
+      "notes": [
+        "每实例实际启动参数由框架保存；业务对Lua参数table的修改及磁盘配置修改不会自动成为重启参数。",
+        "源码刷新仅作用于指定实例，其它VM继续使用自己的不可变capture；准备/编译失败不先中断仍READY的业务。"
+      ],
+      "sources": [
+        "../api/index.html#module-restart",
+        "../api/index.html#config-restart-sources"
+      ]
+    },
+    {
+      "id": "language-http-debug",
+      "title": "HTTP 组件与 React 调试后台",
+      "section": "运行时与部署",
+      "status": "implemented",
+      "summary": "业务使用同VM HTTP组件；管理界面覆盖实例、日志、统计和按精确世代的单/全部VM执行WS代码。",
+      "description": [
+        "ws --mod http_debug在没有已接受http_debug段时可按默认值启动http://127.0.0.1:32324；也可module.load(\"ws.http_debug\",{args={port=8081}})。全局段高于显式args。启动日志输出实际端口，默认统计关闭。",
+        "ws.http是基础类库组件，http.listen(options,handler)在当前module VM内监听并直接调用handler，无强制MQ跳转；可创建多个listener。ws.http_server仅是可选的多例MQ适配module，将固定路由转发到其他业务module。",
+        "React资源离线封存在module构建代；默认make不运行npm或访问网络。修改前端后执行make web-debug更新受哈希验证的dist及assets.ws；运行环境不需要Node。",
+        "JSON类库require(\"json\")注册为真实lualib；编译器/SDK/VSIX自动包含json.wd，不以声明代替运行实现。",
+        "ws.http_debug直接用ws.http基础组件在自己的VM处理HTTP，私有回调不对MQ开放；可信系统来源自动获得ws.admin，不授予其他业务module权限。",
+        "WS工作台可选择单个精确实例或“全部 module（当前 READY 实例）”。全部执行在点击时封存已加载列表的name/incarnation/state快照，包含系统、C、单例及多例的每个实例；只对READY目标各发送一次原有/exec或/exec-file请求，非READY列为跳过，不提供新的bulk HTTP端点。",
+        "单/全部模式都将快照incarnation作为请求顶层expected_incarnation传入原生执行入口。世代不匹配时HTTP409/ADMIN_INSTANCE_CHANGED且error.uncertain=false，目标不存在、不就绪或生命周期忙也明确未执行；不会在Web层仅预查后执行到同名新VM。",
+        "HTTP options.echo_print默认true，工作台“同时将 print 输出到进程终端”默认勾选；有界print捕获仍在页面显示，并尽力写WS进程stdout。设false只关闭终端回显。原生admin.exec默认false；回显不额外输出返回值、不经过ws.log，stdout错误/满/关闭不影响捕获或脚本结果。多个VM的终端输出可能交错，页面按目标分别展示。",
+        "全部执行最多4并发，单目标失败继续其它目标。时间、指令和内存仍是每VM独立预算；批次文本输出总预算1MiB。N为快照READY数，每目标max_output_bytes=min(用户设定,max(1024,floor(1048576/N)))；N=0不发请求。当前实例列表最多1000项。页面保留的output/values/error文本也总计限1MiB，按UTF-8边界截断，逐实例显示结果/错误/跳过/未知。",
+        "点击“停止调度”、离开工作台或卸载页面只停止未开始目标并结束浏览器等待；在途目标标为结果未知，服务器任务和副作用可能继续，不回滚已完成目标。所有POST均不自动重试，整批不是事务或跨module一致性快照。",
+        "Module页面允许直接重启运行中实例；请求仅接纳后台准备，准备时旧READY继续工作，结合restart_pending/restart_error和incarnation追踪切换。失败准备保留旧VM，成功后按原实例args新建VM；新init失败无法回滚。start仍是单例定义操作，当前后台不能通过页面自停/自重启。",
+        "完整热更新与Web profiler适配当前均未实现，页面如实显示；hot-update接口返回501，不用重启冒充热更新。",
+        "每次init先建立host=127.0.0.1、port=32324、max_clients=32、allowed_hosts空数组、token=nil的默认值，复制原load args，再用conf.load_section(\"http_debug\",对象)读取当前Runtime全局段，最后严格configured校验并bind；优先级为默认值 < load args < [http_debug]。CLI --mod没有module参数，但同样读取全局段。",
+        "只有CONF_SECTION_NOT_FOUND可忽略并沿用默认值/原args；其它读取错误、未知字段、非法类型/范围或Host/token安全检查失败均拒绝启动。仅init读取一次，文件reload或后续缓存更新不会在线修改监听地址、端口、token或allowed_hosts；对已READY单例重复load不重新初始化。restart保留最初原args并重新读取最新缓存；段不存在时回到原args/default，若其它文件仍有同名段则按缓存整段回退规则选择。",
+        "启动根conf_files和可重复--conf在任何module前预载，根列表先于CLI列表；相对CONFIG目录，无CONFIG时cwd。业务conf.load/open及已提交File:reload也会发布全局来源，须在本module init前成功接受。读段本身无文件I/O、MQ或yield，返回本VM快照；所有module可读取缓存字段，包括token，不提供秘密隔离。",
+        "应用也可module.load(\"http_debug\")，归一为同一可信ws.http_debug单例并返回全名；http_server/telnet_debug同样只按真实系统catalog归一。普通业务未知短名仍报INVALID_EXTENSION_NAME。",
+        "Module总览右侧第4张“CPU / 内存采集”卡提供显眼的“开启采集/停止采集”文字按钮，列表上方也有同功能引导条。按钮切换当前进程全部module的资源统计；默认关闭，打开页面不自动开启。未开启先显示引导，开启后CPU须至少两个有效样本才能形成区间，隐藏页面只暂停浏览器轮询，不自动关闭已开启统计。",
+        "前端实际操作、请求与执行失败进入持久错误弹窗，显示操作、可用目标实例、错误code/message、HTTP状态与uncertain；这些是页面诊断信息，不是新增HTTP错误返回字段。轮询、成功操作、登录成功、页面切换或定时器都不清除；只通过“关闭错误”×、“关闭此错误（下一项）”或Escape关闭当前项，点遮罩不关闭，并可复制错误详情。未知结果/脚本失败仍提示副作用可能发生，POST不自动重试。"
+      ],
+      "signature": "ws --mod http_debug [CONFIG.ws]；ws.http.listen(options,handler) → 本VM handler；WS工作台 → 每实例带expected_incarnation的POST",
+      "params": [
+        {
+          "name": "expected_incarnation",
+          "type": "integer|nil",
+          "required": false,
+          "default": "HTTP省略时按原生入口绑定的当前世代",
+          "description": "/exec与/exec-file请求body的顶层可选字段，1..9007199254740991；工作台单/全部执行均携带目标快照世代，由原生入口原子校验。"
+        },
+        {
+          "name": "options.echo_print",
+          "type": "boolean",
+          "required": false,
+          "default": "HTTP true；原生admin接口 false",
+          "description": "同时回显预算内安全print至进程stdout；false仍返回页面output，不改变日志配置，不额外输出返回值。"
+        },
+        {
+          "name": "全部module并发/文本总额",
+          "type": "UI固定限制",
+          "required": false,
+          "default": "4 / 1048576字节",
+          "description": "按点击时READY数量分配每实例输出预算，非READY跳过，逐实例结果显示；不是可发送给服务端的bulk参数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "HTTP409 / ADMIN_INSTANCE_CHANGED / NO_INSTANCE / MODULE_NOT_READY / INSTANCE_ACTION_BUSY",
+          "description": "目标世代或生命周期前提不符，uncertain=false，明确本次脚本未执行；批次继续其它目标。"
+        },
+        {
+          "code": "超时 / 结果未知 / 停止调度",
+          "description": "已提交的脚本可能继续并产生副作用，停止浏览器等待不等于服务器取消；POST不自动重试。"
+        }
+      ],
+      "notes": [
+        "执行编辑器提交的是源码，直接在选定module VM中执行；系统/C目标保持自身权限，没有WS入口的C module只能导入内置API与登记类库。错误与超时不回滚已发生的副作用。",
+        "远程bind必须配置至少16字节token；默认回环可不配置，Host/Origin与自定义请求头仍须通过。",
+        "Web统计曲线最多保存120点，CPU基线跨统计代或VM世代时失效；停止、重启与热更新分别描述。",
+        "allowed_hosts要求plain稠密字符串数组，每项1..255字节、最多32项。空默认数组下，INI单项allowed_hosts=debug.example.test或空值不能自动推断为数组，会在配置转换阶段失败；逗号分隔多项可用，已有非空args数组时单项也可按默认元素类型转换。为保持用法一致，推荐YAML显式sequence，即使只有一项也用列表；YAML allowed_hosts: []可清空来自args的列表。",
+        "token始终应显式写为字符串：INI token=\"000123\"保留前导零；无原args.token时未加引号的纯数字会自动推为number并被严格校验拒绝，YAML也建议加引号。YAML null沿conf既有语义删除合并键，随后configured回到框架该字段默认值，而不是回原args：host/port恢复127.0.0.1/32324，token无、allowed_hosts空数组；最终非回环强token安全检查仍适用。",
+        "错误队列最多32项，重复轮询错误合并计数，超过容量明确显示计数提示而非无限保存详情；Tab在弹窗内循环焦点。纯浏览器失败仅向console.error写固定安全metadata，没有额外服务端上报端点或服务端日志保证。",
+        "HTTP后台实际失败通过日志名http_debug的ERROR记录event=operation_failed，覆盖HTTP请求拒绝/异常、WS执行结果失败、日志操作结果失败、响应编码超限、MQ伪调用拒绝，以及后续状态查询观察到的module/restart/shutdown错误；HTTP200也可能包含执行或观察失败。记录只包含固定方法/路由/阶段/安全错误码、合法目标和世代、status/uncertain及常量summary，不复制原始错误、headers/query/body/token/source/args或业务输出/返回值。",
+        "生命周期错误按精确实例、incarnation、阶段和错误是否存在去重；同世代同阶段错误持续存在不反复输出，消失后重现可再记。观察缓存最多1024项，每次/state清除已消失实例；后台准备请求接纳成功不当场伪记失败，后续观察实际状态。",
+        "HTTP module中的日志调用受保护且best effort，遵守既有筛选/目的地；日志抛错、nil,error或被过滤不改变原HTTP/脚本结果，也不print、不递归日志或重执行业务。WS没有公开安全stderr接口，此层不宣称有stderr兜底；框架module.load自己的ws.module日志边界另行处理。"
+      ],
+      "examples": [
+        {
+          "title": "启动后按需加载Web后台",
+          "language": "ws",
+          "code": "local m=require(\"ws.module\")\nreturn {init=function()\n   m.load(\"ws.http_debug\",{args={host=\"127.0.0.1\",port=8081}})\nend}",
+          "expect": "pass"
+        },
+        {
+          "title": "在全部READY实例执行同一段WS源码（工作台操作，不是业务文件）",
+          "language": "text",
+          "code": "WS工作台 → 目标实例：全部 module（当前 READY 实例）\nlocal m=require(\"ws.module\")\nprint(\"当前实例\",m.self())\nreturn m.self()\n\n保留终端print勾选 → 全部执行\n需要停止剩余调度时点击“停止调度”；在途目标显示结果未知。"
+        },
+        {
+          "title": "debug.yaml：HTTP启动参数及显式sequence",
+          "language": "yaml",
+          "code": "http_debug:\n  host: \"127.0.0.1\"\n  port: 8081\n  max_clients: 16\n  token: \"replace-this-debug-token\"\n  allowed_hosts:\n    - \"debug.example.test\""
+        },
+        {
+          "title": "debug.ini：不把单项文本误作数组",
+          "language": "ini",
+          "code": "[http_debug]\nhost=127.0.0.1\nport=8081\nmax_clients=16\ntoken=\"replace-this-debug-token\"\n# 省略allowed_hosts，保持默认空数组；需要列表时优先YAML。"
+        },
+        {
+          "title": "先预载段再启动Web后台",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --conf debug.yaml --mod http_debug\n# 浏览器访问 http://127.0.0.1:8081，输入示例令牌。\n# 也可改用 --conf debug.ini；两者择一。"
+        },
+        {
+          "title": "WS运行配置：声明预载文件（随后ws --mod http_debug runtime.ws）",
+          "language": "ws",
+          "code": "-- runtime.ws；debug.yaml位于该配置文件目录。\nreturn {\n   conf_files={\"debug.yaml\"},\n   modules={},\n   start={},\n}\n-- 启动：ws --mod http_debug runtime.ws",
+          "expect": "pass"
+        },
+        {
+          "title": "WS业务启动任务：全局段覆盖load args",
+          "language": "ws",
+          "code": "local module=require(\"ws.module\")\nlocal conf=require(\"ws.conf\")\nreturn {init=function()\n   local defaults: {string:any} = {}\n   local ok,err=conf.load(\"debug.yaml\",defaults)\n   assert(ok,err)\n   -- 文件段port=8081高于本次args.port=8082。\n   module.load(\"ws.http_debug\",{args={port=8082}})\nend}",
+          "expect": "pass"
+        }
+      ],
+      "sources": [
+        "../../modules/ws/http_debug/main.ws",
+        "../../modules/ws/http_server/main.ws",
+        "../../modules/ws/http_debug/web/src/app.jsx"
+      ]
     }
   ]
 }

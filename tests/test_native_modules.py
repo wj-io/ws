@@ -124,18 +124,23 @@ return {init=function()
  for _=1,200 do local s=m.status(target);if s.state=="READY" and s.incarnation~=old then break end;m.sleep(2) end
  assert(m.status(target).incarnation~=old and m.call(target,"lua","get")==4)
  assert(m.stop(target));for _=1,100 do if m.status(target).state=="CLOSED" then break end;m.sleep(2) end
- assert(m.restart(target)==target);m.sleep(5);assert(m.call(target,"lua","get")==4)
+ local previous=m.status(target).incarnation
+ assert(m.restart(target)==target)
+ for _=1,1000 do local state=m.status(target);if state.state=="READY" and state.incarnation~=previous and not state.restart_pending then break end;assert(not state.restart_error,state.restart_error);m.sleep(2) end
+ assert(m.call(target,"lua","get")==4)
  print("NATIVE_CASE_OK")
 end}''')
 
     def test_load_timeout_does_not_replay_initialization(self):
-        self.run_ws('''local m=require "ws.module"
+        output = self.run_ws('''local m=require "ws.module"
 return {init=function()
  local ok,e=pcall(m.load,"c.counter",{timeout_ms=5,args={initial=77,delay_ms=40}})
  assert(not ok and tostring(e):find("TIMEOUT"),e)
  m.sleep(60);local target=m.load("c.counter")
  assert(m.call(target,"lua","get")==77);print("NATIVE_CASE_OK")
 end}''')
+        self.assertIn('phase="load"', output)
+        self.assertIn('code="TIMEOUT"', output)
 
     def test_load_dependency_cycle_is_diagnosed(self):
         self.ws_module("a", 'local m=require "ws.module"\nreturn {init=function() m.load("ws.b") end}\n')
@@ -200,6 +205,30 @@ return {init=function()
  local target=m.load("c.counter");assert(m.call(target,"lua","get")==0)
  print("NATIVE_CASE_OK")
 end}''')
+
+    def test_caught_load_failures_reach_named_logger_without_leaking_arguments(self):
+        logfile = self.directory / "module-failures.log"
+        self.run_ws('''local m=require("ws.module")
+local log=require("ws.log")
+return {init=function()
+ log.set_output("ws.module",{type="file",filename=LOGFILE,interval="none",max_bytes=0})
+ local ok,e=pcall(m.load,"counter");assert(not ok and tostring(e):find("INVALID_EXTENSION_NAME",1,true))
+ ok,e=pcall(m.load,"ws.missing_catalog_entry");assert(not ok and tostring(e):find("EXTENSION_NOT_FOUND",1,true))
+ ok,e=pcall(m.load,"c.counter",{PRIVATE_OPTION_SECRET="PRIVATE_VALUE_SECRET"})
+ assert(not ok and tostring(e):find("INVALID_LOAD_OPTIONS",1,true))
+ local name=m.load("c.counter",{args={initial=17}})
+ assert(m.call(name,"lua","get")==17)
+ print("NATIVE_CASE_OK")
+end}'''.replace("LOGFILE", json.dumps(str(logfile))))
+        output = logfile.read_text()
+        self.assertEqual(output.count('phase="load"'), 3, output)
+        for code in ("INVALID_EXTENSION_NAME", "EXTENSION_NOT_FOUND", "INVALID_LOAD_OPTIONS"):
+            self.assertIn('code="' + code + '"', output)
+        self.assertIn('operation="module.load"', output)
+        self.assertIn('target="ws.missing_catalog_entry"', output)
+        self.assertIn('module="app"', output)
+        self.assertNotIn("PRIVATE_OPTION_SECRET", output)
+        self.assertNotIn("PRIVATE_VALUE_SECRET", output)
 
     def test_export_is_idempotent_and_preserves_stale_or_unrelated_files(self):
         output = self.directory / "contract"

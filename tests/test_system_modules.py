@@ -33,10 +33,10 @@ class SystemModules(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                probe.bind(("127.0.0.1", 2323))
+                probe.bind(("127.0.0.1", 32323))
             except OSError as error:
                 if error.errno == errno.EADDRINUSE:
-                    self.skipTest("the user's loopback port 2323 is already in use")
+                    self.skipTest("the user's loopback port 32323 is already in use")
                 raise
 
     def configuration(self, reserved_name=None):
@@ -91,8 +91,8 @@ end,dispatch=function() return "pong" end}
                 continue
             address = telnet.listening_address(line)
             if address is not None:
-                self.assertEqual(address, ("127.0.0.1", 2323))
-                client = telnet.Terminal(2323)
+                self.assertEqual(address, ("127.0.0.1", 32323))
+                client = telnet.Terminal(32323)
                 self.addCleanup(client.close)
                 return client
         self.fail("system module did not listen: " + "".join(self.output))
@@ -142,10 +142,10 @@ end,dispatch=function() return "pong" end}
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
             occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                occupied.bind(("127.0.0.1", 2323))
+                occupied.bind(("127.0.0.1", 32323))
             except OSError as error:
                 if error.errno == errno.EADDRINUSE:
-                    self.skipTest("the user's loopback port 2323 is already in use")
+                    self.skipTest("the user's loopback port 32323 is already in use")
                 raise
             occupied.listen(1)
             config = self.configuration()

@@ -10,6 +10,7 @@ typedef struct AdminJob {
     uint64_t incarnation, request_id, deadline, instructions, instruction_limit;
     size_t memory_limit, growth;
     bool finished, truncated, memory_failed;
+    bool echo_print, echo_stopped;
     char error[1024];
     char *data;
     size_t capacity, used, output_length, values_count;

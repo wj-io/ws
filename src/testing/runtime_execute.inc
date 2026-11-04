@@ -246,7 +246,7 @@ int ws_runtime_test_execute(lua_State *L, int spec, const char *phase,
                         .benchmark = !strcmp(phase, "bench")};
     rt.test = &test;
     rt.now = clock_ms();
-    rt.shared = ws_shared_create(); rt.logger = ws_log_create();
+    rt.shared = ws_shared_create(); rt.configuration=ws_conf_registry_create(); rt.logger = ws_log_create();
     lua_pushvalue(L, spec); test.spec_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_getfield(L, spec, "_runtime"); test.config_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     test.file = test_spec_string(&test, "file", "");
@@ -256,7 +256,7 @@ int ws_runtime_test_execute(lua_State *L, int spec, const char *phase,
     const char *profile = test_spec_string(&test, "_profile", "");
     if (!test.collect && profile[0]) rt.profiler = ws_profiler_create(profile, test_spec_string(&test, "_profile_filter", ""));
     int status = LUA_ERRMEM;
-    if (rt.shared && rt.logger && (test.collect || !profile[0] || rt.profiler)) {
+    if (rt.shared && rt.configuration && rt.logger && (test.collect || !profile[0] || rt.profiler)) {
         lua_pushcfunction(L, test_execute_inner);
         lua_pushlightuserdata(L, &rt);
         lua_pushstring(L, case_name ? case_name : "");

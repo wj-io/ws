@@ -1,0 +1,20 @@
+{
+  "schema": "ws-http-debug-assets-v1",
+  "inputs": {
+    "package.json": "07d06656b6242e3d0584f6bd5393c287ea7c2262357ee751dcdc9e477e6d1b78",
+    "package-lock.json": "b221f6419c6916b3e0919f7b30884390a309a963323714a249706d0361f66d13",
+    "build.mjs": "2fbf2dec1708e8753b7a46287f8af8ec3156c5ff6a19acd5a684ca2dfb09cbbb",
+    "src/app.jsx": "8eb40af6203627fd8c144777ce9d2cca7e415f02d45c0359d30d6b7f73818440",
+    "src/error-dialog.jsx": "bdd34d73e0b7e31cbac38982f081e2270ad0104b3ef67cdb59abdf5ff5c6f31e",
+    "src/errors.js": "006e1d322d236150dfe832c951a273b1787a631176835c7696a6151884ecbde8",
+    "src/index.html": "6e483b0eee11835b9981fb6db8523e618e08008a46c1338c218ad9c8fff5e266",
+    "src/model.js": "08a2f16843d89a96836d5fb8ee1a2c670355326c9949e02bfb61059406b5ccae",
+    "src/style.css": "e0b4a77947a7ff18e2f1d31c601e501211d0fc76b1bdf46e0d19ef68a14440d4"
+  },
+  "outputs": {
+    "index.html": "6e483b0eee11835b9981fb6db8523e618e08008a46c1338c218ad9c8fff5e266",
+    "app.js": "5b18ca58fb74089cbeda314143b935b3bd9625525e67bfe853be67e1148866a5",
+    "app.css": "511d16a98cf3915f6e9828a8abcd175a0e3812fdbe27f5cd7e4f0c051d8e86a7",
+    "licenses.txt": "c3ef243d171651f8c4a57d10e09b6f3dce396cb50ed93f1154682f20835817f0"
+  }
+}

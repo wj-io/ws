@@ -1,0 +1,6 @@
+# The section overrides module.load args; restart the debug module to reread it.
+http_debug:
+  host: 127.0.0.1
+  port: 8081
+  max_clients: 32
+  allowed_hosts: []

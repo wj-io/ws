@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Install a complete, versioned WS runtime below a user prefix.
 
-The command entry resolves one immutable release before exec. Upgrades only
-switch ``current`` and keep older releases available to running processes.
+The command entry resolves one immutable build before exec. Version names stay
+readable while hidden content-addressed builds remain available to old processes.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import tempfile
 import uuid
 
 from build_paths import ROOT, default_build_dir, host_platform
-from ws_version import read_version
+from ws_version import read_version, _SEMVER
 
 ROOT_MARKER = ".ws-install-root.json"
 RELEASE_MANIFEST = ".install-manifest.json"
@@ -91,13 +91,14 @@ def native_platform(content, *, library):
         if library and any(struct.unpack_from(order + "I", content, offset + width * number)[0] == 3 for number in range(count)):
             raise ValueError("ELF executable cannot be installed as a shared library")
         return "linux-" + architecture
-    formats = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">",
-               b"\xce\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xce": ">"}
-    order = formats.get(content[:4])
-    if order and len(content) >= 28:
+    formats = {b"\xcf\xfa\xed\xfe": ("<", 64), b"\xfe\xed\xfa\xcf": (">", 64),
+               b"\xce\xfa\xed\xfe": ("<", 32), b"\xfe\xed\xfa\xce": (">", 32)}
+    format = formats.get(content[:4])
+    if format and len(content) >= (32 if format[1] == 64 else 28):
+        order, bits = format
         machine, _, kind = struct.unpack_from(order + "III", content, 4)
         architecture = {7: "i386", 12: "arm", 0x01000007: "x86_64", 0x0100000C: "arm64"}.get(machine)
-        if architecture is None or kind != (6 if library else 2):
+        if architecture is None or kind != (6 if library else 2) or bool(machine & 0x01000000) != (bits == 64):
             raise ValueError("unexpected Mach-O file type or architecture")
         return "macos-" + architecture
     raise ValueError("install input is not a supported native binary")
@@ -227,8 +228,7 @@ def source_snapshot(build, root):
     metadata = {name: {"sha256": sha(row["data"]), "bytes": len(row["data"]), "mode": row["mode"]} for name, row in sorted(files.items())}
     identity = {"ws_version": version, "platform": platform, "files": metadata, "links": dict(sorted(links.items()))}
     digest = sha(encoded(identity))
-    release_id = release_name(version, platform, digest)
-    manifest = {"schema_version": 1, "product": "ws", **identity, "package_digest": digest, "release_id": release_id}
+    manifest = {"schema_version": 2, "product": "ws", **identity, "package_digest": digest, "release_id": version_name(version)}
     return files, links, manifest, build_info, compiler_info
 
 
@@ -255,18 +255,38 @@ def tree_inventory(directory):
     return files, links
 
 
-def release_name(version, platform, digest):
+def version_name(version):
+    if not isinstance(version, str) or len(version) > 200 or not _SEMVER.fullmatch(version):
+        raise ValueError("installed release version must be one complete SemVer")
+    return version
+
+
+def legacy_release_name(version, platform, digest):
     if not isinstance(version, str) or not isinstance(platform, str):
         raise ValueError("installed release has no version or platform")
     return version[:96] + "-" + platform + "-" + digest[:16]
 
 
 def validate_release(directory, expected=None, *, staging=False):
-    if directory.is_symlink() or not directory.is_dir():
+    directory = Path(directory)
+    if directory.is_symlink():
+        if staging or directory.parent.name != "releases" or directory.parent.is_symlink() or directory.parent.parent.is_symlink():
+            raise ValueError("installed release has an unexpected alias location")
+        version = version_name(directory.name)
+        selected = os.readlink(directory)
+        match = re.fullmatch(r"\.\./\.builds/([0-9a-f]{64})", selected)
+        backing = directory.parent.parent / ".builds"
+        if not match or backing.is_symlink() or not backing.is_dir():
+            raise ValueError("installed version alias has an unsafe build target")
+        manifest = validate_release(backing / match[1], expected)
+        if manifest["schema_version"] != 2 or manifest["ws_version"] != version or manifest["release_id"] != version:
+            raise ValueError("installed version alias does not match its build version")
+        return manifest
+    if not directory.is_dir():
         raise ValueError("installed release must be a real directory: " + str(directory))
     manifest = json.loads(regular(directory, RELEASE_MANIFEST))
-    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or manifest.get("product") != "ws" or
-            (not staging and manifest.get("release_id") != directory.name) or not HASH.fullmatch(str(manifest.get("package_digest", ""))) or
+    if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest.get("schema_version") not in (1, 2) or manifest.get("product") != "ws" or
+            not HASH.fullmatch(str(manifest.get("package_digest", ""))) or
             not isinstance(manifest.get("files"), dict) or not isinstance(manifest.get("links"), dict)):
         raise ValueError("invalid installed release manifest: " + str(directory))
     for name in [*manifest["files"], *manifest["links"]]:
@@ -274,8 +294,14 @@ def validate_release(directory, expected=None, *, staging=False):
     identity = {key: manifest.get(key) for key in ("ws_version", "platform", "files", "links")}
     if sha(encoded(identity)) != manifest["package_digest"]:
         raise ValueError("installed release identity is damaged: " + str(directory))
-    if manifest["release_id"] != release_name(manifest.get("ws_version"), manifest.get("platform"), manifest["package_digest"]):
-        raise ValueError("installed release name does not match its identity: " + str(directory))
+    version_name(manifest.get("ws_version"))
+    if manifest["schema_version"] == 1:
+        if (manifest.get("release_id") != legacy_release_name(manifest.get("ws_version"), manifest.get("platform"), manifest["package_digest"]) or
+                (not staging and manifest.get("release_id") != directory.name)):
+            raise ValueError("installed legacy release name does not match its identity: " + str(directory))
+    elif (manifest.get("release_id") != version_name(manifest.get("ws_version")) or
+            (not staging and manifest["package_digest"] != directory.name)):
+        raise ValueError("installed build name does not match its identity: " + str(directory))
     files, links = tree_inventory(directory)
     files.pop(RELEASE_MANIFEST, None)
     if files != manifest["files"] or links != manifest["links"] or (expected is not None and manifest != expected):
@@ -302,7 +328,7 @@ def install_marker(prefix, data_root):
 
 
 def preflight(prefix, data_root):
-    for path in (prefix / "bin", prefix / "share", data_root, data_root / "releases"):
+    for path in (prefix / "bin", prefix / "share", data_root, data_root / "releases", data_root / ".builds"):
         if path.is_symlink() or path.exists() and not path.is_dir():
             raise ValueError("installation path is not a real directory: " + str(path))
     marker = data_root / ROOT_MARKER
@@ -329,6 +355,7 @@ def preflight(prefix, data_root):
         selected = os.readlink(current)
         if not re.fullmatch(r"releases/[A-Za-z0-9.+_-]+", selected):
             raise ValueError("installed current has an unsafe release target")
+        relative_name(selected)
         validate_release(data_root / selected)
 
 
@@ -344,8 +371,41 @@ def installation_lock(data_root):
         os.close(descriptor)
 
 
+def replace_symlink(path, target):
+    """Atomically update an existing managed link or create one exclusively."""
+    if not path.exists() and not path.is_symlink():
+        path.symlink_to(target)
+        return
+    if not path.is_symlink():
+        raise ValueError("refusing to replace a non-symlink installation entry: " + str(path))
+    temporary = path.parent / ("." + path.name + "-" + uuid.uuid4().hex)
+    try:
+        temporary.symlink_to(target)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def restore_symlink(path, previous, installed):
+    if not path.is_symlink() or os.readlink(path) != installed:
+        raise ValueError("installed link changed during activation: " + str(path))
+    if previous is None:
+        path.unlink()
+    else:
+        replace_symlink(path, previous)
+
+
+def version_alias_target(path):
+    if not path.exists() and not path.is_symlink():
+        return None
+    if not path.is_symlink():
+        raise ValueError("refusing to replace a real version directory or file: " + str(path))
+    validate_release(path)
+    return os.readlink(path)
+
+
 def install(build: Path, prefix: Path, root: Path = ROOT) -> Path:
-    """Publish a captured native runtime and return its immutable release path."""
+    """Publish a captured native runtime and return its readable version alias."""
     files, links, manifest, build_info, compiler_info = source_snapshot(build, root)
     prefix = Path(prefix).expanduser().resolve()
     data_root = prefix / "share/ws"
@@ -368,13 +428,17 @@ def install(build: Path, prefix: Path, root: Path = ROOT) -> Path:
         preflight(prefix, data_root)
         releases = data_root / "releases"
         ensure_directory(releases)
-        release = releases / manifest["release_id"]
+        builds = data_root / ".builds"
+        ensure_directory(builds)
+        release = builds / manifest["package_digest"]
+        version_alias = releases / manifest["release_id"]
+        version_alias_target(version_alias)
         stage = None
         try:
             if release.exists() or release.is_symlink():
                 validate_release(release, manifest)
             else:
-                stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=releases))
+                stage = Path(tempfile.mkdtemp(prefix=".stage-", dir=builds))
                 for name, value in files.items():
                     output = stage / name
                     output.parent.mkdir(parents=True, exist_ok=True)
@@ -406,15 +470,28 @@ def install(build: Path, prefix: Path, root: Path = ROOT) -> Path:
             if not command.is_symlink():
                 command.symlink_to(COMMAND_TARGET)
             current = data_root / "current"
-            wanted = "releases/" + release.name
-            if not current.is_symlink() or os.readlink(current) != wanted:
-                temporary = data_root / (".current-" + uuid.uuid4().hex)
-                try:
-                    temporary.symlink_to(wanted)
-                    os.replace(temporary, current)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            return release
+            wanted_alias = "../.builds/" + release.name
+            wanted_current = "releases/" + version_alias.name
+            previous_alias = version_alias_target(version_alias)
+            previous_current = os.readlink(current) if current.is_symlink() else None
+            alias_changed = current_changed = False
+            try:
+                if previous_alias != wanted_alias:
+                    replace_symlink(version_alias, wanted_alias)
+                    alias_changed = True
+                if previous_current != wanted_current:
+                    replace_symlink(current, wanted_current)
+                    current_changed = True
+                validate_release(version_alias, manifest)
+            except BaseException:
+                # In particular, a same-version rebuild may have changed the
+                # active alias without changing the textual current target.
+                if current_changed:
+                    restore_symlink(current, previous_current, wanted_current)
+                if alias_changed:
+                    restore_symlink(version_alias, previous_alias, wanted_alias)
+                raise
+            return version_alias
         finally:
             if stage is not None:
                 shutil.rmtree(stage)

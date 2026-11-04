@@ -95,7 +95,8 @@ def build(binary: Path, build_root: Path, initialize_contracts: bool = False) ->
         if stale:
             raise ValueError("native example contracts are stale: " + ", ".join(stale)
                              + f"; review the exported generation at {exported} and update the four authored files together")
-    for name in ("counter", "telnet_debug"):
+    subprocess.run([sys.executable, str(ROOT / "tools/build_web_assets.py"), "--check"], cwd=ROOT, check=True)
+    for name in ("counter", "telnet_debug", "http_server", "http_debug"):
         subprocess.run([str(binary), "build", "--project", str(ROOT / "modules/ws" / name),
                         "--out", str(build_root / "modules/ws" / name), "main.ws"],
                        cwd=ROOT, check=True, timeout=90)
@@ -118,7 +119,7 @@ def main() -> int:
         build(binary, build_root, args.initialize_contracts)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"framework module build failed: {error}\n")
-    print("Framework modules ready: c.counter, ws.counter and ws.telnet_debug; authored contracts verified")
+    print("Framework modules ready: c.counter, ws.counter, ws.telnet_debug, ws.http_server and ws.http_debug; authored contracts verified")
     return 0
 
 

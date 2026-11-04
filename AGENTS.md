@@ -21,6 +21,14 @@
 - 新增一种 API 注册方式或新的公开头文件/实验模块时，同步扩展生成器的覆盖识别规则。自动检查不能证明所有语义描述正确，仍须对照实现核对参数、默认值、返回字段和错误路径。
 - Lua API 同时维护 `tools/lua_api_types.json` 的编辑器类型映射，运行 `make stubs check-stubs`；`stubs/` 为生成的声明库，不加入生产源码搜索路径。新增日志注册表等 `.inc` 文件也应纳入导出覆盖检查。
 
+## 错误与失败必须记录日志
+
+- 框架及所有 C/WS module 开发中，实际错误或操作失败必须在负责该操作的边界写入框架 ERROR 日志；抛异常、`pcall/xpcall` 捕获后恢复、`false,error` / `nil,error` 返回、初始化失败、后台任务及异步接纳后的最终失败均须覆盖。向调用方返回错误、保存状态字段、在终端打印或弹出页面提示，不能替代错误日志；记录后仍保留原错误返回、异常、清理与生命周期语义。
+- 区分失败与 API 约定的正常控制流：可选配置缺段、reload未变化、日志被筛选、已约定的取消/不存在探测、用于轮询的预期TIMEOUT等，不因返回false/nil或带状态码就一律记ERROR。需要完成的操作实际超时、违反输入/权限契约、资源/IO故障及执行失败仍属于失败；新接口应在实现与文档中明确分类。
+- 使用稳定日志名和结构化字段，记录安全的操作名、错误码、阶段、精确module实例及可用的incarnation、任务/请求关联标识、目标与有界诊断；异步准备或切换失败须能关联原操作。只记录排查所需的安全摘要，不直接输出token/Authorization、密码、完整请求体、执行源码或任意业务对象；错误文本也须考虑泄密并裁剪/脱敏。
+- 同一失败由明确边界负责记录，跨层传播用关联上下文避免逐层重复刷屏。重复外部输入、轮询及高频失败须采用有界去重/限流或汇总，并保留可诊断的错误计数/摘要；日志字段、记录大小和去重状态不能无限增长。不得绕过用户明确设置的日志筛选、输出与限流策略。
+- 日志自身失败不能递归调用同一日志路径、阻塞恢复流程、吞掉原业务错误或重执行业务副作用；采用已有的有界stderr兜底或等价宿主诊断，并继续原失败传播。新增/修改失败路径时同步核对同步、受保护捕获、异步及日志失败边界的验证，不以“错误已被捕获”为由静默丢失诊断。
+
 ## WS 语言与工具链
 
 - 已确认架构方向：业务语言、工具和发布契约统一使用 WS，并保留受框架规则约束的 Lua 兼容入口；Lua 是内部执行内核，运行时由本项目维护。以 `docs/design/ws_language_design.md` 的“已确认的架构方向”为准，明确区分目标与当前能力；隐藏 Lua 不要求取消显式检查/构建。源码映射及未来热更新按原始WS身份与精确版本建立，不用重命名生成文件或重跑初始化冒充完整实现。
@@ -32,10 +40,46 @@
 - WS 默认初始化规则为 `primitive-zero-v1`：业务 `.ws` 整条无右侧表达式的 local/global 声明，基础类型及其已解析别名默认 `0`、`0.0`、`false`、`""`，复杂类型保持 nil。`.wd`/SDK、record 字段、参数/返回值、显式 nil 及已有右侧表达式的多赋值不套用该规则；不能因此宣称严格非空。改变默认值语义时同步编译器构建身份、产物元数据、语言文档和执行测试。
 - API 变更后依次运行 `make stubs language-sdk docs`，并运行 `make check-stubs check-docs test-compiler`。语言文档中的 WS 样例需标明预期成功/失败，由真实前端检查并解析生成的 Lua，不执行业务样例。
 - VSCode统一WS Language扩展在`extensions/ws-language/`，一个VSIX同时提供语言工具与type=`ws`的launch/attach调试；旧Lua调试VSIX保留兼容。`make vscode-extension`打包，`make test-ide`验证协议；保持launch子进程所有权与外部attach分离行为明确。运行时仍保留权限、容量、序列化和生命周期检查。
-- `ws.telnet_debug`是按需启动的内置系统管理module，支持`module.load("ws.telnet_debug")`及`ws --mod telnet_debug [CONFIG.ws]`；真实内置来源自动获得`ws.admin`，不得要求用户重复设置`admin_modules`。该配置仍可授权自定义管理实例；业务同名、package声明或搜索根覆盖不能冒充内置身份。`--mod`仅接受系统catalog名称，不将任意业务module自动授予管理权限。终端脚本示例优先直接单行/多行`exec`，不要求配置`admin_script_root`；可选`execfile`继续执行原有目录边界。统计开关默认关闭，不随终端加载自动开启。
+- `ws.telnet_debug`是按需启动的内置系统管理module，支持`module.load("ws.telnet_debug")`及`ws --mod telnet_debug [CONFIG.ws]`，无参数/配置段覆盖时默认监听`127.0.0.1:32323`；真实内置来源自动获得`ws.admin`，不得要求用户重复设置`admin_modules`。该配置仍可授权自定义管理实例；业务同名、package声明或搜索根覆盖不能冒充内置身份。`--mod`仅接受系统catalog名称，不将任意业务module自动授予管理权限。终端脚本示例优先直接单行/多行`exec`，不要求配置`admin_script_root`；可选`execfile`继续执行原有目录边界。统计开关默认关闭，不随终端加载自动开启。
 - 已实现来源格式为`ws-source-map-v1`，生成`.lua.wsmap`（WSMP1数据）绑定实际Lua SHA-256并封存原始WS字节、生成行表与绑定来源。未知行必须保持0；调试/日志等读取所属VM捕获版本，不用当前磁盘替换，也不按变量名前缀隐藏用户值。变更需同步编译器、loader、调试、采集和文档；行映射不等于完整列/表达式映射或活栈热更新。
 - examples业务源码与运行/测试配置统一`.ws`，目录声明统一`package.wd`（受限字面量元数据，不是一般类型声明）。业务先显式构建；生产与测试产物分离，`ws.tests.ws`可用source_root覆盖测试代。可信配置profile保留标准库/lax、宏禁、编译期不执行import；生产.test.ws/_test.lua与ws.test禁令覆盖loadfile/dofile/require及缓存/preload。
 - 保留的API文档Lua片段标明兼容范围，不能未经逐项严格类型检查就改标签宣称全部WS通过；完整可运行WS示例维护在examples并运行其构建/执行检查。
+
+## 全局配置分段
+
+- Runtime业务`conf.load/open`和已提交`File:reload`必须将文件全部分段接受到Runtime全局缓存；`conf.parse`及NULL registry内部standalone/日志工厂保留纯解析/旧分段语义。INI未绑定段、有显式CONF的YAML未绑定mapping不混入原obj；YAML无CONF仍是原根映射，同时每个顶层mapping可按段读取。缓存保留schema-neutral INI原值和YAML标签/引号/null，变量在接受时冻结；ENV只用于展开，不是可读取段。
+- `conf.load_section(name,obj)`不读FS、不走MQ、不yield，用调用时obj默认值原地overlay，普通缺段/转换/配置预算失败保持obj；成功返回`true,nil,global_snapshot_version`，缺段/ENV返回`false,CONF_SECTION_NOT_FOUND`。只复制有限defaults/result到当前VM普通table，不建立live绑定，不共享业务Lua对象指针。所有module均可读取包括token的已接受段，这是用户明确选择的ambient配置写作用域，不声称秘密隔离。
+- 同名段按文件最近成功整段提交优先，不逐字段跨文件拼接；同源整代替换，删除段回退其它来源最近保留段。close/GC/发布module停止或重启保留cache，Runtime销毁才释放。旧handle即使文件字节未变也先核对source世代，过期`CONF_SOURCE_STALE`；no-op reload不发布/提升优先级，force成功才重提。普通解析、校验、CAS及提交前准备失败必须共同保留File/obj/cache/shared旧值，不能在可失败缓存步骤前先发布shared。
+- Registry与每来源稳定control状态持有原数据：128来源、每来源1024段；单control VM+native索引64MiB、已发布+候选总256MiB，defaults/result wire16MiB且codec100000节点/48层，独立control操作20000000指令/1000ms；普通配置4MiB输入、100000节点/32层预算仍适用。来源allocator上下文必须覆盖control VM关闭；Runtime registry必须比所有绑定业务VM长寿。
+- 启动根`conf_files`和可重复CLI`--conf FILE`各最多128项，在任何module前按根列表后CLI列表顺序同步预载open/close，相对CONFIG实际目录，无CONFIG时cwd；失败终止启动，不自动watch。已全局接受的业务File可直接watch，NULLregistry兼容工厂仍要求shared writer。Telnet参数严格为默认 < load args < 全局`[telnet_debug]`，缺段沿前两层，非法值启动失败；只在init读取，监听/token不自动切，restart按最新cache和原args重新合并。文档/API/type映射与现有help均须保留并同步。
+
+- 配置原子提交/回滚仅在有界可信内部提交区间暂停GC和Lua hooks；读取、解析、转换、用户validate及候选准备仍按原预算执行。退出必须恢复原GC状态及精确hook倒计数，不能因反复提交重置预算。外部admin/script预算hook可能在整笔事务完成、hooks恢复后才报错，外层脚本报错或pcall失败不能证明没有配置副作用，不得将该情形文档化为无条件回滚。
+
+## HTTP 组件与 Web 调试后台
+
+- HTTP 协议与连接能力放在当前 VM 可直接 `require("ws.http")` 的基础组件中：handler 是本 VM 的函数调用，不要求独立具名 module、MQ 或管理权限。`ws.http_server` 仅作为可选具名 MQ 适配器复用该组件，用于按声明路由跨 module 调用；不得复制另一套解析器或将普通 HTTP server 自动授权为管理实例。
+- `ws.http_debug` 是按需加载的内置系统管理 module，通过 `module.load("ws.http_debug")` 或 `ws --mod http_debug [CONFIG.ws]` 启动，默认 `127.0.0.1:32324`。它直接在自己的 VM 中使用 `ws.http`，不再创建 transport module；管理请求必须经其真实 HTTP handler，不能将任意 MQ 表伪装成 HTTP 管理请求。真实系统来源自动获得 `ws.admin`；业务同名或目录覆盖不能取得该权限。统计默认关闭，加载页面或后台不得自动开启采集。
+- HTTP Debug每次init按默认值 < 原load args < 全局`[http_debug]`合并：先建立host=127.0.0.1/port=32324/max_clients=32/allowed_hosts空数组/token=nil，复制args后`conf.load_section`，仅忽略`CONF_SECTION_NOT_FOUND`，再严格校验并bind；未知字段/非法类型/范围/安全检查失败拒启动。只在init读取，reload/后续缓存更新和重复READY load不在线改listener/token/allowed_hosts；restart保留原args并读取最新cache，缺段沿原args/default，其它来源仍按整段回退。启动`conf_files`/`--conf`可预载，所有module均能读取字段包括token；读段无FS/MQ/yield，不声称秘密隔离。INI空默认allowed_hosts的单项/空值会在配置转换阶段失败，逗号多项或非空args数组单项可按已有规则转换，文档优先用YAML显式sequence（单项仍列表、[]清空）。 token示例显式quote，纯数字未quote可被自动推number；YAML null删除merged键后由configured回框架默认，不回原args，最终安全校验仍执行。
+- Web Debug 保留同源、Host/Origin、显式请求头及 JSON POST 检查；非 loopback 监听要求至少 16 字节 token。前端令牌只在页面内存保存，不写 URL、localStorage 或 sessionStorage，不将后端字符串作为 HTML 插入。超时只结束等待，不能据此声称撤销业务副作用；POST 不自动重试，不确定结果应提示先查询状态。
+- Web后台Module总览必须明确提供“CPU / 内存采集”文字开关（右侧第4张卡与列表上方引导），控制全进程module，默认关闭；CPU至少两个有效样本，隐藏只暂停轮询。实际失败使用持久错误alertdialog，展示操作/安全目标/code/message/HTTP状态/uncertain；轮询、成功操作、登录、切页和定时器不得清掉，仅用户关闭/Escape关闭当前项，遮罩不关，提供复制和焦点圈。错误队列最多32项、重复poll合并计数、超量明确提示；纯浏览器失败只console.error安全metadata，不宣称已上报服务器，POST不重试。
+- HTTP Debug实际失败写`http_debug` ERROR，`event=operation_failed`，仅固定白名单method/route、phase、安全code、status/uncertain、校验后target/世代和常量summary；不得记录query/headers/body/token/source/args/原始异常/业务输出或返回值。生命周期观察按实例/世代/阶段/错误存在性去重，缓存最多1024且清除已消失实例；HTTP200内明确执行失败也记录。该WS日志边界best effort且不改变响应/执行语义，不递归或print，不声称有未实现的WS stderr兜底；module.load宿主边界继续自己的有界诊断。
+- HTTP `/exec` 与 `/exec-file` 的 `options.echo_print` 默认 true，原生 `admin.exec/exec_file` 默认 false；print 继续有界捕获供页面显示，只把同预算内新增安全 print 字节尽力回显至进程 stdout，不额外打印返回值、不经 `ws.log` 路由。stdout 满、关闭、部分写或错误只能停止本次后续回显，不能改变脚本结果、丢弃页面捕获或重执行；关闭回显不关闭捕获。
+- 工作台单/全部执行携带点击快照的 `name/incarnation/state`，通过 HTTP body 顶层 `expected_incarnation`（1..9007199254740991）交给原生入口原子检查并绑定目标世代，不能只在 Web 层预查后无条件提交。换代 `ADMIN_INSTANCE_CHANGED`、不存在 `NO_INSTANCE`、不就绪 `MODULE_NOT_READY` 及生命周期忙 `INSTANCE_ACTION_BUSY` 返回 HTTP409、`uncertain=false`，明确本次未执行；不得改投同名新 VM。
+- 全部 module 执行只对点击快照中的 READY 实例各提交一次，包含系统/C/单例/多例的每个实例，非 READY 明确跳过；不新增自动广播/重试语义。最多 4 并发，单目标失败继续；每 VM 时间/指令/内存预算独立。批次捕获/保留文本总预算 1MiB，READY 数 N>0 时每实例 `max_output_bytes=min(用户设定,max(1024,floor(1048576/N)))`，N=0 不提交；逐实例展示结果、错误、截断及跳过/未知状态。停止调度、离开工作台或页面卸载只停止尚未开始目标和浏览器等待，在途任务/副作用可能继续，不承诺撤销或跨 module 事务。
+- React 源码与其依赖、测试、预构建资源统一放在该 module 的 `modules/ws/http_debug/web/` 下，源码入口为 `web/src/`，锁定依赖及 `dist/` 预构建资源一同维护；`dist/manifest.json` 记录完整源码输入与资源输出 SHA-256。普通 `make` / `make native` 只验证并使用已提交的离线资源，不能执行 npm 安装、联网或隐式重建前端。修改前端后显式安装锁定依赖，执行 `make web-debug` 重建并生成 `modules/ws/http_debug/assets.ws`；运行 `make check-web-debug test-web-debug`。不要只手改 dist、manifest 或嵌入 WS；资源随捕获的 module 构建代发布，不在运行时读取源码树或 CDN。
+- 页面生命周期控制必须符合运行时前提：`module.start` 只接受单例定义；重启可直接接纳 READY/STARTING/QUIESCING/CLOSED/FAILED 精确实例，不要求先停止，LOADING/closing 拒绝。重启返回名称或 HTTP accepted 只表示接纳，结合 `restart_pending/restart_error/state/incarnation` 观察准备和新初始化完成；pending 时禁止重复提交，准备失败允许旧 READY 继续工作。保护当前 Web Debug 实例，不能通过页面停止或重启自身。CPU 历史按 `stats_generation` 与 VM `incarnation` 建立基线，统计关闭或不可用显示未采集，不伪造 0；页面隐藏时暂停轮询，每实例最多保留 120 点。
+- 热更新与 Web 性能采集按 `ws.admin.runtime_info` 的真实能力公布。当前完整保留状态/旧协程的代码热更新与 Web 函数级采集接口未实现；保留明确的不可用状态和未来接口，不用重启、重新运行初始化、CPU 曲线或现有 CLI 采集冒充已实现能力。HTTP、调试端点、配置或公开结构变更同步 API/语言文档、SDK 及对应 HTTP/前端测试。
+
+- `module.load`仅对真实系统catalog的`telnet_debug/http_debug/http_server`短别名在定义/实例查找前原子归一为对应`ws.`全名，别名与全名共享定义/编号空间且返回canonical精确名；必须继续可信来源/固定模式检查，未知短业务名仍`INVALID_EXTENSION_NAME`。加载实际失败（含pcall恢复与READY等待TIMEOUT）写`ws.module` ERROR，`operation=module.load`、`phase=load`、安全target/code及调用方module/task/incarnation；不记录raw args、原始错误、源码或token，不增加Runtime.errors、不改变原异常/等待超时副作用，写日志失败用已有有界stderr兜底。
+
+## 后台源码重启
+
+- `module.restart(name)` 接纳精确实例的异步源码重启，保留名称、编号、每实例最初保存的实际 `startup_args` 和宿主预算，不保留 Lua 状态。每 Runtime 最多一个后台准备任务；旧 READY 在准备时继续服务，失败保留旧 VM 并记录最多 2047 字节 `restart_error`。成功后只在调度安全边界关闭旧任务/MQ/RPC/net/VM，再以候选 loader 建立新 incarnation 并运行原参数 init；不得并发关闭正在执行的 VM，也不重放旧请求。
+- `restart_pending` 包含自动退避、prepare/commit 与新 VM 的 STARTING，READY/FAILED 或取消后结束。接纳新请求/成功 READY 清错；同实例重复 `RESTART_PENDING`，准备槽占用 `RESTART_BUSY`，LOADING/closing `MODULE_BUSY`。`stop` 取消未提交准备，立即清 pending 并记 `RESTART_CANCELLED`；后台编译只能丢弃结果，不能因任务稍后返回复活已停止实例。新 init 失败发生在旧 VM 已关闭之后，不承诺回滚初始化副作用。手动与 auto_restart 均读取新来源，自动路径保留原退避/次数规则。
+- 可信启动配置 `restart_sources[定义名]={project_root,build_root?}` 最多 128 项，路径相对配置目录固定选择；默认输出 `project_root/.ws-restart/<定义名>`。仅普通 WS 入口适用（包括目录 module 的 main.ws），使用生产 server profile、独立缓存及 compiler report build_id 固定物理代；不得覆盖共享生产 output。拒系统 catalog 保留名、c. 或已知 native 入口，不接受 HTTP/业务 load 参数提供源码根。后台只接收复制的来源参数，不执行源码入口、不读取其它 VM 堆或借用调用方权限。
+- 重启缓存按真实路径检查冲突：不同定义不能共用同一真实 `build_root`，缓存根不能等于或包含进程初始 `source_root` / 各 Definition 的 `source_root`，不能位于内置系统 catalog 内部或包含其目录；项目输入/输出所有权继续由编译器检查。后台以 `RESTART_CACHE_CONFLICT` 写入 `restart_error` 并保留旧 VM，不修改启动配置或已有发布代，不能把异步准备失败伪装成接纳请求未发生。
+- 可选关闭回调由 `shutdown_export`（默认 `shutdown`）指定，参数为 `stop` / `restart`；定义和首次 `module.load` 的 `shutdown_timeout_ms` 默认 5000，范围 1..60000 毫秒。回调在旧 VM 的 QUIESCING 阶段可 yield，结束/报错/超时后取消剩余旧任务，完整关闭旧 VM 与原生资源才执行新实例 init。用户选择的策略为关闭异常记日志后强制旧关并继续重启；`shutdown_error` 独立保留，不由新 READY 清除。没有回调的普通 stop 保留原排空语义；fatal/OOM/初始化失败/进程销毁不调用业务回调。相关失败必须写 `ws.module` 错误日志，包含精确实例、编号、阶段和旧/新世代；日志自身失败有有界 stderr 兜底，不把恢复性准备失败计入进程致命错误。
+- 未登记源码项目时刷新保存的原 `source_root` 或受信 catalog/current，加载最新已发布 Lua/WS 代；仅修改磁盘原始 WS 不表示已有编译产物自动改变。manifest/wsmap/display 原始路径不是重编译读取权限。其它实例继续自己的不可变捕获；测试框架保持封存身份/profile 检查。C 动态库在实例重启期间不换载，原生库升级仍需宿主进程重启。完整热更新的多代状态/协程保留能力仍未实现。
 
 ## WS 文档注释与编辑器导航
 
@@ -80,9 +124,9 @@
 ## 安装运行时
 
 - `make install` 先完成本机 `native` 构建，再调用 `tools/install_ws.py --build BUILD --prefix PREFIX`。`PREFIX` 默认 `$(HOME)/.local`，可显式覆盖；默认 `make`/`make build` 保持开发构建，不自动写入安装目录。
-- 运行时安装在 `PREFIX/share/ws/releases/<VERSION>-<platform>-<digest前16位>/`，保留内部 `bin/lib/modules` 相对布局；`PREFIX/share/ws/current` 相对链接选择发布槽，`PREFIX/bin/ws` 相对链接到 `../share/ws/launcher`。受管理的POSIX launcher先取得 `current` 的稳定绝对发布槽路径，再exec该槽中的 `bin/ws`，保留参数、cwd和PID/信号。文件独立复制，不把入口或运行库链接回源码/build。
-- 安装根由 `.ws-install-root.json` 登记，发布槽由 `.install-manifest.json` 记录版本与内容身份。安装前核对源码 `VERSION`、二进制及构建信息的一致性；只切换有完整内容的已验证发布槽，不覆盖未知文件、目录或非本工具管理的链接。
-- 升级原子切换 `current`，保留旧发布槽；安装动作不重启业务或冒充热更新。运行时依据真实可执行路径寻找配套能力库与系统 module。默认安装独立于项目生成物，清理工具不得扩展扫描到用户安装目录。
+- 对外版本入口统一为 `PREFIX/share/ws/releases/<VERSION>`，不拼接平台或哈希；该入口相对链接到 `../.builds/<digest>`，内部隐藏目录保存不可变内容快照，保留 `bin/lib/modules` 相对布局。`PREFIX/share/ws/current` 相对链接到 `releases/<VERSION>`，`PREFIX/bin/ws` 相对链接到 `../share/ws/launcher`。受管理的POSIX launcher先取得 `current` 的稳定物理快照绝对路径，再exec其中的 `bin/ws`，保留参数、cwd和PID/信号。文件独立复制，不把入口或运行库链接回源码/build。
+- 安装根由 `.ws-install-root.json` 登记，快照由 `.install-manifest.json` 记录版本、平台与内容身份；内容摘要同时用于内部隐藏快照路径。安装前核对源码 `VERSION`、二进制及构建信息的一致性；只切换有完整内容的已验证快照，不覆盖未知文件、目录或非本工具管理的链接。
+- 同版本重装与跨版本升级均先准备完整快照，再原子更新版本入口和 `current`；保留旧快照及此前受管理的长目录名安装，避免覆盖既有进程使用的文件。安装动作不重启业务或冒充热更新。运行时依据固定物理快照中的真实可执行路径寻找配套能力库与系统 module。默认安装独立于项目生成物，清理工具不得扩展扫描到用户安装目录。
 - 安装仅包含运行时、动态库和具名 module；外置 SDK/stubs/HTML/VSIX 仍由开发构建生成，不自动安装编辑器插件。安装器不得修改 shell 配置；`PREFIX/bin` 不在 `PATH` 时给出明确提示。
 
 ## 清理生成物
@@ -90,5 +134,6 @@
 - 默认`make clean`（未显式设置`BUILD`）和`make clean-all`清理全项目标准生成物：整个根`build/`，包括legacy布局、所有平台、sanitizer、共享examples、报告和发布包；以及`clib/<library>/build`与`build-*`独立构建目录。`clean-all`忽略`BUILD`选择。
 - 显式`make clean BUILD=DIR`只清理项目`build/`树内的精确DIR，环境显式设置也算覆盖；`make clean-current`只清理当前选定BUILD，默认本机平台目录。不要把定点清理误写成全项目清理。
 - 全项目清理可移除仓库内`.ws-build`、`.ws-test`、`.ws-gen`、`.ws-run`，前提是其正规`.ws-build-root`标记与对应项目根匹配；同名未知目录保留。Python`__pycache__`只清直接`.pyc`和空目录，未知内容保留。
+- 默认重启缓存`project/.ws-restart/<definition>`只逐叶清理：必须有正规`.ws-build-root`且精确匹配真实project根；未知/错误marker、符号链接与未知内容保留。只在清过登记叶缓存后剪除最终为空的`.ws-restart`父目录。自定义`restart_sources.build_root`不被额外扫描删除，除非它本来位于标准ROOT/build生成树；不能把可信输出配置泛化成任意路径的删除授权。
 - 保留`language/sdk`、`stubs`、HTML/data/assets与所有源码，包括`ws gen`产出的业务源码和未跟踪的新扩展文件。清理不是`git clean`，不得将所有ignored/untracked文件视作可删产物，也不扫描删除任意用户`--out`、`--report-dir`或临时路径。
 - 不跟随符号链接删除目标；真实删除错误必须报告并非零退出，不能用`ignore_errors`伪装清理成功。清理语义变更同步README、API文档及对应回归。

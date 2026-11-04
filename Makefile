@@ -135,6 +135,31 @@ endif
 framework-modules: $(BUILD)/bin/ws
 	CC='$(CC)' CFLAGS='$(CFLAGS)' CPPFLAGS='$(CPPFLAGS)' LDFLAGS='$(LDFLAGS)' $(PYTHON) tools/build_framework_modules.py --binary $(BUILD)/bin/ws --build $(BUILD)
 
+# Normal builds use the checked-in, hash-verified React bundle without npm.
+.PHONY: web-debug check-web-debug test-web-debug test-http test-json test-restart
+web-debug:
+	cd modules/ws/http_debug/web && npm run build
+	$(PYTHON) tools/build_web_assets.py
+
+check-web-debug:
+	$(PYTHON) tools/build_web_assets.py --check
+
+test-web-debug: check-web-debug
+	@test -f modules/ws/http_debug/web/node_modules/jsdom/package.json || { echo 'Web Debug interaction tests require: npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund' >&2; exit 1; }
+	node --test modules/ws/http_debug/web/tests/*.test.mjs
+
+test-json: $(BUILD)/tools/lua
+	$(PYTHON) tests/test_json.py --lua $(BUILD)/tools/lua
+
+test-http: $(BUILD)/bin/ws framework-modules test-json check-web-debug
+	$(PYTHON) tests/test_http_parser.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_http_library.py --binary $(BUILD)/bin/ws --build $(BUILD)
+	$(PYTHON) tests/test_http_server.py --binary $(BUILD)/bin/ws --build $(BUILD)
+	$(PYTHON) tests/test_http_debug.py --binary $(BUILD)/bin/ws
+
+test-restart: $(BUILD)/bin/ws framework-modules
+	$(PYTHON) tests/test_restart.py --binary $(BUILD)/bin/ws
+
 # Framework capability providers are deliberately not linked into ws. The host
 # loads an executable-relative provider only when starting a service Runtime.
 WSIO_NAMES = bytebuf net reactor api extension
@@ -250,7 +275,7 @@ $(BUILD)/obj/native/export.o: $(BUILD)/include/ws_native_generate_lua.h
 $(BUILD)/obj/testing/runtime.o: $(BUILD)/include/ws_test_lua.h
 $(BUILD)/obj/diagnostics/report.o: $(BUILD)/include/ws_report_js.h $(BUILD)/include/ws_report_tools_lua.h
 
-$(BUILD)/obj/conf/conf.o: $(BUILD)/include/ws_conf_lua.h
+$(BUILD)/obj/conf/conf.o: $(BUILD)/include/ws_conf_lua.h src/conf/registry.inc src/conf/hook_guard.inc
 $(BUILD)/obj/conf/yaml.o: $(BUILD)/yaml/.prepared
 
 $(BUILD)/include/ws_compiler_bundle.h: language-sdk tools/build_ws_compiler.py tools/build_ws_core_stdlib.lua $(BUILD)/tools/lua $(BUILD)/lualib/.ready src/compiler/compiler.c src/compiler/compiler.h src/common/sha256.inc $(wildcard src/compiler/*.lua) src/compiler/core/ORIGIN.json src/compiler/core/LICENSE $(wildcard src/compiler/core/*.lua src/compiler/core/*/*.lua src/compiler/core/default/*.wd) $(WS_SDK_INPUTS) $(wildcard language/sdk/ws/*.wd) FORCE
@@ -295,9 +320,9 @@ $(BUILD)/tests/test_log: tests/test_log.c $(BUILD)/obj/log/log.o $(BUILD)/lib/li
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(BUILD)/tests/test_conf_native: tests/test_conf_native.c $(BUILD)/obj/conf/conf.o $(BUILD)/obj/conf/yaml.o $(BUILD)/obj/shared/shared.o $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a
+$(BUILD)/tests/test_conf_native: tests/test_conf_native.c $(BUILD)/obj/conf/conf.o $(BUILD)/obj/conf/yaml.o $(BUILD)/obj/shared/shared.o $(BUILD)/obj/message/codec.o $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a $(IO_HOST_OBJS) $(WSIO_LIBRARY)
 	@mkdir -p $(@D)
-	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $(filter-out $(WSIO_LIBRARY),$^) $(LIBS) -o $@
 
 $(BUILD)/tests/test_profiler: tests/test_profiler.c $(BUILD)/obj/diagnostics/profiler.o $(BUILD)/obj/message/codec.o $(BUILD)/obj/buffer/bytebuf.o $(BUILD)/lib/liblua.a $(IO_HOST_OBJS) $(WSIO_LIBRARY) tests/wsio_test.h
 	@mkdir -p $(@D)
@@ -390,6 +415,7 @@ test-runtime: $(BUILD)/bin/ws $(BUILD)/tests/test_runtime_faults examples
 	$(PYTHON) tests/test_log_config.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_conf.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_conf_load.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_conf_sections.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_testing.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_testing_edges.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_faults.py --binary $(BUILD)/bin/ws --driver $(BUILD)/tests/test_runtime_faults
@@ -455,7 +481,7 @@ test-ide: $(BUILD)/bin/ws
 	node --test tests/test_ws_language_html.js
 	node --test tests/test_ws_symbols.js tests/test_ws_emmy.js tests/test_ws_navigation.js
 
-test: test-install test-version test-build-all test-clean test-build-paths test-wsio test-framework-extensions verify-vendor verify-compiler-core check-docs check-stubs test-unit test-runtime test-compiler test-lualib test-admin
+test: test-install test-version test-build-all test-clean test-build-paths test-wsio test-framework-extensions verify-vendor verify-compiler-core check-docs check-stubs test-unit test-runtime test-compiler test-lualib test-admin test-http test-web-debug test-restart
 ifneq ($(TEST_IDE),0)
 	$(MAKE) --no-print-directory test-ide
 endif

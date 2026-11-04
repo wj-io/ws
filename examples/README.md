@@ -31,8 +31,19 @@ python3 tests/test_examples.py
 | `testing` | 单元测试、mock、真实RPC和benchmark | `ws test/bench --project examples/testing/modules --config examples/testing/ws.tests.ws` |
 | `generation` | 显式发现生成脚本与文件输出 | `ws gen --project examples/generation/modules` |
 | `test_loading` | 编译、生产和测试环境的加载隔离 | `python3 examples/test_loading/run.py` |
+| `http_server` | 业务 VM 内的 `ws.http` 组件、普通回调与协程等待 | `examples/http_server/runtime.ws` |
+| `http_debug` | React 调试后台、module/日志管理和业务 VM 内 WS 执行 | `examples/http_debug/runtime.ws` |
 
 `config`、`debugging`、`monitoring` 是持续运行或观察类示例，可用 Ctrl+C 结束。调试支持原 `.ws` 的已映射行断点、栈和只读变量查看。可信 `.ws` 配置由控制面编译后执行，业务模块仍须先经过显式构建。`bad_sources` 和 `bad_*.ws` 是预期失败样例，不加入成功业务构建。
+
+Telnet裸启动默认监听本机`32323`；`examples/telnet_debug/telnet.ini`显式设置`2323`，因此该完整示例仍连接`2323`。
+
+`http_server` 在业务 VM 内直接调用 `ws.http.listen`，默认监听本机 `8080`；
+HTTP handler 是普通业务回调，不经额外 module 的 MQ。`http_debug` 通过显式加载
+`ws.http_debug` 提供React管理页面，其框架默认端口为`32324`；本例显式使用本机`8081`，与基础HTTP示例的`8080`分开。
+两者可用 Ctrl+C 结束，统计仍默认关闭；完整代码热更新显示当前能力状态，重启不
+冒充热更新。运行与参数说明见 [HTTP 示例](http_server/README.md) 和
+[Web Debug 示例](http_debug/README.md)。
 
 `ws gen` 只在显式调用时运行 `*.gen.ws`。普通 build、test、run 和调试启动不自动执行生成工具；完整样例见 [generation](generation/README.md)。
 

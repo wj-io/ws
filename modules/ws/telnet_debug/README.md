@@ -7,7 +7,7 @@
 ```sh
 WS=$(make -s print-ws-path)
 "$WS" --mod telnet_debug
-# 另一终端：telnet 127.0.0.1 2323
+# 另一终端：telnet 127.0.0.1 32323
 ```
 
 也可随应用配置一起启动：
@@ -16,12 +16,14 @@ WS=$(make -s print-ws-path)
 "$WS" --mod telnet_debug examples/demo/runtime.ws
 ```
 
-`--mod` 可重复，首版系统 catalog 仅有 `telnet_debug`，别名为 `ws.telnet_debug`。CLI 使用该 module 的默认参数；需修改监听地址、端口或口令时，在应用启动任务中按需装载：
+`--mod` 可重复，`telnet_debug` 的全名别名为 `ws.telnet_debug`；其他内置 module 以系统 catalog 为准。CLI 使用默认参数与已预载配置段；也可先由应用加载配置，再在启动任务中按需装载：
 
 ```ws
 local module = require("ws.module")
+local conf = require("ws.conf")
 
 local function init()
+   local configuration = assert(conf.open("app.ini"))
    local name = module.load("ws.telnet_debug", {args={port=2323}})
    local address = module.call(name, "lua", "status")
    print(address)
@@ -38,12 +40,25 @@ return {init=init}
 
 无配置启动时，配置基目录为调用 cwd，但不会把整个 cwd 捕获为业务源码根。`log configure` 相对该目录读取配置，兼容 `execfile` 的默认脚本根也是该目录。终端单独捕获自己的真实构建代。
 
-启动参数由首次 `module.load` 的 `options.args` 提供。CLI 加载后，重复 `module.load` 沿用同一实例，不修改已经生效的参数：
+每次 init 先创建全量默认选项，合并首次 `module.load` 保存的 `options.args`，再通过 `conf.load_section("telnet_debug", options)` 覆盖。优先级为 **默认值 < load args < 配置段**。配置来自进程内所有成功的 `conf.load/open/reload`，按缓存的最新成功版本读取；无需每个 VM 各读一份文件。段可新增原本为 nil 的 token 字符串，最终仍执行已有的类型、未知字段、范围及非 loopback token 校验，全部成功后才绑定端口。
+
+仅明确的`CONF_SECTION_NOT_FOUND`缺段被忽略；其他读取、转换或校验失败会使init失败，不把错误当作缺段。裸启动默认端口为`32323`；以下INI显式覆盖为`2323`，YAML则以同名映射`telnet_debug:`提供字段：
+
+```ini
+[telnet_debug]
+host=127.0.0.1
+port=2323
+max_clients=4
+```
+
+配置只在本次 init 读取一次。运行中重新载入文件不会自动切换监听、token 或额度；已 READY 实例重复 `module.load` 也不会切换。重启保留最初 load args，但用最新缓存段重新覆盖；成功删除该段后再重启会恢复原 args 和默认值。通过 CLI `--mod` 先启动时，需在它之前通过可信启动配置或命令行预载配置段，不能依赖稍后业务的读取来改变已就绪实例。
+
+下表是内置默认值，最终可能被显式 args 或配置段覆盖：
 
 | 字段 | 默认值 | 范围与含义 |
 |---|---|---|
 | `host` | `127.0.0.1` | 数字 IPv4/IPv6，使用 `ws.net` 绑定，不进行 DNS 查询 |
-| `port` | `2323` | 0..65535；0 让系统分配端口，可通过 RPC status 查询 |
+| `port` | `32323` | 0..65535；0 让系统分配端口，可通过 RPC status 查询 |
 | `token` | 无 | 配置时为 1..4096 字节；非 loopback 监听至少 16 字节 |
 | `max_clients` | `4` | 1..64，满额时立即关闭新连接 |
 | `idle_timeout_ms` | `300000` | 1..3600000，等待读取的空闲超时，毫秒 |
@@ -53,9 +68,22 @@ return {init=init}
 
 统计默认关闭。`stats on` 显式启用；`stats off` 关闭；`stats status` 查询。关闭时 `memory`、`cpu` 提示启用操作，list/status 的附加指标显示 `n/a`。CPU 由前后快照计算，不重置全局计数；统计世代或目标实例世代改变时不计算错误百分比。这里的 CPU 是 WS 任务执行时间，一个核心为 100%，不代表系统内核、空闲等待或全部进程 CPU。
 
+输入 `help` 查看每个命令的简明用途和语法，输入 `help COMMAND` 查看该命令的参数、子命令、默认值、前提、结果语义和示例。例如：
+
+```text
+ws> help
+ws> help log
+ws> help exec
+ws> help restart
+ws> help help
+```
+
+帮助名称与实际命令一样区分大小写，使用小写；未知名称明确返回 `unknown help topic`，多余参数提示 `help [COMMAND]`。未认证时只列出并开放 `help`、`auth`、`quit` 的帮助；其他已知管理主题提示 `AUTH_REQUIRED`，不改变认证状态。查询帮助不会执行目标命令、开启统计或输出真实 token，仍遵守终端 `max_output_bytes` 编码预算。`help exec` / `help execfile` 同时显示当前会话的输入、输出额度，其他默认值与实际宿主 API 保持一致。
+
 | 命令 | 行为 |
 |---|---|
-| `help`、`quit` | 查询帮助、关闭当前会话 |
+| `help [COMMAND]` | 总览全部可用命令，或查看指定命令的详细说明；`help log` 包含全部已实现日志子命令 |
+| `quit` | 关闭当前会话，不停止框架进程或业务 module |
 | `auth TOKEN` | token 字符串精确比较；连续三次失败关闭连接 |
 | `list [DEFINITION]` | 列出全部实例或指定定义下实例 |
 | `status INSTANCE` | 查询精确实例的基础状态和启用后的指标 |

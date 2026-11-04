@@ -1,22 +1,23 @@
 {
   "system": "配置系统",
   "module": "ws.conf",
-  "description": "YAML/INI 配置文件、默认对象绑定与 shared 发布。conf.load 直接更新传入对象，支持原子重载和轮询更新；按扩展名选择格式，失败保留最后成功配置。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "description": "YAML/INI文件、默认对象绑定、Runtime全局section缓存及显式shared发布。业务conf.load/open和已提交reload保留文件各段，其他module用load_section按自己的默认值读取；parse仍纯解析，失败保留旧配置。兼容Lua片段不代表逐条严格WS检查。",
   "entries": [
     {
       "id": "conf-format",
       "name": "ConfigFormat",
-      "signature": "INI: [ENV] / [CONF] / [SETTING] / [registered section]",
+      "signature": "INI: [ENV] / [CONF] / [SETTING] / [named section]",
       "category": "格式与转换",
       "summary": "INI 配置语法、变量展开和转换规则；YAML 规则见 YamlConfigFormat。",
       "description": [
         "conf.load/conf.open 按文件名扩展名选择格式：.yaml/.yml 不区分大小写，其余扩展名或无扩展名按 INI。conf.parse 没有文件名，默认 INI；parse/open 可用 options.format 显式指定 ini 或 yaml。配置始终作为数据解析，不执行代码。",
         "配置是纯文本，不执行 Lua。空行和去空白后以 # 开头的整行注释被忽略；以第一个 = 分成键和值并去掉两端空白。conf.load 允许文件开头不写 [CONF]，此前的键直接属于根对象；conf.parse/conf.open 仍要求键位于分段内。不支持 include、续行、分号注释或行尾注释；值内 # 保留为普通字符。",
-        "分段名不区分大小写。根分段默认 [CONF]；额外分段通过 options.sections 映射到结果中的点路径。重复分段按文件顺序合并，重复完整键后值覆盖前值；父子路径与标量冲突会失败。 当 section 选择其他根分段时，[CONF] 仍被识别但不绑定到结果。",
-        "[ENV] 无论出现在哪里都先处理，内部按出现顺序展开。它只建立本次加载的局部变量环境，不修改进程环境，也不自动作为 shared 数据发布。${name} 按 vars、文件 ENV、options.env、宿主环境顺序查找；USER_HOME_DIR 可从 HOME 提供回退。替换得到的文本不递归展开。 没有结束花括号的 ${ 开头文本按字面量保留。",
+        "分段名不区分大小写，根默认[CONF]。业务conf.load/open及其reload保留文件中的全部命名分段：显式绑定的段更新目标，未绑定段只进入Runtime全局缓存，不混入原obj或File本地结果。conf.parse及无registry的内部C兼容工厂保持旧语义，未登记自定义段仍CONF_SECTION。重复段/完整键按文件顺序合并覆盖，父子路径与标量冲突失败；选择其它根时[CONF]不绑定本地根。",
+        "[ENV]先按文件顺序建立本次局部变量，不修改进程环境。${name}按vars、文件ENV、options.env、宿主环境查找，USER_HOME_DIR可回退HOME；替换文本不递归展开。文件成功接受时冻结变量展开，后续load_section不读环境或磁盘；ENV只供展开，不能作为全局段读取。",
         "结果从 defaults 开始，绑定根/自定义分段，再应用环境中的 CFG_* 覆盖，最后检查 required 并调用 validate。CFG_server.port 对应结果 server.port；环境覆盖使用同一 types 规则。 CFG_* 的值同样会执行本模块的 ${} 展开；这与 Go 版本的部分环境绑定细节不同。",
         "[SETTING] 保存到结果的 settings 子树，作为普通配置数据；不会写入 Lua 全局变量或 Go 包级指针，也不执行 Go conf.* 控制项。",
-        "conf.parse/conf.open 处理 INI 时，未在 types 登记的值保持 string。conf.load 则从传入对象的默认值推断 integer、number、boolean、string 及数组元素类型；原来是字符串的字段不会因内容像数字而自动改成 number。无默认值的新字段按有限数字、布尔或字符串推断。INI 数组以逗号分列、竖线分行，支持双引号保护逗号；字符串仅剥离外围双引号并处理反斜杠双引号，不执行 Lua 转义或表达式。"
+        "conf.parse/conf.open 处理 INI 时，未在 types 登记的值保持 string。conf.load 则从传入对象的默认值推断 integer、number、boolean、string 及数组元素类型；原来是字符串的字段不会因内容像数字而自动改成 number。无默认值的新字段按有限数字、布尔或字符串推断。INI 数组以逗号分列、竖线分行，支持双引号保护逗号；字符串仅剥离外围双引号并处理反斜杠双引号，不执行 Lua 转义或表达式。",
+        "全局缓存保存schema-neutral的INI原文本值及YAML标量标签/引号/null语义，不保存发布者obj默认值或其最终类型结果；load_section按接受者当前obj默认值重新转换/覆盖。同一份文件可由不同module以整数或字符串等各自schema读取。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -78,13 +79,14 @@
       "category": "格式与转换",
       "summary": "支持嵌套对象和数组的 YAML 配置子集及其与 INI 的对应关系。",
       "description": [
-        "按 YAML 映射、序列和标量表达配置，支持缩进与流式写法、单/双引号、多行字符串和注释。默认根映射直接对应 obj；也可用 CONF 映射明确包住根配置，ENV/SETTING 与已登记分段作为顶层保留项。分段匹配不区分大小写；无 CONF 包裹时，其他顶层键就是根对象字段。 若显式使用 CONF 包裹，顶层只能包含 CONF、ENV、SETTING 与已登记命名分段，不能再混入普通根字段。",
+        "YAML支持缩进/流式映射序列、引号、多行字符串和注释。无CONF包裹时维持原根映射语义，普通顶层键仍是obj字段；业务全局缓存同时把每个顶层mapping按大写section名保留。有显式CONF时，未绑定的额外mapping仅作为全局section保留、不混入obj，额外scalar仍拒绝。conf.parse及NULLregistry兼容工厂继续要求额外段显式登记。ENV/SETTING及已登记段沿原保留项规则处理。",
         "嵌套映射自然对应 Lua table，序列对应从 1 开始的稠密数组。键须为字符串；支持 a.b.c 这样的点路径键。配置中的重复键、重复点路径以及点路径与嵌套映射产生的歧义均拒绝，不静默选择其一。",
         "无 types 或默认值约束时，未加引号的小写 true/false 解析为 boolean；十进制整数、浮点数及指数写法解析为有限 number，0x/0o 不作隐式数值转换，.nan/.inf 等非有限数字拒绝。null、~ 或空标量用于清除映射字段。引号内标量保持字符串；显式标准标量标签按对应类型处理。提供 types 或非 nil 默认值时优先按该类型转换，字符串默认值可保留看似数字的文本。拒绝自定义对象标签，不构造任意原生对象或执行代码。",
         "提供默认值时，字段按目标默认类型检查/转换；映射递归覆盖，数组整体替换，不把新数组元素逐项拼进旧数组。未配置字段继续使用默认值。YAML null 显式清除字段，与缺省不同；数组中的 null 拒绝，以保持连续索引。",
         "锚点与后向别名支持有界深复制；别名不是共享 Lua table 引用。拒绝重复锚点、尚未定义的前向别名、循环别名及 << 合并键；展开结果受相同节点、字符串与深度预算约束。",
         "YAML 更适合层次化对象、多行字符串与数组；INI 更适合简单键值、人工快速修改和已有配置迁移。两种格式最终走同一候选验证、默认值覆盖和 shared 发布流程。",
-        "YAML 字符串同样支持 ${name} 变量展开，包括引号字符串与键名；ENV 顶层映射先按文件顺序建立局部变量，CFG_* 最后覆盖根配置。需要字面量 ${ 时，不存在的变量仍会导致 CONF_VARIABLE；不递归展开替换结果。"
+        "YAML 字符串同样支持 ${name} 变量展开，包括引号字符串与键名；ENV 顶层映射先按文件顺序建立局部变量，CFG_* 最后覆盖根配置。需要字面量 ${ 时，不存在的变量仍会导致 CONF_VARIABLE；不递归展开替换结果。",
+        "业务文件加载会保留未显式绑定的命名段供全局load_section读取，而不混入调用方原obj；conf.parse保持其原有根/命名段识别和未登记段错误。缓存保留YAML标签、引号与null，不先按发布者defaults/types丢失这些信息，读段时再按调用者默认值转换。"
       ],
       "status": "implemented",
       "language": "YAML",
@@ -125,7 +127,7 @@
       "category": "解析与加载",
       "summary": "将配置文本解析成独立普通 Lua 数据 table。",
       "description": [
-        "同步读取传入字符串，按 ConfigFormat 的规则构造完整候选，不读配置文件，不执行配置内容，也不发布 shared 数据。变量展开仍读取本次宿主环境快照；需要与环境隔离时显式提供变量。",
+        "同步解析传入字符串并构造独立候选；不读配置文件、不执行内容、不发布shared，也不写Runtime全局section缓存。保持原有显式分段注册规则。变量展开读取本次宿主环境快照，需要固定输入时显式提供vars/env。",
         "所有阶段成功才返回完整结果；parse/type/required/validate 失败返回 nil,error。返回 table 由调用 VM 拥有，修改它不会影响其他 VM。"
       ],
       "status": "implemented",
@@ -163,7 +165,7 @@
           "name": "options.sections",
           "type": "table<string,string>",
           "required": false,
-          "description": "额外分段到输出点路径的映射，例如 {DATABASE=\"database\"}。只接受显式登记的额外分段，避免拼写错误被忽略。",
+          "description": "额外分段到本地结果点路径的映射，例如{DATABASE=\"database\"}。conf.parse只接受登记额外段；业务conf.open未绑定段改为保留到全局缓存而不混入本地结果。",
           "default": "{}"
         },
         {
@@ -289,15 +291,16 @@
       "name": "conf.load",
       "signature": "conf.load(filename, obj [, section1, sectionobj1, ...]) -> true, nil, ConfigFile | false, error",
       "category": "解析与加载",
-      "summary": "用对象现有值作为默认配置，成功后直接原地更新所有传入对象。",
+      "summary": "以对象当前值为默认配置，原地更新并接受文件全部分段到全局缓存。",
       "description": [
         "主入口面向已有默认值的 Lua 对象。文件根配置加载到 obj；可继续成对传入分段名与目标对象。只需读取第一个返回值判断成功，失败为 false,error，不需要通过 get 访问字段。",
-        "按扩展名自动选择 YAML 或 INI；相对路径基于 runtime.lua 所在目录，也接受绝对路径。加载在当前 VM 内同步完成，不 yield，不执行文件内容，不自动发布 shared，也不自动启动监控。",
+        "按扩展名选择YAML/INI；相对路径基于运行配置文件目录，也接受绝对路径。同步不yield，不执行配置内容。成功事务同时更新绑定对象、File快照和Runtime全局section缓存；shared发布和watch仍需显式调用。",
         "先完整读取、解析、类型转换并构造所有对象候选，成功后一次提交。文件仅覆盖出现的字段，未出现字段保留初始默认值；例如 obj.a.b.c 原为整数 12，INI 的 a.b.c=13 加载后可直接读取 obj.a.b.c==13。 INI 可以直接从 a.b.c=13 开始，不必额外添加 [CONF]；后续显式分段仍可正常使用。",
         "从默认值推断 INI 字段类型：integer、有限 number、boolean、string 及非空数组元素；已有字符串字段仍保留字符串。无默认值的新字段自动识别小写 true/false、有限十进制数字、逗号/竖线数组，其他值保留字符串，双引号可保持字符串。嵌套映射递归覆盖，数组整体替换。",
-        "根 [CONF]/YAML 根映射绑定 obj；命名分段匹配不区分大小写，例如 \"DATABASE\", database。可选 ConfigFile 的完整数据以 obj 字段为根，命名分段作为使用调用时原始 section 名称的子树。未登记 INI 分段会失败，ENV、CONF、SETTING 为保留名。",
+        "根[CONF]/YAML根映射绑定obj，额外命名段按调用时名称绑定，匹配不区分大小写。未显式绑定的命名段仍被接受并全局保留，不进入obj或File本地数据；ENV只用于展开，不能作为业务分段读取。File完整本地数据仍由根字段与显式绑定段组成。",
         "成功返回的第三项可选句柄保留本次初始默认值、文件位置及对象绑定；用于 publish/reload/watch。使用同一句柄重载时，文件删除的字段会恢复到本次 load 开始时的默认值；重新调用 conf.load 则以对象当时的内容作为新的默认值。",
-        "文件/解析/类型/绑定失败不修改任何传入对象；绑定句柄重载发布失败也保留全部对象和 shared 旧版本。原有根 table 与可复用嵌套 table 保持身份，业务缓存的子表引用在重载后仍可读取更新。"
+        "文件、解析、类型、绑定或全局缓存准备失败不修改传入对象。成功前完成普通可失败准备；绑定句柄重载遇这些错误仍保留缓存、文件快照和已有shared CAS版本。原根table与可复用嵌套table保持身份。外部脚本预算中断的结果边界见本页事务说明，不能仅凭外层报错推断未提交。",
+        "全局缓存是用户明确选择的ambient配置写作用域：任何module成功load/open文件都会发布其分段，所有module可load_section读取，包括token等字段，不承诺秘密隔离。close/GC或发布者停止/重启不会撤销已接受缓存；Runtime销毁才释放。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -327,7 +330,7 @@
         {
           "name": "ok",
           "type": "boolean",
-          "description": "true 表示读盘和全部对象提交已完成；false 表示失败且对象未更改。"
+          "description": "true表示读盘、对象/File及全局段接受已提交；已识别配置失败返回false,error并保留旧值。外部admin/script预算中断可能晚于完整提交，外层失败不证明未生效。"
         },
         {
           "name": "error",
@@ -359,7 +362,7 @@
         },
         {
           "code": "CONF_PARSE / CONF_YAML / CONF_SECTION / CONF_VARIABLE",
-          "description": "格式、类型转换、配置路径、分段或变量错误，返回 false,error。"
+          "description": "格式、类型、路径、分段结构/歧义或变量错误；普通未绑定命名段在业务load中保留，不因未绑定而失败。"
         },
         {
           "code": "CONF_LIMIT",
@@ -367,15 +370,20 @@
         },
         {
           "code": "Lua 内存错误",
-          "description": "受保护加载阶段的分配错误通常返回 false,error；进入保护调用前或构造结果等保护边界外仍可能抛 Lua 原生错误。对象事务保证不留下部分更新。"
+          "description": "受保护加载阶段的分配错误通常返回false,error；进入保护调用前或构造结果等保护边界外仍可能抛Lua原生错误。事务不留下部分对象更新，但错误若发生在完整提交之后，不撤销已提交结果。"
+        },
+        {
+          "code": "CONF_MEMORY / CONF_LIMIT / CONF_VERSION_EXHAUSTED",
+          "description": "全局缓存分配、固定来源/段数/control/wire预算或提交版本耗尽，当前接受失败；对象、File、缓存及已有shared保持旧值。"
         }
       ],
       "notes": [
         "目标对象不应使用共享子表形成多个配置位置；即使没有环，重复引用也拒绝，避免一个目标字段同时表示两处独立配置。业务在绑定之外缓存子表引用不受此限制。",
         "load 的简单签名不接受 options；需要显式格式、types、vars、required 或 validate 时使用 conf.open。",
-        "ConfigFile 的已接受快照与业务对象分开保存；直接写 obj 只改变本 VM 对象，不自动写文件或发布 shared。重载重新根据初始默认值和文件构造结果。",
-        "关闭句柄会解除自动更新并释放其本地状态；传入对象保留最后成功值，已发布 shared 也保留最后版本。",
-        "INI 自动数组最多二维；有默认数组时按对应索引元素推断，新增元素沿用第一个默认元素的类型，空默认数组的元素自动推断。"
+        "File已接受本地快照与业务obj分开，直接改obj不会写文件、shared或全局缓存；reload仍按该File初始默认值构造绑定候选。全局原始段不掺入发布者默认值。",
+        "关闭句柄解除本地自动更新并释放其状态；业务对象、shared最后值和Runtime全局缓存继续保留。",
+        "INI 自动数组最多二维；有默认数组时按对应索引元素推断，新增元素沿用第一个默认元素的类型，空默认数组的元素自动推断。",
+        "提交/回滚短暂暂停GC和Lua hooks并恢复精确hook倒计数，仅限有界可信提交；正常解析和用户校验仍受预算约束。外部预算hook恢复后报错可能发生在整笔提交之后，详见全局缓存事务说明。"
       ],
       "examples": [
         {
@@ -395,12 +403,13 @@
       "name": "conf.open",
       "signature": "conf.open(path [, options]) -> ConfigFile | nil, error",
       "category": "解析与加载",
-      "summary": "读取配置文件并建立可发布、重载和监控的本 VM 句柄。",
+      "summary": "读取并接受文件全局分段，建立可显式shared发布/重载的本VM句柄。",
       "description": [
         "path 相对 runtime.lua 所在目录解释，也接受绝对路径；不相对工作目录或业务 source_root。每次读取按原始路径重新打开，因此编辑器原子替换文件或软链接目标更新可被后续 reload 看到。",
         "只接受普通文件，同步完成两次有界捕获并比较内容与文件身份/元数据。读取期间检测到变化会失败；文件不会作为业务源码封存，也不执行其中的代码。",
-        "成功时仅建立本地配置对象；必须显式 publish 才发布 shared，显式 watch 才开始定时监控。传入选项的数据配置会复制保存，后续修改原 options 不改变此句柄。",
-        "需要直接以现有 Lua 对象的字段作为默认值并原地更新时，优先使用 conf.load；open 仍适合显式 defaults/types/required/validate 的独立配置快照。"
+        "成功读取/解析后提交Runtime全局section缓存并建立本地File；显式publish才写shared，显式watch才启动监控。options数据复制保留，后续修改原options不改变此句柄；全局缓存保存原始schema-neutral段，不照搬本地默认值/转换结果。",
+        "需要直接以现有 Lua 对象的字段作为默认值并原地更新时，优先使用 conf.load；open 仍适合显式 defaults/types/required/validate 的独立配置快照。",
+        "未绑定命名段保留在全局缓存而不进入File本地结果。另一module可直接load_section读取，不要求保存File、注册shared数据集或通过MQ找发布者；该操作是面向全Runtime的配置写入，所有module均可读接受的字段。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -437,7 +446,7 @@
           "name": "options.sections",
           "type": "table<string,string>",
           "required": false,
-          "description": "额外分段到输出点路径的映射，例如 {DATABASE=\"database\"}。只接受显式登记的额外分段，避免拼写错误被忽略。",
+          "description": "额外分段到本地结果点路径的映射，例如{DATABASE=\"database\"}。conf.parse只接受登记额外段；业务conf.open未绑定段改为保留到全局缓存而不混入本地结果。",
           "default": "{}"
         },
         {
@@ -494,7 +503,7 @@
         {
           "name": "file",
           "type": "ConfigFile | nil",
-          "description": "本 VM 的配置对象；包含最后一次成功接受的内容及规则，不保留打开的文件描述符。"
+          "description": "当前VM拥有的File，保留最后接受字节与规则、不保留打开fd；成功前已提交全局分段，close不撤销该缓存。"
         },
         {
           "name": "error",
@@ -537,7 +546,7 @@
         },
         {
           "code": "CONF_SECTION",
-          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+          "description": "非法/歧义的分段结构；正常未绑定命名段在Runtime业务文件路径接受并保留，不因此报未登记。无registry兼容工厂仍沿旧未登记段规则。"
         },
         {
           "code": "CONF_REQUIRED",
@@ -546,19 +555,171 @@
         {
           "code": "CONF_YAML",
           "description": "YAML 语法、多文档或底层解析错误，返回 nil,error；标签、根结构等配置语义错误为 CONF_PARSE。"
+        },
+        {
+          "code": "CONF_MEMORY / CONF_LIMIT / CONF_VERSION_EXHAUSTED",
+          "description": "全局缓存分配、固定来源/段数/control/wire预算或提交版本耗尽，当前接受失败；对象、File、缓存及已有shared保持旧值。"
         }
       ],
       "notes": [
         "每次文件读取与解析都同步执行，不 yield。文件描述符在向 Lua 分配结果字符串前已关闭。",
-        "ConfigFile 不能经跨 VM MQ 发送；消费者通过 shared.open 读取已发布数据。",
+        "File不能经MQ发送；其它module可以load_section取得自己的普通table快照，或在显式publish后通过shared.open读取共享数据。两者是不同接口和版本域。",
         "双次捕获只能发现观察到的内容/元数据变化，不能判断原地写入者是否暂时停在半份文件。生产更新应写临时文件后原子 rename，并用 required/validate 检查业务完整性；shared 发布本身仍是整版本原子切换。",
-        "选项中的 vars/env/types/sections 每个字符串映射最多 100000 项，键和值合计最多 4 MiB；required 最多 100000 个路径且总路径文本最多 4 MiB。超过这些选项预算抛 CONF_ARGUMENT。"
+        "选项中的 vars/env/types/sections 每个字符串映射最多 100000 项，键和值合计最多 4 MiB；required 最多 100000 个路径且总路径文本最多 4 MiB。超过这些选项预算抛 CONF_ARGUMENT。",
+        "已识别解析/校验及缓存准备错误保留旧缓存；有界可信提交/回滚才暂停GC和Lua hooks并恢复精确hook倒计数。外部admin/script预算hook可能在整笔提交后报错，外层脚本失败不意味着全局段未发布。"
       ],
       "examples": [
         {
           "title": "Lua兼容片段：打开并读取配置",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    print(cfg:get(\"server\", \"port\"))\n    cfg:close()\nend}"
+        }
+      ]
+    },
+    {
+      "id": "conf-section-cache",
+      "name": "GlobalConfigSections",
+      "signature": "成功conf.load/open/File:reload → Runtime全局分段；conf.load_section(name,obj) → 本VM快照",
+      "category": "全局分段缓存",
+      "summary": "以每来源整代和最近成功整段覆盖管理进程配置缓存。",
+      "status": "implemented",
+      "language": "WS / Lua兼容",
+      "source": "lualib/ws/conf.lua",
+      "description": [
+        "WS Runtime为所属module提供统一section registry。成功业务load/open和已提交reload发布文件各段，conf.parse仍纯解析。来源缓存由Runtime独立持有，发布者File关闭/GC、module stop/restart后保留；不跨Runtime/进程，不做持久化。",
+        "同名分段由最近成功接受该段的文件整段优先，不跨文件逐字段合并。文件B的段若只有port，不能从较早文件A补token；缺失字段由接受者自己的obj默认值决定。相同来源更新整代替换，删除的段撤销该来源贡献并回退到其它文件最近保留段。",
+        "缓存保留INI原值和YAML标签/引号/null等schema-neutral信息，变量在成功接受文件时冻结。load_section按读取者调用时obj默认值重新转换/overlay，不受发布者obj/defaults/types的类型选择影响；ENV只做变量展开，不能直接读取为段。",
+        "registry与每来源有额度控制的独立稳定Lua状态持有原数据，不将全文件复制到所有业务VM，也不跨VM共享业务Lua table指针。调用者defaults和结果通过codec复制，load_section只把本次结果作为调用VM普通table更新；它不建立live绑定。",
+        "普通文件发布是明确的ambient配置写作用域，所有module均可读取包括token在内的已接受段。它不沿用shared.publisher授权、不提供字段秘密隔离，也不借此访问别的VM私有对象。",
+        "同源旧File重载若落后于新句柄接受的来源世代，返回CONF_SOURCE_STALE，全部事务保旧。来源与缓存发布失败不能先提交shared CAS或部分修改obj；全局版本与shared DataVersion分别解释。",
+        "来源身份采用真实父目录加末级文件名规范化，不按inode或文件字节去重；同一路径原子替换仍替换该来源整代。不同末级别名路径可以形成不同来源，计入最多128个保留来源。文件物理删除导致reload失败并保旧；只有成功接受的新代删除某段才撤销其贡献。",
+        "字节未变的reload(false)先检查同源世代，未过期时返回false且不重新发布、不提升优先级/版本，也不刷新冻结变量。force=true或文件变化成功提交才增加源/全局版本并参与最近整段优先；过期句柄即使字节相同仍CONF_SOURCE_STALE。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "cache lifetime",
+          "type": "Runtime所有",
+          "description": "不因句柄或发布VM生命周期撤销；Runtime销毁后全部释放。读者普通table不会随缓存更新而自动变化。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_SOURCE_STALE",
+          "description": "旧File不能覆盖同源新接受代，reload失败且所有旧值保持。"
+        },
+        {
+          "code": "CONF_LIMIT / codec错误",
+          "description": "缓存/每来源/跨VM数据超过实现预算，接受失败；不静默丢段或部分更新。"
+        },
+        {
+          "code": "CONF_MEMORY / CONF_LIMIT",
+          "description": "分配失败、来源/段数、controlVM/native索引或总缓存/临时wire/控制执行预算超限，当前接受/读取失败，保留已有状态。"
+        },
+        {
+          "code": "CONF_VERSION_EXHAUSTED",
+          "description": "来源或全局提交版本达到Lua整数上限，拒绝新提交，不回绕。"
+        },
+        {
+          "code": "CONF_BUSY",
+          "description": "全局registry正处于不可重入控制操作，拒绝本次重入。"
+        }
+      ],
+      "notes": [
+        "“最近”按成功提交顺序，不按文件mtime、段内单字段时间或VM创建顺序；单文件内重复段/键仍遵守原格式规则。",
+        "load_section再次调用以obj当前内容为默认，不记住第一次读取前的默认值；希望删除项恢复固定默认值时，调用方应先建立新的默认对象再读取。",
+        "固定预算：最多128来源、每来源1024段；每来源controlVM及native索引合计64MiB，全部已接受与准备候选合计256MiB；defaults/result传输wire最多16MiB，codec另限100000节点/48层；每独立control操作最多20000000指令或1000ms。普通配置输入仍最多4MiB、100000节点/32层，不能用缓存预算绕过。",
+        "原子提交及必要回滚仅在有界、可信的内部提交区间暂停GC和Lua hooks；读取、解析、类型转换、用户validate及候选准备不在该区间。退出时恢复原GC状态及精确hook倒计数，不能通过反复配置提交重置指令预算。",
+        "普通解析、转换、校验、CAS或提交前准备失败保留旧状态；但外部admin/script预算hook可能在整笔事务已完成、hooks恢复后才报错。外层脚本报错或pcall失败不能据此推断配置没有副作用，应核对当前对象、File状态和缓存版本。"
+      ],
+      "examples": [
+        {
+          "title": "两文件同段整段优先（规则示意）",
+          "language": "text",
+          "code": "A.ini先成功接受：\n[TELNET_DEBUG]\nport=2324\ntoken=older-token\n\nB.ini后成功接受：\n[TELNET_DEBUG]\nport=2325\n\n新默认对象读取时选择整个B段，不从A补token。\nB下一代删除该段 → 回退A仍保留的整个段。\nclose句柄不撤销；no-op reload不改变优先级。"
+        }
+      ]
+    },
+    {
+      "id": "conf-load-section",
+      "name": "conf.load_section",
+      "signature": "conf.load_section(name, obj) -> true, nil, version | false, error",
+      "category": "全局分段缓存",
+      "summary": "按调用方当前默认对象读取全局已接受分段，并原地overlay。",
+      "status": "implemented",
+      "language": "WS / Lua兼容",
+      "source": "lualib/ws/conf.lua",
+      "description": [
+        "读取当前Runtime全局缓存中胜出的整段，不访问文件系统、不经MQ、不yield，也不读取源module的Lua对象。目标必须为当前VM的普通映射table，使用该次调用时已有字段作为默认值；只覆盖文件出现的字段，嵌套映射递归覆盖，数组整体替换。",
+        "先完整构造/转换候选及对象补丁，全部成功才原地提交；已识别缺段、转换或候选准备失败保持obj。INI按当前默认类型推断转换；YAML仍保留其标签/引号/null语义，null可清除映射字段，非空数组不作分段根。新的未知叶子沿用conf.load的自动转换规则。",
+        "这是一次snapshot读取，不是live对象绑定：成功后其它文件或reload更新缓存不会自动修改obj，再调用才读取新段；再次调用仍以obj当前内容为默认，不恢复最初默认值。",
+        "胜出文件整段优先，未出现字段只取当前obj默认值，不从其它文件同段补齐。变量是接受文件时冻结结果，读取时不重新查ENV或宿主环境；ENV只用于展开，不能作为缓存段读取。",
+        "所有module都能读取全局接受的业务段，包括token等字段；不得将该接口描述为按module秘密隔离。跨VM只复制defaults/结果的有限纯数据，返回表属于当前VM，不共享原始业务对象指针。"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "description": "非空、无NUL且无首尾空白，最长4194304字节，匹配不区分大小写；不是文件/module名或点路径。ENV不提供读取，返回CONF_SECTION_NOT_FOUND。"
+        },
+        {
+          "name": "obj",
+          "type": "plain table",
+          "required": true,
+          "description": "调用时的默认值和接收对象；无metatable、无环/重复子表引用，分段根为映射。规则同conf.load对象，成功原地更新，失败不改。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "true为本次snapshot候选已原地提交；已识别缺段/转换/配置预算失败返回false,error且obj未改。外部脚本预算中断可能晚于完整提交，参见事务限制。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败带CONF_*等稳定前缀的诊断。生命周期禁止或保护外内存错误仍可能抛错。"
+        },
+        {
+          "name": "version",
+          "type": "integer|nil",
+          "description": "成功读取时整个Runtime registry的global_version提交序号；其它无关来源成功更新也可能使它变化。不是胜出来源自己的source_version、File.shared版本或DataVersion，不建立live绑定。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_SECTION_NOT_FOUND",
+          "description": "没有可读取的已接受段（包括ENV不提供读取），返回false,error并保持obj。"
+        },
+        {
+          "code": "CONF_ARGUMENT / CONF_BINDING",
+          "description": "名称、plain映射目标或对象树结构不合法，失败不部分覆盖。"
+        },
+        {
+          "code": "CONF_PARSE / CONF_YAML / CONF_LIMIT / codec错误",
+          "description": "按接收者默认类型转换、YAML结构或资源限制不满足，失败保持原obj。"
+        },
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN",
+          "description": "加载/prepare或VM关闭等生命周期阶段不允许配置访问，直接抛错；在init/消息任务中调用。"
+        },
+        {
+          "code": "CONF_MEMORY / CONF_BUSY / CONF_CONTROL",
+          "description": "分配、registry重入或控制求值边界错误，返回false,error并保持对象；控制指令/时限超额通常为CONF_LIMIT。"
+        }
+      ],
+      "notes": [
+        "不返回或保留ConfigFile，不自动开始watch，也不自动publish shared。",
+        "缺段时可由调用方明确选择沿用默认值；其它错误不可静默当成无配置，例如Telnet启动必须因非法值失败。",
+        "defaults/result经16MiB有界codec复制，另受100000节点/48层与原配置32层等限制。control求值最多20000000指令/1000ms；这些配置转换/控制预算失败保持obj。",
+        "仅有界可信提交/回滚暂停GC和Lua hooks，结束恢复精确hook倒计数。外部admin/script预算hook可在对象已整笔提交后报错；外层脚本报错或pcall失败不能推断obj未更新。"
+      ],
+      "examples": [
+        {
+          "title": "WS业务启动任务：以本VM默认值读取全局段",
+          "language": "ws",
+          "code": "local conf=require(\"ws.conf\")\nlocal options: {string:any} = {host=\"127.0.0.1\",port=2323,max_clients=4}\nreturn {init=function()\n local ok,err,version=conf.load_section(\"telnet_debug\",options)\n assert(ok,err) -- 段须先被某次load/open或启动预载接受\n print(options.host,options.port,version)\nend}"
         }
       ]
     },
@@ -737,7 +898,8 @@
       "notes": [
         "同步完成，不 yield；成功表示 shared 原子提交已完成。发布者 VM 中的解析数据仍是本地副本，跨 VM 读取共享的是原生不可变树。",
         "shared 预算包括当前版本、构建候选和仍被读者持有的历史版本；容量不足时保留旧配置。",
-        "同一发布者另一个 WriterHandle 已更新数据时，本对象的旧 expected 会持续冲突；应先协调写入归属，再显式重新 open/publish 建立新基线，不会自动以最新版本覆盖他人更新。"
+        "同一发布者另一个 WriterHandle 已更新数据时，本对象的旧 expected 会持续冲突；应先协调写入归属，再显式重新 open/publish 建立新基线，不会自动以最新版本覆盖他人更新。",
+        "全局section缓存已在load/open/已提交reload时接受；publish只控制显式shared数据集，不把全局缓存改成shared绑定，也不改变全局段优先级。"
       ],
       "examples": [
         {
@@ -752,12 +914,13 @@
       "name": "ConfigFile:reload",
       "signature": "file:reload([force]) -> changed, version | nil, error",
       "category": "共享发布与重载",
-      "summary": "重新读取配置，成功后同时更新本地数据和绑定的 shared 版本。",
+      "summary": "重读文件并原子提交本地对象、全局section缓存和已绑定shared版本。",
       "description": [
-        "重新按当前磁盘路径捕获文件。默认与最后成功接受的文件字节比较，完全相同则返回 false 与当前已发布版本，不重新解析或增加版本。",
-        "文件变化或 force=true 时完整解析、环境展开、转换、required 和 validate，再向绑定的数据集执行 CAS 发布。所有可失败阶段成功后才提交文件对象状态；若来自 conf.load，同步原地更新全部绑定对象。未绑定数据集时仅提交本地对象与快照。",
-        "文件不存在、读取中变化、语法/校验失败、CAS 冲突或共享内存预算不足都返回 nil,error，旧数据继续可读，后续 reload 可以恢复。",
-        "conf.load 句柄每次从首次加载前保存的默认值构造候选；删除文件配置项会恢复初始默认值。原有根与可复用嵌套 table 保持身份，数组按整组结果更新。失败保留所有绑定对象、已接受文件字节及 shared 旧版本。"
+        "先核对本句柄全局来源世代，落后则CONF_SOURCE_STALE，即使磁盘字节相同。未过期且force=false、文件字节未变时返回false及原shared版本；不parse、展开、发布，不提升全局来源优先级或版本。",
+        "文件变化或force=true时重新解析/冻结变量、转换、required/validate，准备全局来源整代和本地对象补丁，再对已有shared绑定执行CAS。所有可失败检查成功后才统一提交缓存、File和业务对象；未绑定shared时也必须提交全局段。",
+        "读盘、语法/校验、全局来源版本、缓存额度、shared CAS或对象绑定失败均保留原File/obj/cache/shared，不产生部分接受；错误经nil,error返回。",
+        "conf.load句柄每次从首次加载前保存的默认值构造候选；删除文件配置项会恢复初始默认值。原有根与可复用嵌套table保持身份，数组按整组结果更新。普通配置解析、校验、CAS和提交前准备失败保留全部旧状态；外部预算中断发生在完整提交之后时不回滚已提交结果。",
+        "同一来源被其它File句柄成功接受新一代后，旧句柄reload返回CONF_SOURCE_STALE，不能用旧规则/默认值反向覆盖较新的全局来源；force不绕过世代校验。重新open/load获得当前来源身份后再管理。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -826,7 +989,7 @@
         },
         {
           "code": "CONF_SECTION",
-          "description": "配置出现未登记的自定义分段，返回 nil,error。"
+          "description": "非法/歧义的分段结构；正常未绑定命名段在Runtime业务文件路径接受并保留，不因此报未登记。无registry兼容工厂仍沿旧未登记段规则。"
         },
         {
           "code": "CONF_REQUIRED",
@@ -842,12 +1005,21 @@
         },
         {
           "code": "Lua 内存错误",
-          "description": "受保护操作内通常返回 nil,error，保护边界外仍可能抛错；绑定对象、已接受快照和 shared 版本不会部分提交。"
+          "description": "受保护操作内通常返回nil,error，保护边界外仍可能抛错；事务不留下绑定对象、已接受快照与shared版本的部分提交。完整提交后发生的外层错误不撤销已提交结果。"
+        },
+        {
+          "code": "CONF_SOURCE_STALE",
+          "description": "该File记录的全局来源世代已被其它句柄更新，拒绝reload并保留obj/File/global cache/shared旧值；force不能绕过。"
+        },
+        {
+          "code": "CONF_MEMORY / CONF_LIMIT / CONF_VERSION_EXHAUSTED",
+          "description": "全局缓存分配、固定来源/段数/control/wire预算或提交版本耗尽，当前接受失败；对象、File、缓存及已有shared保持旧值。"
         }
       ],
       "notes": [
         "不 yield；配置数据更新不属于业务 Lua 源码热更新，不替换 module VM、函数或 require 缓存。",
-        "未改变字节时不会重新读取环境展开结果；需要显式 force=true。"
+        "字节未变的非强制reload不刷新冻结环境/变量或全局优先级；force=true成功才重新提交。仍不能绕过同源旧handle的stale检查。",
+        "有界可信提交/回滚才暂停GC与Lua hooks，退出恢复精确hook倒计数；读取、解析及用户校验不暂停。外部admin/script预算hook恢复后可能在整笔事务已完成后报错，不能依据外层脚本或pcall失败断言reload没有副作用。"
       ],
       "examples": [
         {
@@ -864,10 +1036,11 @@
       "category": "更新监控与生命周期",
       "summary": "启动一个框架任务，定时检查并重新发布变化文件。",
       "description": [
-        "要求文件已经成功 publish。每个对象最多有一个当前监控循环；重复 watch 返回已有任务身份。通过 module.spawn_child 创建本 VM 的普通框架任务，每轮 module.sleep 后调用 reload，不使用额外 OS 线程或系统文件监控。",
+        "业务File已成功接受到全局缓存后即可watch，不要求显式shared.publish。每File最多一个当前循环，重复watch返回原任务；module.spawn_child/sleep每轮调用reload，不创建OS watcher线程。无registry内部/standalone旧工厂仍要求先有shared writer。",
         "加载失败会保留旧 shared 数据并继续下一轮。last_error 记录当前失败；错误发生变化时使用日志名 config 输出警告，并在提供 on_error 时调用它。回调抛错会额外记录 CONF_CALLBACK 诊断，不终止下一轮。",
         "监控任务属于当前 module VM。停止/重启该 VM 会结束旧监控；新 VM 需要重新 open/publish/watch。活动监控包含定时等待，会使运行器保持有工作可等待，直到 unwatch、close、module 排空停止或进程退出；仍受全局 --max-steps 调度预算约束。",
-        "对于 conf.load 返回的句柄，每次成功重载还会同步更新最初绑定的所有对象；失败时对象与 shared 均保留上一份成功值。"
+        "对于 conf.load 返回的句柄，每次成功重载还会同步更新最初绑定的所有对象；失败时对象与 shared 均保留上一份成功值。",
+        "成功reload同时提交全局缓存；错误时保留原File、绑定对象、全局段和shared。若同源被其它句柄接受，则原watch的reload可能持续CONF_SOURCE_STALE，应主动换用新句柄，不能用轮询覆盖新一代。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -922,7 +1095,7 @@
         },
         {
           "code": "CONF_NOT_PUBLISHED",
-          "description": "尚未绑定并发布 shared 数据集。"
+          "description": "仅无registry内部/standalone兼容File既未全局接受、又没有shared writer时拒绝watch；Runtime业务File接受成功即可监控。"
         },
         {
           "code": "CONF_BUSY",
@@ -945,6 +1118,11 @@
           "title": "Lua兼容片段：发布后持续监控",
           "language": "lua",
           "code": "local conf = require \"ws.conf\"\nreturn {init=function()\n    local cfg, err = conf.open(\"app.conf\", {types={[\"server.port\"]=\"integer\"}})\n    assert(cfg, err)\n    local version, publish_err = cfg:publish(\"app_config\")\n    assert(version, publish_err)\n    local task_id, watch_err = cfg:watch({interval_ms=500})\n    assert(task_id, watch_err)\n    -- 保留 cfg 供管理 dispatch 调用 cfg:reload()/cfg:unwatch()/cfg:status()。\nend}"
+        },
+        {
+          "title": "WS：直接监控全局配置，不绑定shared",
+          "language": "ws",
+          "code": "local conf=require(\"ws.conf\")\nlocal type T=require(\"ws.types\")\nreturn {init=function()\n local file,err=conf.open(\"app.ini\")\n if file is T.WsConfigFile then\n   assert(file:watch({interval_ms=1000}))\n else error(err) end\nend}"
         }
       ]
     },
@@ -1006,7 +1184,8 @@
       "category": "更新监控与生命周期",
       "summary": "查询文件对象与自动重载状态的独立快照。",
       "description": [
-        "读取本 VM 维护的状态，不访问磁盘、不请求其他 module，也不复制配置值。可用于管理接口显示最近成功版本与最近错误。"
+        "读取本 VM 维护的状态，不访问磁盘、不请求其他 module，也不复制配置值。可用于管理接口显示最近成功版本与最近错误。",
+        "source_version/global_version记录File最后成功全局接受的位置，不通过查询自动跟随其它File写入；version仍单指原shared发布版本，reload第二返回值也保持旧shared版本语义。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1052,6 +1231,16 @@
           "name": "closed",
           "type": "boolean",
           "description": "对象是否已经关闭。"
+        },
+        {
+          "name": "source_version",
+          "type": "integer|nil",
+          "description": "本句柄最后成功接受的规范来源世代；同源其它handle接受后此值不自动刷新，旧handle reload会CONF_SOURCE_STALE。无registry时nil。"
+        },
+        {
+          "name": "global_version",
+          "type": "integer|nil",
+          "description": "本句柄最后成功接受时的Runtime全局提交序号；不是当前所有来源实时版本，也不是shared DataVersion。无registry时nil。"
         }
       ],
       "errors": [
@@ -1080,9 +1269,9 @@
       "name": "ConfigFile:close",
       "signature": "file:close() -> boolean | nil, error",
       "category": "更新监控与生命周期",
-      "summary": "停止监控并释放本地配置状态，不删除 shared 最后版本。",
+      "summary": "释放本地句柄与监控，保留shared和全局section最后接受状态。",
       "description": [
-        "关闭本地句柄，使监控循环失效并释放所持本地数据及发布句柄。已发布原生数据由 shared Registry 管理，其他 module 仍能读取最后成功版本。",
+        "关闭本地句柄、使监控失效并释放本地数据/发布句柄；Runtime全局section缓存和shared最后版本各自由原生registry持有。GC、发布module停止/重启同样不会自动撤销已接受段。",
         "支持 Lua 5.5 的 <close> 局部变量；关闭为本地清理，不要求再次执行文件 I/O。重复 close 可以安全调用。"
       ],
       "status": "implemented",
@@ -1125,6 +1314,278 @@
       ],
       "aliases": [
         "ConfigFile (__close)"
+      ]
+    },
+    {
+      "id": "c-conf-registry",
+      "name": "WsConfRegistry",
+      "signature": "typedef struct WsConfRegistry WsConfRegistry;",
+      "category": "内部C接口",
+      "summary": "Runtime私有的全局分段与来源世代registry。",
+      "description": [
+        "不暴露内部布局，由create/destroy管理，独立于发布业务VM存活。只由Runtime owner线程同步访问；所有绑定VM及其协程必须在destroy前关闭。",
+        "每来源独立稳定control Lua状态持有schema-neutral文件数据，保留128来源/1024段、每来源64MiB/总256MiB等固定预算；不共享业务Lua对象指针。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "registry",
+          "type": "opaque pointer",
+          "description": "绑定到同一Runtime的module共享的原生所有权对象，不是业务Lua值，也不能经MQ传递。"
+        }
+      ],
+      "errors": [],
+      "notes": [],
+      "examples": [
+        {
+          "title": "宿主集成片段",
+          "language": "c",
+          "code": "WsConfRegistry *registry=ws_conf_registry_create();\n/* Bind every VM, run, then close all VMs. */\nws_conf_registry_destroy(registry);"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-registry-create",
+      "name": "ws_conf_registry_create",
+      "signature": "WsConfRegistry *ws_conf_registry_create(void);",
+      "category": "内部C接口",
+      "summary": "创建空全局配置registry。",
+      "description": [
+        "仅分配空原生registry，不读盘、不执行应用代码、不预载或开启watch。接收来源后由内部稳定control分配器管理其Lua状态及索引，生命周期覆盖所有业务绑定。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [],
+      "returns": [
+        {
+          "name": "registry",
+          "type": "WsConfRegistry *|NULL",
+          "description": "成功为宿主拥有的新空registry；分配失败NULL。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "NULL",
+          "description": "原生分配失败，调用方处理；此函数不通过Lua抛错。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "宿主集成片段",
+          "language": "c",
+          "code": "WsConfRegistry *registry=ws_conf_registry_create();\nif (!registry) return 1;"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-registry-destroy",
+      "name": "ws_conf_registry_destroy",
+      "signature": "void ws_conf_registry_destroy(WsConfRegistry *registry);",
+      "category": "内部C接口",
+      "summary": "在所有绑定VM关闭后释放全局来源和控制状态。",
+      "description": [
+        "必须先停止使用并关闭全部绑定VM/协程，随后释放来源control状态、索引和在途原生传输资源。不能在File:close或单个module stop时销毁共享registry。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsConfRegistry *|NULL",
+          "required": true,
+          "description": "create返回的对象；NULL安全，无效/仍被绑定VM使用的指针不合法。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "只能由owner线程调用，不与读写并发。Runtime销毁结束后缓存不再保留，不承诺跨进程持久化。"
+      ],
+      "examples": [
+        {
+          "title": "宿主集成片段",
+          "language": "c",
+          "code": "/* After all bound lua_State objects are closed: */\nws_conf_registry_destroy(registry);"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-push-registered-api",
+      "name": "ws_conf_push_registered_api",
+      "signature": "int ws_conf_push_registered_api(lua_State *L, const char *config_directory,\n    WsConfGuard guard, void *context, WsConfRegistry *registry,\n    int shared_index, int module_index, int log_index);",
+      "category": "内部C接口",
+      "summary": "为当前业务VM绑定共享registry的ws.conf。",
+      "description": [
+        "构造受信任工厂并只压入公开M表，private Controls/AST/冻结环境/control state不向业务暴露。load/open/reload使用registry事务，load_section跨控制VM只传有限codec数据。绑定本身不读配置文件，也不watch。",
+        "保留输入栈，API表身份来自当前实际VM的shared/module/log绑定。执行受信任Lua并可分配/抛错，调用方须处于保护边界。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "owner线程上的目标业务VM/协程，必须有Lua错误保护。"
+        },
+        {
+          "name": "config_directory",
+          "type": "const char *",
+          "required": true,
+          "description": "非空绝对配置目录，须小于PATH_MAX；绑定复制该字符串。"
+        },
+        {
+          "name": "guard",
+          "type": "WsConfGuard|NULL",
+          "required": true,
+          "description": "生命周期检查，NULL表示允许；回调不得调用Lua/分配/yield/保留Lua指针。"
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "required": true,
+          "description": "借用的guard上下文，至少存活至全部相关VM/协程关闭。"
+        },
+        {
+          "name": "registry",
+          "type": "WsConfRegistry *|NULL",
+          "required": true,
+          "description": "Runtime业务绑定传非NULL，借用且必须比VM长寿；NULL退回旧独立解析语义。"
+        },
+        {
+          "name": "shared_index / module_index / log_index",
+          "type": "int",
+          "required": true,
+          "description": "已经在当前栈中的实际VM API表索引，支持绝对或普通相对索引，不支持pseudo-index。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "stack results",
+          "type": "int=1",
+          "description": "保留原栈，额外压入当前VM的公开ws.conf表。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "Lua错误",
+          "description": "参数/栈、分配、嵌入工厂加载或执行失败抛错；不能在未保护的外部资源区调用。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "宿主集成片段",
+          "language": "c",
+          "code": "return ws_conf_push_registered_api(L,config_directory,guard,context,registry,\n    shared_index,module_index,log_index);"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-registry-preload",
+      "name": "ws_conf_registry_preload",
+      "signature": "int ws_conf_registry_preload(lua_State *L, WsConfRegistry *registry,\n    const char *config_directory, const char *path);",
+      "category": "内部C接口",
+      "summary": "在module创建前按公开open/close事务接受一个配置文件。",
+      "description": [
+        "在受保护启动控制VM中同步执行注册版open/close，按扩展名选格式并接受全局分段，不执行配置代码、不启动watch、不保留业务File。列表调用方负责顺序，逐文件是事务而不是任意多文件联合回滚。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "L",
+          "type": "lua_State *",
+          "required": true,
+          "description": "owner线程的启动控制VM，调用方必须保护Lua错误。"
+        },
+        {
+          "name": "registry",
+          "type": "WsConfRegistry *",
+          "required": true,
+          "description": "本次Runtime全局registry，覆盖控制/业务VM寿命。"
+        },
+        {
+          "name": "config_directory",
+          "type": "const char *",
+          "required": true,
+          "description": "绝对配置目录；CONFIG实际目录，无CONFIG时cwd。"
+        },
+        {
+          "name": "path",
+          "type": "const char *",
+          "required": true,
+          "description": "非空无NUL的普通数据文件路径，绝对或相对config_directory；读取/解析/预算规则同conf.open。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int=0",
+          "description": "成功恢复原栈并返回0；失败通过Lua错误交给外层启动保护，不能据返回值忽略错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_* / Lua错误",
+          "description": "读取、解析、缓存预算、类型或内存失败抛错；Runtime启动路径不继续创建module。"
+        }
+      ],
+      "notes": [],
+      "examples": [
+        {
+          "title": "宿主集成片段",
+          "language": "c",
+          "code": "/* Each call is inside the host protected configuration boundary. */\nws_conf_registry_preload(L,registry,config_directory,\"app.ini\");"
+        }
+      ]
+    },
+    {
+      "id": "c-conf-registry-release-vm",
+      "name": "ws_conf_registry_release_vm",
+      "signature": "void ws_conf_registry_release_vm(WsConfRegistry *registry, const void *vm_identity);",
+      "category": "内部C接口",
+      "summary": "业务VM关闭后回收其遗留wire/候选，保留已提交全局配置。",
+      "description": [
+        "关闭前保存lua_topointer(L,LUA_REGISTRYINDEX)，全部lua_close完成后用该身份回收所属原生传输和未提交候选，覆盖永久OOM导致Lua finalizer未运行的关闭路径。不得在仍可执行该VM/协程时调用。",
+        "不读取已关闭Lua状态、不使用其Lua对象指针，也不撤销已提交的来源快照；其它module继续读取全局缓存。registry仍须存活，调用由其owner线程完成。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/conf/conf.h",
+      "params": [
+        {
+          "name": "registry",
+          "type": "WsConfRegistry *|NULL",
+          "required": true,
+          "description": "尚未销毁的Runtime registry；NULL安全。"
+        },
+        {
+          "name": "vm_identity",
+          "type": "const void *|NULL",
+          "required": true,
+          "description": "lua_close之前保存的lua_topointer(L,LUA_REGISTRYINDEX)；只作原生身份匹配，不得在关闭后重新访问L；NULL安全。"
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "这不是File:close或全局段删除接口；已提交缓存由registry继续持有直到来源替换/Runtime销毁。"
+      ],
+      "examples": [
+        {
+          "title": "正常及永久OOM关闭均执行兜底",
+          "language": "c",
+          "code": "const void *identity=lua_topointer(L,LUA_REGISTRYINDEX);\nlua_close(L);\nws_conf_registry_release_vm(registry,identity);"
+        }
       ]
     }
   ]

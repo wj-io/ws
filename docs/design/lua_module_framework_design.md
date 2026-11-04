@@ -1,11 +1,11 @@
 # 自研 WS module 框架总体设计 v0.6
 
-- 日期：2026-11-02。
+- 日期：2026-11-04。
 - 状态：架构目标与实施依据；已有 M0 热更新语义模型、M1 首轮运行框架及 WS 前端，完整目标尚未完成。可运行能力、命令及限制见 [README](../../README.md)，不能把本文全部接口视为已经实现。
 - 当前选择：业务语言与开发契约统一使用 WS，保留 Lua 兼容能力；以 Teal 为前端基础、Lua 为内部执行内核，自有 WS 运行时承载服务能力和优化。类型、泛型已有首版支持；业务合同和状态权限系统仍待后续设计。兼容边界与阶段见 [WS 架构决策](ws_language_design.md)。
 - 本次修订：同步 WS 语言、自有运行时与 Lua 执行内核分层，保留显式检查/构建。一个具名 module 实例一个独立 VM、共享只读数据、具名实例、负载分发、消费者拉取和单例 auto_restart 保持原有范围。
 - 术语统一：业务消息队列统称 MQ（Message Queue），区分实例 MQ 与 module 组 MQ；原实例收件队列统一使用实例 MQ 名称。
-- 发布方式：业务使用 WS 源码目录和 package.wd，保留显式 ws check/build；当前编译成 Lua 后由自有运行时执行，现有 .lua 应用保留兼容入口。目标按原始 WS 来源组织加载与热更，无需手写逐文件清单；自动编译入口、完整来源映射和受管理发布另按阶段实现。
+- 发布方式：业务使用 WS 源码目录和 package.wd，保留显式 ws check/build；当前编译成 Lua 后由自有运行时执行，现有 .lua 应用保留兼容入口。按原始 WS 来源组织身份；已有 WSMP1 封存映射。可信 restart_sources 可在重启时生产检查/编译原入口，普通首次构建仍显式；完整保状态发布另按阶段实现。
 - 产品目标：建设自己的 WS module 环境，具备 module 隔离、消息、请求响应、共享只读数据、协程调度、定时器、NIO、生命周期管理和在线热更新。不依赖 Skynet 运行。
 - 实施重点：先完成最小 module 闭环与完整热更新语义，再接入真实网络和扩大 module 基础设施。
 - 核心依据：[热更新需求](lua_hot_reload_design.md)、[WS 热更新内核架构](lua_runtime_architecture.md)、[WS 语言与运行时分层](ws_language_design.md)。本文负责框架边界；函数、环境、发布、GC 和官方 Lua 升级细节以热更新内核文档为准。
@@ -326,44 +326,79 @@ order#1 和 order#2 可加载同一 order 目录，归属相同但 VM、闭包�
 
 同一批多个文件何时保存/复制完成仍须由发布请求明确给出 files/目录范围；文件 watcher 只提示变化，不推断业务批次完整。稳定 hash 能标识捕获内容，不证明若干文件属于开发者期望的同一次修改。具体捕获与发布见第 7.1 节。
 
-### 4.3 单例 auto_restart 与故障范围
+### 4.3 源码重启、单例 auto_restart 与故障范围
 
-监督者由框架原生管理层持有，不存放在被监督 module 的 Lua 堆里。它保存名称声明、desired_running、启动配置、实例最后成功的 restart_snapshot、故障记录与跨世代重启预算。
+当前 `module.restart(name)` 允许对精确实例 READY、STARTING、QUIESCING、CLOSED 或
+FAILED 直接请求重启，无需先 stop；LOADING/原生 closing 拒绝。它不按组路由选择
+实例、不广播，返回同一名称只表示接纳，不能据返回值宣布新代码已生效。
 
-| 事件 | 默认处理 |
-| --- | --- |
-| 一个消息处理器 Lua 异常 | 结束该 Task，返回 HANDLER_ERROR；不默认当作整个 VM 崩溃 |
-| 启动根任务失败、显式 module.fail 或框架判定实例不可继续 | 标记实例 FAILED，按 auto_restart 和预算决定重建 |
-| 单例自动恢复时持续启动失败 | 退避重试，次数/时间窗口超限进入 RESTART_LIMIT，需要显式维护 |
-| 人工 module.stop、关闭框架、撤销定义 | 先置 desired_running=false，不自动拉起 |
-| 不 yield 的 Lua 循环、阻塞 C 调用 | 首版不能保证即时控制/重启，显示无法到达安全边界；不能并发 lua_close 正在运行的 state |
-| Lua panic、native 崩溃、进程被终止或内存损坏 | 不作为可保证的局部 VM 恢复；需要进程级恢复或隔离 |
+每 Runtime 最多一个后台源码准备任务。它只接收复制的定义、入口和受信来源选择，
+不触碰业务 Lua state、其他 VM 堆或管理调用者权限，不执行业务入口。旧 READY
+在准备时继续接纳请求；同实例已有未完成重启报 RESTART_PENDING，准备槽被占用报
+RESTART_BUSY。候选来源、编译、归属或语法预检失败，旧 VM/世代保持，错误写入
+最多 2047 字节的 restart_error。
 
-若希望“某类未捕获处理器异常直接使实例失败”，应显式配置 fatal-handler 政策。捕获到 Lua 异常也不代表此前业务写入已回滚；框架不自动证明状态仍满足业务要求。
+来源选择分两类：
+
+- 可信配置 `restart_sources[定义名]={project_root,build_root?}` 最多 128 项。
+  项目/输出路径相对配置目录固定，在后台准备时解析；仅原 entry_script 普通 `.ws`
+  （普通目录 module 为 main.ws）可用，拒系统 catalog、c. 与已知 native 定义。
+  使用 server 生产 profile、独立缓存，缺省输出为项目 `.ws-restart/<定义名>`。
+  按 compiler report build_id 固定 `.ws-generations/<id>`，不覆盖共享生产 output。
+- 未登记源码项目时，从保存的原 source_root 或可信 catalog/current 捕获最新已发布
+  Lua/WS 代，不能退回首次 realpath 后永久固定的物理目录。manifest、WSMP1/display
+  的原始根只提供来源身份，绝不是重新读取构建机文件的授权。
+
+候选成功后的当前切换步骤：
+
+1. 在 owner 调度安全边界停止旧 VM 接纳，进入 QUIESCING，保留字符串名称和编号。
+   可选 `shutdown(reason)` 在旧捕获中作为 managed task 执行，reason 为 restart；
+   `shutdown_export` 可改导出名，`shutdown_timeout_ms` 默认 5000ms，范围 1..60000。
+   回调可 yield/call 其它实例；完成或报错/超时后才执行下一步。用户选择错误后强制
+   关闭继续启动：保留独立 `shutdown_error`、写 `ws.module` 错误日志，不并发新旧 VM。
+2. 关闭/取消旧任务与协程、实例 MQ、RPC 等待、网络和原生所有权；旧请求以
+   MODULE_RESTARTED 等明确结束，不搬到新 VM，也不自动重放。尚未绑定实例的
+   pull 组工作继续按原队列规则管理，不借重启转成已领取。
+3. 在旧 VM 已停止执行及诊断观察者安全注销后销毁旧 loader，安装候选不可变捕获。
+4. 分配新 Incarnation，保留该实例最初实际保存的 startup_args（含 spawn/load 覆盖），
+   以相同宿主预算创建新 VM 并重新执行 init。name/#id 保持，其它实例不更新。
+5. restart_pending 包含准备、提交与新 VM 的 STARTING；READY/FAILED 后结束。
+   成功清除 restart_error；新初始化失败已不能保留旧 VM，不回滚已发生副作用。
+
+准备时原 READY 仍可用；旧关闭阶段 QUIESCING 和新 LOADING/STARTING 不接纳新业务。
+`shutdown_pending` 标识关闭回调未结束，新 READY 保留上一关闭错误，下一次关闭开始
+才清空。普通 stop 无回调继续排空；有回调时传 stop，结束后取消剩余旧任务。重复
+stop 不重复回调，取消正在关闭的 restart 复用已开始的回调但不再启动候选。
+fatal/OOM/初始化失败/进程销毁直接清理，不执行业务 shutdown。关闭预算可以中断
+纯 Lua 回调及协程等待，不能安全抢占阻塞 C 调用或 Lua finalizer。
+
+准备、同步拒绝、关闭、启动、监督限额等相关失败均走 error 级 `ws.module` 日志，
+带精确名称、编号、阶段及旧/新世代；遵守日志配置，日志自身失败有有界 stderr 兜底。
+重启不保留 Lua 全局、表、闭包、upvalue、旧栈或连接；共享数据 Registry 保持最后
+发布值。C 动态库仍驻留，实例重建不会换载磁盘 .so/.dylib；原生实现升级仍需宿主
+进程重启。不 yield 长循环/阻塞 C 可能延迟安全边界，不能并发 lua_close 正在执行的
+state；原生致命错误仍需进程级诊断/恢复。
+
+自动监督状态在 VM 外保存 desired、原参数、来源选择、故障和退避/次数。
+普通消息异常默认只结束该 Task；启动任务失败、module.fail 等按 auto_restart 处理。
+单例自动恢复沿用既有退避与累计尝试上限，每次也准备新来源，失败写 restart_error；
+当前没有滑动时间窗口复位，人工 restart 重置累计次数。不能把后续更丰富的监督政策
+或未来热更新历史发布恢复写成现有能力。
 
 ```text
-READY -> FAILED -> DETACHING -> CLEANING -> BACKOFF
-                                            |
-                           desired_running? +-> LOADING -> STARTING -> READY
-                                            +-> STOPPED / RESTART_LIMIT
+manual: READY（旧VM继续） -> 后台prepare -> 安全提交 -> LOADING -> STARTING -> READY/FAILED
+                   prepare失败 -> 原VM/世代保持，restart_error
+fatal:  FAILED -> BACKOFF -> 后台prepare -> LOADING -> STARTING -> READY/FAILED
 ```
 
-默认重启步骤：
+人工 stop 清 desired/pending，取消自动退避和未提交准备并记录 RESTART_CANCELLED。
+后台编译不可强制中断，只丢弃迟到结果；旧通知/完成不能复活实例。新 init 已开始的
+副作用不能通过取消回滚。默认 `.ws-restart/<定义名>` 缓存只在正规 marker 匹配项目
+时由 clean 逐叶删除，未知/错误 marker/符号链接保留；自定义 build_root 不额外扫描。
 
-1. 在 owner 安全边界停止旧实例接纳，保留名称声明，路由状态改为 RESTARTING。
-2. 按旧 Incarnation 结算已绑定的 RPC/等待：调用方得到 MODULE_RESTARTED/DOWN；旧实例 MQ 中未执行请求失败释放，不自动搬到新 VM。尚未绑定消费者且 DefinitionEpoch 未变的组工作不属于这个旧实例，仍可按队列政策等待。
-3. 停止旧 timer/订阅，处理取消和原生完成，释放/安全脱离 HostRef 与 PostPort，按资源协议关闭连接。
-4. 只有旧 VM 不再执行、不会再被原生回调访问时才关闭；否则保持 CLEANING/BUSY，不强制 free，也不并发启动一个仍能访问相同状态的替代 VM。
-5. 按退避和预算创建新独立 state，分配新 Incarnation/RealmID，以 restart_snapshot 加载并运行启动入口。
-6. 若定义仍 desired_running 且本次监督操作世代有效，完成 READY 后才原子开放同一个字符串名称。
-
-重启期间精确投递到该实例的新业务默认拒绝，不无限暂存，也不自动重放已绑定旧请求。push 组路由可选择其他就绪实例，pull 组 MQ 可按预算接纳尚未分配工作；这些不表示把旧实例请求自动转投。外部写入可能已经发生，请求是否重试及如何幂等由业务决定。新 VM 重新初始化内存状态，恢复持久数据需明确方案；原 Cell、旧 coroutine、Session、连接和任意堆快照不自动恢复。
-
-restart_snapshot 表示该实例**最后成功提交的完整源码/目录声明组合及配置**，不是最后一个增量修改，也不是重新读取 default_source 的当前磁盘内容。hot.commit 在同一不可观察提交中更新实例目录和监督者快照目标；恢复时重新编译/装载保存的内容，不复制现存 Lua 闭包/Proto。仅更新 room#17，不改变 room#1 的恢复目标。
-
-default_source 是定义的源码目录/入口位置，新创建实例在启动时捕获该位置的当前内容。因此，同路径文件后来修改，可能影响随后新建的实例；已运行实例不自动更新，既有实例自动重启仍用自己的 restart_snapshot。需要更换默认位置时使用 set_default_source，不能将它误解为所有实例代码已一起提交。
-
-退避、次数窗口和名字声明都由监督者跨 VM 保存，不因重建而清零。人工 stop 必须使旧失败通知、重启计时器、启动完成都失效，防止停掉后又被旧事件复活；关闭框架同样不再触发自动启动。重启预算可参考监督者的重启强度思想，但本框架不依赖 OTP。[Erlang 监督与重启强度](https://www.erlang.org/doc/system/sup_princ.html#maximum-restart-intensity)
+未来完整热更新的 SourceSnapshot 仍须记录完整发布组合，而非增量列表；历史恢复
+策略需明确的另行接口，不能静默把当前“读取可信新来源”的 restart 改回旧快照。
+set_default_source、稳定 PublicationID/Cell 与多代栈等仍属后续设计。
 
 ## 5. 消息、请求响应与协程等待
 
@@ -534,12 +569,12 @@ R1 挂起时别的请求可能修改同一业务表。旧代码继续执行不�
 | 操作 | 影响范围 |
 | --- | --- |
 | `hot.prepare("world", { files = {"world_rules.lua"} }, ...)` | 从配置的源码范围捕获改动，仅更新 world，可只改一个脚本 |
-| `hot.prepare("room#17", change_set, ...)` | 仅编号 17 的实例；room#1 的已发布代码、状态和重启快照都不改变 |
+| `hot.prepare("room#17", change_set, ...)` | 仅编号 17 的实例；room#1 的已发布代码、状态和当前来源捕获都不改变 |
 | 明确选择多个完整实例名称分别更新 | 每实例独立批次与结果；没有跨 VM 原子保证 |
 | `module.set_default_source("room", source_spec)` | 修改定义的默认源码位置/启动配置，不更新现存实例；新实例读取其启动时内容 |
-| `module.restart("world", ...)` / auto_restart | 新建 VM 与世代，走故障/显式重建路径，不作为热更新 |
+| `module.restart("world", ...)` / auto_restart | 后台准备可信新来源，成功后新建 VM 与世代，保留原参数，不作为热更新 |
 
-一个脚本单元有依赖修复时仍可将多个脚本一起发布，N 可以为 1。无关运行实例不因共享同一源文件路径或源码缓存而自动更新；新建实例读取默认源码位置在其启动时的内容，既有实例重启使用原 restart_snapshot。一个定义对应多个实例时，“更新全部运行实例”必须明确选择并展示范围。
+一个脚本单元有依赖修复时仍可将多个脚本一起发布，N 可以为 1。无关运行实例不因共享同一源文件路径或源码缓存而自动更新；新建实例读取默认来源的当时内容；既有实例手动/自动重启重新准备可信新来源，复用原启动参数，其它 VM 仍保持各自当前捕获。一个定义对应多个实例时，“更新全部运行实例”必须明确选择并展示范围。
 
 | 性质 | 同实例热更新 | 自动重启 |
 | --- | --- | --- |
@@ -578,7 +613,7 @@ change_set 确定本次请求范围；框架捕获源码和有效目录声明，
 
 SourceSnapshot 在准备结束后不可变，commit 只提交所捕获内容；不在短提交内扫描磁盘或执行 package.wd。准备后又修改源码不自动改候选，管理结果显示实际内容 hash，发布后续修改须重新 prepare。旧帧/Lease 只强持真正需要的代码、源码与声明对象，不能仅因持 SnapshotID 就反向强持整批历史源文件。
 
-活跃实例的 restart_snapshot 必须能重建完整当前源码组合，不是只保存本次 files 列表；这由运行时合成与预算管理。首版仅保证框架进程存活期间的 VM 重建，不因此承诺进程崩溃后持久恢复。
+未来受管理发布的 SourceSnapshot 必须记录完整代码组合，才能支持审计/回退等明确操作，不能只存 files 增量。当前 restart 不默认读取历史 restart_snapshot，而是按可信配置准备新来源；历史发布恢复与进程崩溃后持久恢复尚未实现。
 
 ### 7.2 动态 Lua 下的迁移依据
 
@@ -759,7 +794,7 @@ Registry 对当前根持有一个引用。SharedSnapshot、子视图与迭代器
 
 共享数据版本 DataVersion 与代码 PublicationID 独立。旧代码调用 SharedHandle:get 也读取当时最新数据；需要处理全程使用旧数据，业务显式保留 SharedSnapshot，包括跨 module.call、sleep 等真实等待。热更新不能把 SharedHandle 永久自动固定到旧数据版本，也不能在旧帧背后改写其已获取快照。
 
-hot.prepare 不能读取线上变化中的共享数据来构造候选闭包/初始化状态，也不能 publish；必要时只能使用显式封存的准备输入，首期不开放该混用入口。代码 hot.commit 不隐式发布数据，writer:publish 不触发代码更新；实例 restart_snapshot 仅恢复代码/声明/启动配置，不恢复或覆盖当前全局共享数据。不同 VM 的代码版本可以不同，旧帧也可能长期存活，数据删除字段/改变含义须兼容这些读者及可能由重启恢复的代码；不能宣称仅有内存安全就自动证明业务兼容。
+hot.prepare 不能读取线上变化中的共享数据来构造候选闭包/初始化状态，也不能 publish；必要时只能使用显式封存的准备输入，首期不开放该混用入口。代码 hot.commit 不隐式发布数据，writer:publish 不触发代码更新；当前实例重启准备新代码/声明并复用原启动参数，不恢复或覆盖当前全局共享数据；未来历史来源恢复也须单独保持该数据边界。不同 VM 的代码版本可以不同，旧帧也可能长期存活，数据删除字段/改变含义须兼容这些读者及可能由重启恢复的代码；不能宣称仅有内存安全就自动证明业务兼容。
 
 首版纳入：同进程原生内存、单精确发布者、公开只读、整份原子发布、latest/snapshot、嵌套只读视图、短锁安全获取、容量与持有诊断、发布者重启和代码热更共同验收。跨进程共享内存、跨主机、持久恢复、多发布者、增量结构共享、无锁获取、任意对象共享、代码与共享数据联合原子发布均后置。
 
@@ -802,7 +837,7 @@ module.sleep(delay)
 module.spawn_child(fn_ref, ...)
 module.post_entry(entry_id, payload)
 module.stop(module_name, policy)
-module.restart(module_name, policy)
+module.restart(module_name) -> module_name -- 当前仅接纳后台重启；观察pending/error
 module.fail(reason)                 -- 使当前实例按政策失败
 module.set_default_source(definition_name, source_spec)
 
@@ -874,12 +909,12 @@ tests/scenarios/         同一组 module 与热更新验收
 
 额外必须验收：实例重建后的迟到响应被拒绝；同 module 等待期间其他请求可运行；module 停机仍消费完成；实例 MQ 满不丢已接受响应；未开始请求与旧 continuation 在发布后选择不同正确版本；多 module 发布部分成功如实报告；非 yield 循环不能被误报为即时热更成功。
 
-本次新增验收：world 重复启动不产生两个实例；room#17 与 room#1 状态/版本独立；仅热更其中一个实例不连带更新另一个；默认源码位置更新不改已有实例；auto_restart 保持名称、更新世代且不重放旧请求；stop 与 BACKOFF/启动完成竞争不会复活；热更后重启采用该实例最后完整成功代码组合；旧重启计划、RPC 和原生完成不能命中同名新 VM。
+本次新增验收：world 重复启动不产生两个实例；room#17 与 room#1 状态/版本独立；仅热更其中一个实例不连带更新另一个；默认源码位置更新不改已有实例；auto_restart 保持名称、更新世代且不重放旧请求；stop 与 BACKOFF/启动完成竞争不会复活；手动/自动重启按可信来源准备新代、复用原args并保留name/#id；准备失败旧VM继续、stop取消不复活、新init失败不误报回滚；旧重启计划、RPC 和原生完成不能命中同名新 VM。
 
 编号/分发验收还须包括：自动和指定编号并发启动不重号；编号复用后旧响应不命中新实例；#目标缺失/满载不转投；裸组名只对业务分配，实例管理拒绝歧义。轮询数量、不同尺寸消息流量、CPU/等待不同负载分别测量；选择后接纳失败有界改选且不重复计费；成功接纳后绝不偷偷 failover。pull 同时领取/取消只获选一次、暂停/重启不丢未领组工作、已领失败不重投、定义删除不遗留旧队列；V1 工作挂起时热更，V1 恢复旧依赖而下一个领取进入 V2。
 
 加载边界验收：本 module 目录内脚本正常互调；其他归属目录引用报错；公共目录在不同 VM 保持各自状态；请求/返回值中嵌套函数不能穿过 codec；路径改写、动态装载和原生引用不能建立跨实例直调；仅热更某实例的公共源码版本不改变其他实例。
 
-归属/源码发布验收：子目录正确继承与覆盖，public 覆盖清空父归属；无声明拒绝，package.wd 不执行任意代码；软链接按真实文件归属校验；即使目标已缓存仍先校验访问；公共脚本不继承调用方私有身份；修改归属不瞬时改变旧帧；捕获期间文件变化拒绝，捕获后磁盘变化不混入候选；旧段/首次旧依赖调用不读新磁盘；不同实例选择性更新和原快照重启互不串版本。
+归属/源码发布验收：子目录正确继承与覆盖，public 覆盖清空父归属；无声明拒绝，package.wd 不执行任意代码；软链接按真实文件归属校验；即使目标已缓存仍先校验访问；公共脚本不继承调用方私有身份；修改归属不瞬时改变旧帧；捕获期间文件变化拒绝，捕获后磁盘变化不混入候选；旧段/首次旧依赖调用不读新磁盘；不同实例选择性更新/源码重启不改其它VM正在使用的捕获，未授权display根不能变成读取权限。
 
-共享数据验收：两个及多个独立 VM 的 latest 读取不产生 call/Session/MQ 流量，不随 VM 数量复制完整原生树；发布后新 acquire 看到该版或更晚版本，固定快照多字段一致。缓存 SharedHandle 仍能读新版；缓存子视图保持旧版，父快照 GC 后子视图仍安全，显式 close 使所有派生视图/迭代器失效。嵌套赋值、rawset/table 写操作、元表/循环/函数输入均拒绝；发布后改输入表不影响共享内容。覆盖获取/切换/最后 pin 释放的并发竞争，以及包装分配失败、构建失败、版本冲突、内存预算、同名重建和 Runtime 退出。发布者崩溃保留最后值，旧 token 拒绝，新实例不得隐式清空数据。V1 代码挂起时更新数据和代码，恢复后 latest/snapshot 各守其语义，restart_snapshot 不回退共享数据。单独测按需 Lua 字符串与视图成本、发布峰值及长期快照保留，不能仅凭 RSS 宣称零复制或已回收。
+共享数据验收：两个及多个独立 VM 的 latest 读取不产生 call/Session/MQ 流量，不随 VM 数量复制完整原生树；发布后新 acquire 看到该版或更晚版本，固定快照多字段一致。缓存 SharedHandle 仍能读新版；缓存子视图保持旧版，父快照 GC 后子视图仍安全，显式 close 使所有派生视图/迭代器失效。嵌套赋值、rawset/table 写操作、元表/循环/函数输入均拒绝；发布后改输入表不影响共享内容。覆盖获取/切换/最后 pin 释放的并发竞争，以及包装分配失败、构建失败、版本冲突、内存预算、同名重建和 Runtime 退出。发布者崩溃保留最后值，旧 token 拒绝，新实例不得隐式清空数据。V1 代码挂起时更新数据和代码，恢复后 latest/snapshot 各守其语义，源码重启不回退共享数据。单独测按需 Lua 字符串与视图成本、发布峰值及长期快照保留，不能仅凭 RSS 宣称零复制或已回收。

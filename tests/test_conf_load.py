@@ -91,7 +91,7 @@ end}
         result=self.run_code(r'''
 local conf=require "ws.conf"
 return {init=function()
-    for _,path in ipairs({"bad-type.ini","unknown.ini","missing.ini"}) do
+    for _,path in ipairs({"bad-type.ini","bad-section.ini","missing.ini"}) do
         local obj={a={b={c=12}},keep="original"}
         local section={port=80}
         local a,b=obj.a,obj.a.b
@@ -104,7 +104,7 @@ return {init=function()
 end}
 ''', "[CONF]\na.b.c=13\n", files={
             "bad-type.ini":"[CONF]\na.b.c=13\n[DB]\nport=not_an_integer\n",
-            "unknown.ini":"[CONF]\na.b.c=13\n[UNREGISTERED]\nx=1\n",
+            "bad-section.ini":"[CONF]\na.b.c=13\n[UNREGISTERED]\nx=1\nx.y=2\n",
         })
         self.success(result)
 

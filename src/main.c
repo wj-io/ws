@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         puts("Usage: ws [--max-steps N] [--admin-socket PATH] [CONFIG.ws|CONFIG.lua]\n"
              "          [--mod NAME ...]\n"
+             "          [--conf FILE ...]\n"
              "          [--log-config FILE] [--log-watch-ms 0|50..60000]\n"
              "          [--debug-connect PATH] [--debug-wait]\n"
              "       ws --version\n"
@@ -55,7 +56,7 @@ int main(int argc, char **argv) {
              "       ws log --socket PATH status|config|configure|mute|reload ...\n"
              "       ws report RUN [--baseline BASE] [--report-dir DIR]\n"
              "Runs one worker with an independent Lua 5.5.1 VM per module instance.\n"
-             "--mod telnet_debug starts the built-in console with default options.\n"
+             "--mod telnet_debug starts the Telnet console; --mod http_debug starts the Web console.\n"
              "A configuration is optional when --mod is specified.");
         return 0;
     }
@@ -64,6 +65,8 @@ int main(int argc, char **argv) {
     WsRuntimeOptions options = {.log_watch_ms=1000};
     const char *startup_modules[128];
     options.startup_modules = startup_modules;
+    const char *configuration_files[128];
+    options.configuration_files = configuration_files;
     char log_path[4096];
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--mod")) {
@@ -74,6 +77,14 @@ int main(int argc, char **argv) {
                 fputs("at most 128 --mod options are allowed\n", stderr); return 2;
             }
             startup_modules[options.startup_module_count++] = argv[++i];
+        } else if (!strcmp(argv[i], "--conf")) {
+            if (i+1>=argc || !argv[i+1][0] || argv[i+1][0]=='-') {
+                fputs("--conf requires a configuration data file\n",stderr); return 2;
+            }
+            if (options.configuration_file_count==sizeof configuration_files/sizeof configuration_files[0]) {
+                fputs("at most 128 --conf options are allowed\n",stderr); return 2;
+            }
+            configuration_files[options.configuration_file_count++]=argv[++i];
         } else if (!strcmp(argv[i], "--admin-socket") && i + 1 < argc) {
             options.admin_socket = argv[++i];
         } else if (!strcmp(argv[i], "--debug-connect") && i + 1 < argc) {

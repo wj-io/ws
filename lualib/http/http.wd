@@ -1,0 +1,132 @@
+local type T = require("ws.types")
+
+---HTTP/1.1 listener in the calling module VM; callbacks use managed tasks.
+local record Http
+   record Options
+      ---Numeric IPv4/IPv6, no DNS; default127.0.0.1.
+      host: string | nil
+      ---TCP port0..65535, 0 selects a free port; default8080.
+      port: integer | nil
+      ---Pending accept queue1..4096; default128, OS may cap it.
+      backlog: integer | nil
+      ---Active connection task limit1..64; default32.
+      max_clients: integer | nil
+      ---Request/response header block1024..65536 bytes; default32768.
+      max_header_bytes: integer | nil
+      ---Header field count1..512; default100.
+      max_headers: integer | nil
+      ---Line length64..32768 bytes without CRLF; default8192.
+      max_line_bytes: integer | nil
+      ---Decoded request body0..1048576 bytes; default1048576.
+      max_body_bytes: integer | nil
+      ---Response readable bytes0..1048576; default1048576.
+      max_response_bytes: integer | nil
+      ---Nonempty trailer lines0..32768 bytes including CRLF; default8192.
+      max_trailer_bytes: integer | nil
+      ---Trailer line count0..128; default32.
+      max_trailers: integer | nil
+      ---Chunk size/extension lines1024..1048576 bytes; default65536.
+      max_chunk_metadata_bytes: integer | nil
+      ---Next input wait1..3600000ms; default30000.
+      idle_timeout_ms: integer | nil
+      ---Whole header deadline1..3600000ms, not reset per byte; default10000.
+      header_timeout_ms: integer | nil
+      ---Whole decoded/chunked body deadline1..3600000ms; default30000.
+      body_timeout_ms: integer | nil
+      ---Header+body write deadline1..60000ms; default5000.
+      write_timeout_ms: integer | nil
+      ---Requests per connection1..10000; default100.
+      max_requests: integer | nil
+   end
+
+   record Request
+      ---Original, case-sensitive HTTP method token.
+      method: string
+      ---Raw origin-form target, or OPTIONS *; no URL decode.
+      target: string
+      ---Raw target before first question mark; not a filesystem path.
+      path: string
+      ---Raw text after first question mark, without delimiter; empty if absent.
+      query: string
+      ---HTTP/1.1 or HTTP/1.0.
+      version: string
+      ---Lower-case names, trimmed values; safe duplicates combined, Cookie uses semicolon.
+      headers: {string: string}
+      ---Every trimmed field value in original order, indexed by lower-case name.
+      header_values: {string: {string}}
+      ---Validated lower-case chunked trailer map; empty for fixed-length requests.
+      trailers: {string: string}
+      ---Complete decoded byte string, bounded by max_body_bytes; no JSON/decompression.
+      body: string
+      ---Numeric TCP peer host/port; never inferred from forwarded headers.
+      peer: T.WsNetAddress
+      ---Per-listener complete request counter, starting1; not an authentication/deduplication key.
+      request_id: integer
+   end
+
+   record Response
+      ---Optional200..599; default200, 1xx is controlled by the server.
+      status: integer | nil
+      ---Optional single-value map; defaultempty; framing headers are server-owned.
+      headers: {string: string} | nil
+      ---Optional bounded string or ByteBuf readable area; defaultempty. See close_body ownership.
+      body: string | T.WsByteBuf | nil
+      ---Default false borrows body. True transfers a ByteBuf wrapper to HTTP,
+      ---which closes it after success or failure, including invalid response
+      ---headers. Other wrappers sharing its blocks remain independently owned.
+      close_body: boolean | nil
+   end
+
+   record Status
+      ---Actual numeric listening address.
+      host: string
+      ---Actual OS-selected listening port, including when options.port was0.
+      port: integer
+      ---Active connection tasks; callbacks may still finish after close.
+      clients: integer
+      ---Complete valid requests received by this listener, including handler failures.
+      requests: integer
+      ---Whether this listener and its sockets have been closed.
+      closed: boolean
+      ---Configured connection task limit.
+      max_clients: integer
+      ---Configured per-connection request limit.
+      max_requests: integer
+      ---Configured request/response header block budget in bytes.
+      max_header_bytes: integer
+      ---Configured decoded request body budget in bytes.
+      max_body_bytes: integer
+      ---Configured response body budget in bytes.
+      max_response_bytes: integer
+   end
+
+   record Server
+      ---Read this listener's address and bounded connection/task counters.
+      ---Does not yield. clients includes callbacks still finishing after close.
+      ---@return Status status Independent table, including actual port and closed.
+      status: function(self: Server): Status
+
+      ---Close only this listener and its connection sockets; idempotent, no yield.
+      ---Wakes accept/read/write waits. Does not stop the module or forcibly cancel
+      ---callbacks waiting on other operations; their side effects may finish later.
+      ---@return boolean closed True on first close; false when already closed.
+      close: function(self: Server): boolean
+   end
+
+   ---Bind HTTP/1.1 in this VM and spawn an accept task, returning without waiting.
+   ---Call from a managed startup/message/child task. handler runs directly in a
+   ---managed connection task, may yield, and returns one bounded response table.
+   ---Multiple listeners in one VM have independent state. Handler exceptions
+   ---produce 500 and close that connection. No callback CPU/deadline cancellation
+   ---is imposed: handlers must set their own downstream operation budgets.
+   ---Request body is a bounded string copy. A response ByteBuf is snapshotted
+   ---without copying its blocks, sent, then the library closes its own view;
+   ---the application's source ByteBuf remains open unless close_body=true transfers it.
+   ---Initialization of require("ws.http") never binds a socket or yields.
+   ---@param options Options|nil Network limits; host defaults127.0.0.1, port8080 (0 selects a free port).
+   ---@param handler function(Request):Response Same-VM callback, may yield; default response status200, headers{}, bodyempty.
+   ---@return Server server VM-local object; close explicitly, or VM shutdown releases native sockets.
+   listen: function(options: Options | nil, handler: (function(Request): Response)): Server
+end
+
+return Http

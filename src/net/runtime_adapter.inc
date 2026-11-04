@@ -13,9 +13,13 @@ static int net_failure(lua_State *L, const char *code) {
 }
 
 static void net_live(lua_State *L, Module *m) {
+  Task *task=*(Task **)lua_getextraspace(L);
+  bool cleanup=task && task->module==m && task->kind==K_SHUTDOWN && m->shutdown_pending;
   if (m->loading || m->closing || m->fatal || m->state == M_QUIESCING ||
-      m->state == M_CLOSED || m->state == M_FAILED || m->rt->shutting_down)
+      m->state == M_CLOSED || m->state == M_FAILED || m->rt->shutting_down) {
+    if (cleanup && !m->closing && !m->fatal && !m->rt->shutting_down) return;
     luaL_error(L, "MODULE_STOPPING");
+  }
 }
 
 static Module *net_module(lua_State *L, bool waiting) {
@@ -221,6 +225,7 @@ static int net_await(lua_State *L, Task *task, WsNetOp *op, WsNetError error) {
 
 static int net_tcp_listen(lua_State *L) {
   Module *m = net_module(L, false);
+  if (m->state==M_QUIESCING) return luaL_error(L,"MODULE_STOPPING: no new listeners during shutdown");
   WsNetAddress address = net_address(L, 1, 2);
   lua_Integer backlog = luaL_optinteger(L, 3, 128);
   luaL_argcheck(L, backlog >= 1 && backlog <= 65535, 3,
@@ -277,6 +282,7 @@ static int net_udp_connect(lua_State *L) { return net_udp_create(L, true); }
 
 static int net_accept(lua_State *L) {
   Module *m = net_module(L, true);
+  if (m->state==M_QUIESCING) return luaL_error(L,"MODULE_STOPPING: no accept during shutdown");
   Task *task = api_task(L, m);
   NetSocket *s = net_socket(L, m, 1);
   unsigned timeout = net_timeout(L, 2);

@@ -33,10 +33,14 @@ def main():
         for relative in (".build-platform.json", "build-info.json", "compiler-build.json"):
             shutil.copy2(args.build.resolve() / relative, source / relative)
         prefix = temporary / "prefix with space's"
-        install(source, prefix)
+        version_directory = prefix / "share/ws/releases" / read_version()
+        assert install(source, prefix) == version_directory
         command = prefix / "bin/ws"
         release = (prefix / "share/ws/current").resolve()
         assert command.is_symlink()
+        assert (prefix / "share/ws/current").readlink().as_posix() == "releases/" + read_version()
+        assert version_directory.is_symlink()
+        assert release.parent == prefix / "share/ws/.builds"
         assert (release / "VERSION").read_text().strip() == read_version()
         assert not (release / "lib/liblua.a").exists()
         assert not (release / "tools").exists()
@@ -109,6 +113,14 @@ end}
             assert (terminal / (name + ".lua")).is_file()
             assert (terminal / (name + ".lua.wsmap")).is_file()
         assert (terminal / "package.wd").is_file()
+        # React bytes belong to the installed captured module, not to a source
+        # checkout or a frontend dev server. The offline SDK carries ws.http.
+        web = release / "modules/ws/http_debug/current"
+        for name in ("main", "assets"):
+            assert (web / (name + ".lua")).is_file()
+            assert (web / (name + ".lua.wsmap")).is_file()
+        assert 'app.js' in (web / "assets.lua").read_text()
+        assert (release / "modules/ws/http_server/current/main.lua").is_file()
     print("installed deployment: PATH/cwd/argv, offline compiler, embedded libraries, native/WS modules and shared ByteBuf passed")
 
 

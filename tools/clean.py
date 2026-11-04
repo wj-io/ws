@@ -46,7 +46,8 @@ def _owned_cache(path):
         metadata = marker.lstat()
     except FileNotFoundError:
         return False
-    expected = ("WS-BUILD-ROOT 1\n" + str(path.parent) + "\n").encode("utf-8")
+    project = path.parent.parent if path.parent.name == ".ws-restart" else path.parent
+    expected = ("WS-BUILD-ROOT 1\n" + str(project) + "\n").encode("utf-8")
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != len(expected):
         return False
     with marker.open("rb") as source:
@@ -91,7 +92,7 @@ def clean_all(root=ROOT):
                          if (path.name == "build" or path.name.startswith("build-"))
                          and (path.is_symlink() or path.is_dir()))
     tree_set = set(trees)
-    caches, python_files, python_dirs = [], [], []
+    caches, python_files, python_dirs, restart_dirs = [], [], [], []
 
     def scan(directory):
         for item in sorted(directory.iterdir()):
@@ -100,6 +101,12 @@ def clean_all(root=ROOT):
             if item.name in WS_CACHES:
                 if _owned_cache(item):
                     caches.append(item)
+                continue
+            if item.name == ".ws-restart":
+                owned = [child for child in sorted(item.iterdir()) if _owned_cache(child)]
+                if owned:
+                    caches.extend(owned)
+                    restart_dirs.append(item)
                 continue
             if item.name == "__pycache__":
                 python_dirs.append(item)
@@ -113,7 +120,7 @@ def clean_all(root=ROOT):
     scan(root)
     # Check the whole plan before deleting anything. SDK, stubs, HTML and
     # arbitrary --out/--report-dir paths are never inferred from gitignore.
-    for path in trees + caches + python_files + python_dirs:
+    for path in trees + caches + python_files + python_dirs + restart_dirs:
         _path(path, root)
     for path in trees + caches:
         _tree(path)
@@ -131,6 +138,11 @@ def clean_all(root=ROOT):
         except FileNotFoundError:
             continue
         if empty:
+            directory.rmdir()
+            removed.append(directory)
+    for directory in restart_dirs:
+        _path(directory, root)
+        if not any(directory.iterdir()):
             directory.rmdir()
             removed.append(directory)
     return removed

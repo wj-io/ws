@@ -123,7 +123,7 @@
         "最多128个选中任务；外部命令墙钟/输出/取消监管，内置脚本另有Luaheap限额；不是文件系统沙箱，不保证回滚写入。",
         "--list与--check互斥；不是完整Go generate兼容层，不提供-command别名和-run/-skip正则参数。",
         "普通服务build/run不会自动生成，独立ws run会忽略指令并执行指定WS文件本体。",
-        "发现最多1024个候选WS文件、合计32MiB，单文件4MiB，目录深度64、目录项总65536；原命令64KiB，每任务argv最多128项/64KiB，全部argv512KiB。非regular或变化的源输入拒绝。"
+        "发现最多1024个候选WS文件、合计32MiB，单文件4MiB，目录深度64、目录项总65536；跳过隐藏目录、build、vendor和node_modules，不执行这些子目录内的生成指令或自动脚本。原命令64KiB，每任务argv最多128项/64KiB，全部argv512KiB。非regular或变化的源输入拒绝。"
       ],
       "examples": [
         {

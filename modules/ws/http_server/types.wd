@@ -1,0 +1,40 @@
+local record Types
+   record Owner
+      name: string
+      incarnation: integer
+   end
+
+   record Route
+      method: string
+      path: string
+      prefix: boolean
+      target: string
+      command: string
+   end
+
+   record Options
+      host: string
+      port: integer
+      backlog: integer
+      routes: {Route}
+      owner: Owner | nil
+      max_clients: integer
+      max_header_bytes: integer
+      max_headers: integer
+      max_line_bytes: integer
+      max_body_bytes: integer
+      max_response_bytes: integer
+      max_trailer_bytes: integer
+      max_trailers: integer
+      max_chunk_metadata_bytes: integer
+      idle_timeout_ms: integer
+      header_timeout_ms: integer
+      body_timeout_ms: integer
+      request_timeout_ms: integer
+      write_timeout_ms: integer
+      max_requests: integer
+   end
+
+end
+
+return Types

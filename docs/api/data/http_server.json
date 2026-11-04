@@ -1,0 +1,616 @@
+{
+  "system": "HTTP 服务系统",
+  "module": "ws.http_server",
+  "description": "可选的独立具名MQ适配module，内部复用ws.http基础组件；需要独立VM/固定路由时显式加载，不是使用HTTP的必要步骤。",
+  "entries": [
+    {
+      "id": "http-server-load",
+      "name": "ws.http_server",
+      "signature": "module.load(\"ws.http_server\", {instance_mode=\"multiple\", args=options}): string",
+      "category": "启动与路由配置",
+      "summary": "可选：在独立VM内包装ws.http并经固定MQ路由派发请求。",
+      "description": [
+        "这是可选部署方式。一般业务直接require(\"ws.http\")并在本VM listen(handler)；只有需要MQ/VM隔离时，在managed任务module.load(\"ws.http_server\")。适配器内部仅配置路由/RPC预算/owner，监听与协议全部复用ws.http。module.load等待READY，返回精确具名实例。",
+        "这是通用 HTTP 传输组件，不是 ws.admin 入口。真实内置代码从固定系统 catalog 来源加载，业务同名文件不能获得系统身份；HTTP server 自身没有管理角色。路由在启动时一次性校验并固定，不提供 RPC 修改路由、代发任意命令或伪造 HTTP 请求的入口；唯一 RPC 是 status。",
+        "每个已完整接收的请求按 method/path 匹配 routes，选择 path 最长的一项，等长时保留配置中先出现者；prefix 匹配目录段边界，/api 不会匹配 /apix，末尾为 / 的前缀按原样匹配。method 区分大小写，* 匹配全部；HEAD 不会自动复用 GET 路由，需配置 HEAD 或 *。",
+        "无匹配路由返回 404。选中路由后调用 module.call_timeout(request_timeout_ms, target, \"lua\", command, request)，由处理器返回完整响应。RPC TIMEOUT 返回 504，已开始的处理器仍可能完成副作用，不取消、回滚或自动重试；背压返回 503，其它目标调用错误返回 502。",
+        "每个连接顺序处理请求，支持 keep-alive 和有界顺序流水，不并行派发同一连接的后续请求。超过 max_clients 的新连接立即关闭；每连接完成 max_requests 后关闭。统计开关维持默认关闭，clients/requests 是本 HTTP 实例的基本计数，不开启全进程性能统计。",
+        "监听成功后通过 ws.log 的日志名 http_server 写 INFO，message=\"http_server listening\"，host/port 为实际绑定地址，port=0 时记录系统分配的端口。日志遵守现有等级、屏蔽和输出配置；绑定失败不写成功日志。停止实例通过 module.stop，框架关闭其监听器/连接并撤销所属等待，停止接纳不表示所有已转交业务副作用已撤销。",
+        "module.load(\"http_server\",options)是该真实系统catalog项的短别名，先归一为ws.http_server再执行同一可信来源/固定multiple模式检查，返回ws.http_server#id；别名/全名共享定义与编号空间，无id仍每次新建实例。基础ws.http仍通过require使用，不是可load短别名。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/http_server/main.ws",
+      "params": [
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "default": "{}",
+          "description": "传给 module.load 的 args。未知配置字段、错误类型或越界值使初始化失败；配置与路由仅在启动时生效。"
+        },
+        {
+          "name": "options.host",
+          "type": "string|nil",
+          "required": false,
+          "default": "127.0.0.1",
+          "description": "1..255 字节的数字 IPv4/IPv6 地址，实际有效性由 ws.net 校验；不执行 DNS。通用 server 不附带鉴权或 Host 白名单。"
+        },
+        {
+          "name": "options.port",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8080",
+          "description": "TCP 监听端口，0..65535；0 由操作系统分配，通过 status 查询实际端口。"
+        },
+        {
+          "name": "options.backlog",
+          "type": "integer|nil",
+          "required": false,
+          "default": "128",
+          "description": "传给 TCP listener 的待接受连接队列上限，1..4096，操作系统可进一步约束。"
+        },
+        {
+          "name": "options.routes",
+          "type": "table[]|nil",
+          "required": false,
+          "default": "[]",
+          "description": "稠密数组，0..128 项；空数组所有合法 HTTP 请求返回 404。路由不可在运行中修改。"
+        },
+        {
+          "name": "options.routes[].method",
+          "type": "string|nil",
+          "required": false,
+          "default": "*",
+          "description": "合法 HTTP token 或 *；按原始 method 大小写匹配，* 匹配任意 method。"
+        },
+        {
+          "name": "options.routes[].path",
+          "type": "string",
+          "required": true,
+          "description": "1..8192 字节，必须以 / 开头，不含空白/控制字节、?、#。匹配原始 path，不执行百分号解码、路径规范化或查询参数解析。"
+        },
+        {
+          "name": "options.routes[].prefix",
+          "type": "boolean|nil",
+          "required": false,
+          "default": "false",
+          "description": "false 为精确 path；true 接受相同 path 或符合目录段边界的前缀路径。/ 配合 true 可覆盖所有普通绝对路径。"
+        },
+        {
+          "name": "options.routes[].target",
+          "type": "string",
+          "required": true,
+          "description": "1..255 字节的目标 module 导航名称，直接沿用 module.call_timeout 的实例/组选择规则；显式 #id 可定位特定实例。该字段只来自启动配置，不取自客户端请求。"
+        },
+        {
+          "name": "options.routes[].command",
+          "type": "string|nil",
+          "required": false,
+          "default": "http_request",
+          "description": "1..255 字节，交给目标 lua 协议 dispatch 的固定命令名。外部 HTTP 客户端不能自行指定 MQ 命令。"
+        },
+        {
+          "name": "options.owner",
+          "type": "table|nil",
+          "required": false,
+          "default": "nil",
+          "description": "可选生命周期跟随对象 {name,incarnation}，不授权管理能力。init 绑定前后必须确认 owner 仍为同世代 STARTING/READY；绑定前以最多1000ms总预算、单次最多100ms的status RPC检查其他READY适配器，仅停止属于同名旧owner世代且适配器自身世代未变化的监听，为owner重启后的同端口重载释放资源。不同owner、同owner同世代或无owner的监听不停止；无法确认交接时明确初始化失败。另保留约每1000ms一次的managed子任务轮询，无后继时目标失效也会关闭监听并停止自身。省略时独立运行，直到显式stop/进程退出。"
+        },
+        {
+          "name": "options.owner.name",
+          "type": "string",
+          "required": true,
+          "description": "仅设置 owner 时必需，1..255 字节的精确实例名。"
+        },
+        {
+          "name": "options.owner.incarnation",
+          "type": "integer",
+          "required": true,
+          "description": "仅设置 owner 时必需，正整数；与 module.status(name).incarnation 绑定。owner重启后，新init应传入新世代，新适配器在绑定前清理同名旧owner世代的监听，不继承旧连接或HTTP状态。"
+        },
+        {
+          "name": "options.max_clients",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32",
+          "description": "并行连接上限，1..64；满额时关闭新连接，不排无限用户态队列。"
+        },
+        {
+          "name": "options.max_header_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32768",
+          "description": "1024..65536 字节；限制请求行+头块（含 CRLF）及完整响应头块（含服务端生成的 framing 字段）。"
+        },
+        {
+          "name": "options.max_headers",
+          "type": "integer|nil",
+          "required": false,
+          "default": "100",
+          "description": "1..512；请求 header field 行数及处理器提供的响应 header 条数上限，不含请求行与服务端自行生成的响应 framing 字段。"
+        },
+        {
+          "name": "options.max_line_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8192",
+          "description": "64..32768 字节；单条请求行、header/trailer 或 chunk-size/extension 行长度上限，不含该行 CRLF，仍受各总额度限制。"
+        },
+        {
+          "name": "options.max_body_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "1048576",
+          "description": "0..1048576 字节；解码后的完整请求体上限，Content-Length 和 chunked 均适用。0 只接受空 body。"
+        },
+        {
+          "name": "options.max_response_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "1048576",
+          "description": "0..1048576 字节；处理器完整 body 的字符串字节数或 ByteBuf readable_bytes 上限。即使 HEAD/204/205/304 最终不写 body，仍验证传入 body 的类型和长度。"
+        },
+        {
+          "name": "options.max_trailer_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8192",
+          "description": "0..32768 字节；chunked trailer 非空行累计长度，含各行 CRLF，不含最终空行。"
+        },
+        {
+          "name": "options.max_trailers",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32",
+          "description": "0..128；chunked trailer field 行数上限。"
+        },
+        {
+          "name": "options.max_chunk_metadata_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "65536",
+          "description": "1024..1048576 字节；所有 chunk-size/extension 行累计长度，含各行 CRLF，避免大量极小 chunk 无限消耗元数据预算。body 和 trailer 分别使用独立额度。"
+        },
+        {
+          "name": "options.idle_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "30000",
+          "description": "1..3600000 毫秒；没有已缓冲请求字节时等待下一次输入的上限。空闲超时直接关闭，未开始的新请求不返回 408。"
+        },
+        {
+          "name": "options.header_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "10000",
+          "description": "1..3600000 毫秒；开始读已到达请求后的整个请求行/头块总期限，分片输入不重置该期限。"
+        },
+        {
+          "name": "options.body_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "30000",
+          "description": "1..3600000 毫秒；整个请求体（含 chunk 元数据/trailers）的总读取期限。"
+        },
+        {
+          "name": "options.request_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "5000",
+          "description": "1..3600000 毫秒；单次路由 module.call_timeout 的等待期限，不是整个 HTTP 连接期限，也不取消已开始的处理器。"
+        },
+        {
+          "name": "options.write_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "5000",
+          "description": "1..60000 毫秒；响应头和 body 合用的总写入期限；100 Continue 使用独立一次写入期限。写失败可能已经发送前缀，不自动重发。"
+        },
+        {
+          "name": "options.max_requests",
+          "type": "integer|nil",
+          "required": false,
+          "default": "100",
+          "description": "1..10000；每个连接最多处理的请求次数，达到上限的响应带 Connection: close。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "description": "module.load 返回实际 READY 的精确 HTTP 实例名；多例自动/指定编号和失败行为沿用 ws.module。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "configuration / module.load error",
+          "description": "未知字段、非稠密routes、配置/路由/owner类型或范围错误、端口绑定失败、任务/内存/网络额度失败使init/load失败。HTTP_OWNER_STALE表示owner已失效；HTTP_OWNER_HANDOFF_TIMEOUT/FAILED/CHANGED表示有界交接超时、查询失败或候选世代改变，均明确初始化失败，不返回假READY。已精确停止的旧世代监听不会因后续失败而自动恢复；沿用框架错误边界。"
+        },
+        {
+          "code": "MODULE_STOPPING / CLOSED / NET_*",
+          "description": "实例停止或网络失败会关闭相关 listener/session；已有 socket 写入不承诺无部分字节。"
+        }
+      ],
+      "notes": [
+        "数字地址、TCP、内存/队列/任务配额仍由 ws.net/ws.module 限制。请求 body 与普通 table 经 MQ 复制；响应 ByteBuf 可以共享底层块，详见响应契约。",
+        "通用 HTTP server 不实现用户鉴权、CSRF/CORS 策略、Host 白名单、TLS、DNS 或文件系统路由；高权限处理器必须自行验证权限和真实 RPC 调用者。"
+      ],
+      "examples": [
+        {
+          "title": "WS 业务 module：将 HTTP 路由给本实例处理",
+          "language": "ws",
+          "code": "local module = require(\"ws.module\")\nreturn {\n init=function()\n   local server = module.load(\"ws.http_server\", {instance_mode=\"multiple\", args={\n     host=\"127.0.0.1\", port=8080,\n     routes={{method=\"*\", path=\"/\", prefix=true, target=module.self(), command=\"http_request\"}}\n   }})\n   print(module.call(server, \"lua\", \"status\"))\n end,\n dispatch=function(command: string, request: any): table\n   assert(command == \"http_request\")\n   return {status=200, headers={[\"content-type\"]=\"text/plain; charset=utf-8\"}, body=\"hello WS\\n\"}\n end\n}\n-- 放入已声明 package.wd 的业务 module，显式 ws build 后由运行配置启动。"
+        }
+      ]
+    },
+    {
+      "id": "http-server-request",
+      "name": "http_server request handler",
+      "signature": "dispatch(command: string, request: HttpRequest): HttpResponse",
+      "category": "业务处理器契约",
+      "summary": "通过固定路由把完整 HTTP 请求交给业务 module 的 lua 协议。",
+      "description": [
+        "HTTP server 完成语法、framing、请求体及 trailer 读取后，才构造请求并通过 module.call_timeout 发送。业务处理器运行于目标 module 自己的 VM/managed 协程，可以调用允许的 yield API；HTTP 连接对应协程在等待返回期间挂起，不阻塞其它连接。",
+        "request 为普通 MQ 数据，字符串与 table 按框架规则复制；headers/trailers、body 不是跨 VM 的共享可写内存，处理器改动不会修改 HTTP server 的原请求。传入 request 不含 socket、stream、VM 指针或任何管理权限。",
+        "path/query 仍是请求目标的原始文本，未做 URL decode、点段折叠、Unicode 归一化或业务 schema 校验。处理器自行解析与验证；不能把未验证 path 直接当文件系统路径。通用 Host 校验只验证语法与 HTTP/1.1 唯一性，不表示已匹配业务域名白名单。",
+        "网络请求身份与 MQ 身份不同：peer 是 TCP 对端地址，不授予管理权限。敏感处理器应使用 module.caller 的真实发送实例/世代校验授权 HTTP 实例，不能相信任意 MQ 参数中仿造的 peer、headers 或 request_id。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/http_server/main.ws",
+      "params": [
+        {
+          "name": "command",
+          "type": "string",
+          "required": true,
+          "description": "固定取自 routes[].command，默认 http_request。"
+        },
+        {
+          "name": "request.method",
+          "type": "string",
+          "required": true,
+          "description": "区分大小写的原始 HTTP token，如 GET/POST/HEAD；不自动转换大写。"
+        },
+        {
+          "name": "request.target",
+          "type": "string",
+          "required": true,
+          "description": "原始 request-target，普通请求为 /path?query；只对 OPTIONS 接受特殊 *。不接受 absolute-form 或 CONNECT。"
+        },
+        {
+          "name": "request.path",
+          "type": "string",
+          "required": true,
+          "description": "target 在首个 ? 之前的原始部分；路由只匹配此字段，不做百分号解码。"
+        },
+        {
+          "name": "request.query",
+          "type": "string",
+          "required": true,
+          "description": "首个 ? 后的原始文本，不含 ?；无查询时为空串，不解析成 key/value。"
+        },
+        {
+          "name": "request.version",
+          "type": "string",
+          "required": true,
+          "description": "HTTP/1.1 或 HTTP/1.0。"
+        },
+        {
+          "name": "request.headers",
+          "type": "table<string,string>",
+          "required": true,
+          "description": "小写字段名映射；值去除首尾 SP/HTAB，普通重复字段用逗号空格合并，Cookie 用分号空格合并。Host/Content-Length/Transfer-Encoding/Expect 重复会在派发前拒绝。"
+        },
+        {
+          "name": "request.header_values",
+          "type": "table<string,string[]>",
+          "required": true,
+          "description": "小写字段名到原始各行已 trim 值的数组，可检查重复 Origin/Authorization 等敏感字段；保留字段值顺序，不含字段名原大小写。"
+        },
+        {
+          "name": "request.trailers",
+          "type": "table<string,string>",
+          "required": true,
+          "description": "chunked 末尾允许的 trailer 字段，小写名，重复用逗号空格合并；普通请求为空表。framing/routing/auth/cookie/content 相关危险 trailer 被拒绝。"
+        },
+        {
+          "name": "request.body",
+          "type": "string",
+          "required": true,
+          "description": "已按 Content-Length 或 chunked 解码拼成的完整原始 body，最多 max_body_bytes 字节；空 body 为 \"\"，不自动解压、JSON decode 或表单解析。"
+        },
+        {
+          "name": "request.peer",
+          "type": "WsNetAddress",
+          "required": true,
+          "description": "TCP 对端地址表，含数字 IP host 和源端口 port；不是 X-Forwarded-For，也不自动信任代理头。"
+        },
+        {
+          "name": "request.request_id",
+          "type": "integer",
+          "required": true,
+          "description": "本 HTTP 实例每接收一个完整合法请求递增的序号，从 1 开始；跨连接共享，实例重启重新开始，不是全局 ID、认证令牌或去重凭证。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "response",
+          "type": "table",
+          "description": "包含 status/headers/body 的完整响应表，详见 http_server response；业务副作用是否完成取决于处理器自己的协议，HTTP 仅等待返回。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "404",
+          "description": "请求合法但没有匹配路由；不调用业务处理器。"
+        },
+        {
+          "code": "502 / 503 / 504",
+          "description": "目标调用失败/背压/等待超时；超时后业务操作仍可能完成，不自动重试，也不据超时返回值宣布回滚。"
+        }
+      ],
+      "notes": [
+        "请求完整缓冲后才派发，不提供 streaming request。headers 不解析认证、Cookie 或 CORS；授权由应用负责。"
+      ],
+      "examples": [
+        {
+          "title": "兼容 Lua 处理器片段：显式解析请求 JSON",
+          "language": "lua",
+          "code": "local json=require(\"json\")\nreturn {dispatch=function(command, request)\n assert(command==\"http_request\")\n local ok, value=pcall(json.decode, request.body)\n if not ok then return {status=400,body=\"invalid JSON\\n\"} end\n -- value 仍需业务 schema 和权限校验；此例只原样编码返回。\n return {headers={[\"content-type\"]=\"application/json; charset=utf-8\"},body=json.encode(value)}\nend}"
+        }
+      ]
+    },
+    {
+      "id": "http-server-response",
+      "name": "http_server response",
+      "signature": "{status?: integer, headers?: table<string,string>, body?: string | WsByteBuf | nil}（适配器自动转交接收view）",
+      "category": "业务处理器契约",
+      "summary": "返回完整响应表，由 HTTP server 校验 framing 并发送。",
+      "description": [
+        "处理器通过普通 MQ 返回表。字符串响应按 MQ 规则复制；ByteBuf 响应采用现有跨 module 共享底层块的只读快照，HTTP server 持有并发送其接收端 view，发送完成或失败后 close 该接收 view，不 close 处理器原对象。原对象后续修改遵守 ByteBuf 快照/COW 规则；业务仍须释放自己持有的对象。",
+        "handler 不控制 Content-Length/Transfer-Encoding/Connection/Upgrade/Trailer，服务端统一生成安全 framing。响应 header 字段名必须为 token，值不得含 CR/LF、NUL 或其它被禁止控制字节；大小写折叠后重复的字段同样拒绝。当前 headers 为单值映射，因此不提供多个独立 Set-Cookie 行。",
+        "响应使用 HTTP/1.1。普通 body 长度用于 Content-Length；HEAD 写对应 body 长度但不写 body。204/304 不写 body，也不生成 Content-Length；205 写 Content-Length: 0，不写 body。仍需传入类型/长度合法的响应表，不因无 body 状态而绕过校验。",
+        "响应头和完整 body 在 write_timeout_ms 共享总期限内写出。网络写入可能已经发出前缀，失败后只关闭连接，不自动重发或恢复流；响应完整发送表示服务器完成本次 write，不保证客户端业务已消费。无 chunked/流式响应、协议 upgrade、WebSocket 或 HTTP/2。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/http_server/main.ws",
+      "params": [
+        {
+          "name": "response.status",
+          "type": "integer|nil",
+          "required": false,
+          "default": "200",
+          "description": "200..599；不允许 handler 返回 1xx。100 Continue 仅由 server 按请求协议自动发送。"
+        },
+        {
+          "name": "response.headers",
+          "type": "table<string,string>|nil",
+          "required": false,
+          "default": "{}",
+          "description": "自定义单值 header 映射，条数不超过 max_headers，完整生成响应头字节不超过 max_header_bytes；禁止 framing 字段与大小写重复字段。Content-Type 没有隐式默认，由业务显式设置。"
+        },
+        {
+          "name": "response.body",
+          "type": "string|WsByteBuf|nil",
+          "required": false,
+          "default": "nil（长度 0）",
+          "description": "完整响应体；string 使用字节长度，ByteBuf 只发送 readable 区域，不推进应用原对象的 reader index。长度不超过 max_response_bytes。不接受任意 table、函数或 userdata。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "HTTP response",
+          "type": "HTTP/1.1 bytes",
+          "description": "经校验的响应头与允许发送的 body；框架负责 socket、接收 ByteBuf view 的生命周期。此契约不新增可直接调用的 WS 发送函数。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "500 / 502",
+          "description": "目标不返回table由适配器502；无效status/header/body或超额由ws.http返回500，均关闭连接。"
+        },
+        {
+          "code": "connection closed",
+          "description": "写超时/网络失败可能直接关闭连接；已写出前缀时不保证仍能发送第二个错误响应。"
+        }
+      ],
+      "notes": [
+        "所谓 ByteBuf 零拷贝指 MQ/用户态共享底层块，不承诺操作系统 TCP send 路径完全无内核复制；共享块、pin 和 provider 所有权继续遵守 ws.bytebuf/ws.net。",
+        "完整 body/headers 仍受 HTTP server 与目标 module 的 MQ、max_payload、内存及任务额度限制；调大 HTTP 上限不会自动放宽任意业务 module 的宿主配额。"
+      ],
+      "examples": [
+        {
+          "title": "WS：在业务处理器中返回文本响应",
+          "language": "ws",
+          "code": "local function response(): table\n return {status=200,headers={[\"content-type\"]=\"text/plain; charset=utf-8\"},body=\"ready\\n\"}\nend\n-- 由路由目标的 dispatch 返回 response()；不在加载阶段执行网络副作用。"
+        }
+      ]
+    },
+    {
+      "id": "http-server-status",
+      "name": "http_server status",
+      "signature": "module.call(instance_name, \"lua\", \"status\"): table",
+      "category": "状态与生命周期",
+      "summary": "查询实际监听端口、基本计数和当前关键限额。",
+      "description": [
+        "HTTP server 唯一公开 RPC；直接通过 ws.module.call 访问精确 HTTP 实例。调用会 yield 等待 MQ 返回，状态为查询时的一份 table 快照，普通数据按 MQ 复制；不激活 CPU/内存采集。",
+        "status 不允许更新 routes、注入 request 或代理任意 MQ 调用。停止/重启继续使用 ws.module.stop/restart 的现有生命周期，不提供独立 stop RPC。restart 只按框架规则作用于已停止/失败实例，不等同于保留状态的热更新。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "modules/ws/http_server/main.ws",
+      "params": [
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": true,
+          "description": "module.load 返回的精确 HTTP 实例名，含多例编号。"
+        },
+        {
+          "name": "protocol",
+          "type": "string",
+          "required": true,
+          "description": "固定 lua。"
+        },
+        {
+          "name": "command",
+          "type": "string",
+          "required": true,
+          "description": "固定 status；其它命令抛 unknown HTTP command。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status.host",
+          "type": "string",
+          "description": "配置的监听数字 IP。"
+        },
+        {
+          "name": "status.port",
+          "type": "integer",
+          "description": "实际绑定端口，1..65535；配置为 0 时返回 OS 分配值。"
+        },
+        {
+          "name": "status.clients",
+          "type": "integer",
+          "description": "当前被接受且尚未关闭的连接数，0..max_clients。"
+        },
+        {
+          "name": "status.requests",
+          "type": "integer",
+          "description": "本实例已完整读入的合法 HTTP 请求累计数，包括最终 404/handler 失败请求；重启归零，不代表成功响应数。"
+        },
+        {
+          "name": "status.max_clients",
+          "type": "integer",
+          "description": "配置的并行连接上限。"
+        },
+        {
+          "name": "status.max_requests",
+          "type": "integer",
+          "description": "配置的每连接请求次数上限。"
+        },
+        {
+          "name": "status.max_header_bytes",
+          "type": "integer",
+          "description": "配置的请求/响应头块字节上限。"
+        },
+        {
+          "name": "status.max_body_bytes",
+          "type": "integer",
+          "description": "配置的完整请求体字节上限。"
+        },
+        {
+          "name": "status.max_response_bytes",
+          "type": "integer",
+          "description": "配置的完整响应 body 字节上限。"
+        },
+        {
+          "name": "status.route_count",
+          "type": "integer",
+          "description": "固定路由项数，0..128。"
+        },
+        {
+          "name": "status.owner",
+          "type": "table|nil",
+          "description": "可选生命周期 owner {name,incarnation} 的配置快照；未设置时 nil，不是管理授权。"
+        },
+        {
+          "name": "status.closed",
+          "type": "boolean",
+          "description": "底层ws.http listener是否已关闭；其余生命周期仍使用module.status。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "module.call error",
+          "description": "实例不存在/非可调用状态、队列背压、调用预算等沿用 ws.module.call；status 本身不接收客户端网络输入。"
+        },
+        {
+          "code": "unknown HTTP command",
+          "description": "向 HTTP server 发送非 status 的 RPC，拒绝且不代为执行其它命令。"
+        }
+      ],
+      "notes": [
+        "module.stop 只返回停止接纳语义；需要确认已完全停止时继续查询框架 module.status，不以 listener 关闭或某次 HTTP 断线冒充整个业务排空完成。"
+      ],
+      "examples": [
+        {
+          "title": "WS 启动任务内查询动态端口并停止",
+          "language": "ws",
+          "code": "local module=require(\"ws.module\")\nreturn {init=function()\n local name=module.load(\"ws.http_server\",{instance_mode=\"multiple\",args={port=0}})\n print(module.call(name,\"lua\",\"status\"))\n module.stop(name)\nend}"
+        }
+      ]
+    },
+    {
+      "id": "http-server-protocol",
+      "name": "http_server HTTP/1.1 protocol",
+      "signature": "TCP HTTP/1.1 / HTTP/1.0 → bounded request → MQ handler → Content-Length response",
+      "category": "协议范围与失败语义",
+      "summary": "提供严格 framing、有界 chunked 解码及明确的协议能力范围。",
+      "description": [
+        "只接受 HTTP/1.1 和 HTTP/1.0 请求；普通 request-target 必须为 origin-form，OPTIONS 可解析 *（没有 / 路由匹配时返回 404）。HTTP/1.1 要求一个语法有效的 Host，重复 Host/Content-Length/Transfer-Encoding/Expect 一律拒绝，即使值相同。CRLF 必须完整，禁止裸 LF、obs-fold、冒号前空白以及非法控制字节。",
+        "请求体支持 Content-Length 或唯一 chunked Transfer-Encoding，二者同时存在拒绝。Content-Length 先按十进制文本与上限比较，避免数值转换溢出；chunked 检查 chunk-size、扩展、终止 CRLF、累计 body、元数据和 trailers 预算。不支持其它 transfer coding 或自动内容解压。",
+        "合法 Expect: 100-continue 且请求确有 body 时先写 100 Continue，再读取请求体；header/framing 已拒绝的请求不会得到成功 continue。HTTP/1.1 默认 keep-alive，HTTP/1.0 默认 close，后者显式 Connection: keep-alive 可复用；Connection: close 优先。",
+        "handler 超时后连接关闭，操作可能仍在目标 module 完成。协议、body 或 trailer 错误返回有界错误响应后关闭；响应发送失败可能只表现为连接关闭。无 TLS、HTTP/2、CONNECT 隧道、WebSocket/Upgrade、流式请求/响应、代理 absolute-form 或自动重试。"
+      ],
+      "status": "implemented",
+      "language": "HTTP",
+      "source": "lualib/http/http.ws",
+      "params": [],
+      "returns": [
+        {
+          "name": "success response",
+          "type": "HTTP/1.1",
+          "description": "由业务响应契约生成，按 keep-alive/max_requests 决定连接复用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "400 Bad Request",
+          "description": "错误请求行/Host/header、重复 framing 字段、TE+CL、非法 chunk/trailer、提前 EOF 或不完整 framing。"
+        },
+        {
+          "code": "408 Request Timeout",
+          "description": "已开始的请求 header/body 总期限到达；尚无请求输入的 idle 超时直接关闭。"
+        },
+        {
+          "code": "413 Content Too Large",
+          "description": "解码 body 或累计 chunk 元数据超出对应上限。"
+        },
+        {
+          "code": "417 Expectation Failed",
+          "description": "Expect 不是 HTTP/1.1 的唯一 100-continue。"
+        },
+        {
+          "code": "431 Request Header Fields Too Large",
+          "description": "请求行/header/trailer/chunk 行长度或 header/trailer 总量/条数超额。"
+        },
+        {
+          "code": "501 Not Implemented",
+          "description": "不支持的 transfer coding、CONNECT 或协议 upgrade。"
+        },
+        {
+          "code": "505 HTTP Version Not Supported",
+          "description": "语法可识别但不是 HTTP/1.1/HTTP/1.0 的版本。"
+        },
+        {
+          "code": "404 / 502 / 503 / 504",
+          "description": "无路由、handler 调用/响应失败、目标背压或调用超时；见路由和响应契约。"
+        }
+      ],
+      "notes": [
+        "该 module 不保证所有 RFC 扩展能力；上述能力以已实现范围为准，不将通用 TCP listener 描述为完整反向代理或生产 TLS 网关。"
+      ],
+      "examples": [
+        {
+          "title": "对已启动的本机路由发送普通请求",
+          "language": "sh",
+          "code": "curl --silent --show-error http://127.0.0.1:8080/\n# 实际监听端口可从 http_server INFO 日志或 status 获得。"
+        }
+      ]
+    }
+  ]
+}

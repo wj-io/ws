@@ -108,7 +108,9 @@ def discover(root=ROOT):
         for export in data["exports"]:
             _keys(export, ("name", "kind", "entry", "source", "declaration", "profiles"), library_id + ".exports")
             name, kind = export.get("name"), export.get("kind")
-            if not isinstance(name, str) or not MODULE.fullmatch(name) or name.split(".")[0].casefold() in {x.casefold() for x in RESERVED} or name.startswith("__"):
+            framework_http = (name == "ws.http" and library_id == "http" and
+                              manifest == tree / "http/library.json")
+            if not isinstance(name, str) or not MODULE.fullmatch(name) or (name.split(".")[0].casefold() in {x.casefold() for x in RESERVED} and not framework_http) or name.startswith("__"):
                 _fail("reserved/invalid export name: " + repr(name))
             if name.casefold() in seen_names:
                 _fail("duplicate/case-colliding export: " + name)
@@ -122,6 +124,9 @@ def discover(root=ROOT):
             if not profiles or len(set(profiles)) != len(profiles) or any(p not in PROFILES for p in profiles):
                 _fail(name + ": invalid/duplicate profiles")
             profiles = [p for p in PROFILES if p in profiles]
+            if framework_http and (kind != "ws" or export.get("source") != "http.ws" or
+                                   export.get("declaration") != "http.wd" or profiles != ["server", "test"]):
+                _fail("ws.http requires the implemented framework HTTP source and server/test profiles")
             item = {"name": name, "kind": kind, "library_id": library_id, "profiles": profiles,
                     "profile_bits": sum(PROFILES[p] for p in profiles), "declaration": declaration,
                     "declaration_text": declaration.read_text(encoding="utf-8"),

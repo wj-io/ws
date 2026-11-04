@@ -22,6 +22,10 @@ typedef struct WsRuntimeOptions {
      * path is allowed when at least one system module is requested. */
     const char *const *startup_modules;
     size_t startup_module_count;
+    /* Explicit process configuration files, preloaded after CONFIG conf_files
+     * and before any module VM. Borrowed for run_options; at most 128 files. */
+    const char *const *configuration_files;
+    size_t configuration_file_count;
 } WsRuntimeOptions;
 
 int ws_runtime_run_options(const char *configuration_path,

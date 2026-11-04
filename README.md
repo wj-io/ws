@@ -36,6 +36,9 @@ WS=$(make -s print-ws-path)
 | `make all` | 编排 macOS 与 Linux 两系统构建；Linux 默认 `arm64`。 |
 | `make macos` | 只构建 macOS，当前要求在 macOS 环境执行。 |
 | `make linux` | 只在 Linux builder 容器中构建所选 Linux 架构。 |
+| `make web-debug` | 显式重建 React 调试前端及嵌入 WS 的静态资源；需要事先安装 `modules/ws/http_debug/web` 的锁定依赖。普通 `make` 使用已提交的离线资源，不执行 npm。 |
+| `make check-web-debug`、`make test-web-debug` | 校验前端源码与预构建资源哈希；后者另运行 Node 前端测试。 |
+| `make test-http` | 验证 HTTP 解析、可选 MQ 适配器及 Web 调试后台的真实运行行为。 |
 
 `all`、`macos`、`linux` 使用目标系统固定分目录，拒绝命令行或环境显式传入 `BUILD`；不能让两个系统共用一个输出目录。默认 `make`、`make build` 和 `make native` 的本机构建均支持精确 `BUILD` 覆盖，测试与清理的 `BUILD` 语义保持不变。
 
@@ -84,7 +87,7 @@ make test-compiler
 make vscode-extension
 ```
 
-`make test` 的编辑器调试插件测试还需要 Node.js 18+；仅验证 C/Lua 核心时可传 `TEST_IDE=0`。本机 socket 测试默认启用，`TEST_MONITOR=0` 可跳过此组测试。
+`make test` 需要 Node.js 18+。首次运行前，执行 `npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund` 安装锁定的 React 页面交互测试依赖；普通构建不会隐式安装依赖或联网。编辑器调试插件测试可用 `TEST_IDE=0` 跳过，本机 socket 监控测试可用 `TEST_MONITOR=0` 跳过。
 
 每个系统的 `native` 构建生成唯一业务可执行入口 `build/<platform>/bin/ws`、独立 I/O 库 `build/<platform>/lib/libwsio.dylib`（macOS）或 `libwsio.so`（Linux），并构建 `build/<platform>/modules/c/` 与 `build/<platform>/modules/ws/` 中的具名扩展。`lualib/**/library.json` 登记的C类库仍静态链接、WS/Lua类库嵌入可执行文件，`.wd` 自动合并到SDK。Lua 已静态链接进 `ws`；部署保留 `bin/ws` 与 `lib/libwsio.*` 的相对位置，另带所需具名module动态库/构建代、业务构建代和配置，无需另带 `lua`。服务启动加载 I/O 库；`check/build/--version` 不加载该库。
 
@@ -105,6 +108,8 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 
 全项目清理包括完整的根 `build/`（旧目录、所有平台、sanitizer、共享 `build/examples`、其中的报告和发布包），以及各 `clib/<library>/build`、`clib/<library>/build-*` 独立构建目录。还清理仓库内具有匹配正规 `.ws-build-root` 标记的 `.ws-build`、`.ws-test`、`.ws-gen`、`.ws-run` 缓存；没有匹配标记的同名目录保留。Python `__pycache__` 只删除直接包含的 `.pyc` 文件，目录为空时才删除，未知文件或子目录保留。
 
+默认重启构建缓存 `project_root/.ws-restart/<definition>` 仅在其中的正规 `.ws-build-root` 精确匹配原项目时清理；未知内容和符号链接保留。自定义重启构建目录不会被额外扫描删除。
+
 `language/sdk`、`stubs`、HTML 文档和全部源码保留，包括生成器写出的业务 `.ws` 源文件。清理不是 `git clean`，不按忽略规则删除所有未跟踪文件，也不猜测任意 `--out`、`--report-dir` 或临时文件的位置。不会跟随符号链接删除其目标；真实删除错误返回非零，不静默忽略。删除不是跨目录事务，之前已经成功删除的生成物不会自动恢复。
 
 执行器读取配置后运行到任务、定时等待、MQ 和网络资源全部结束再退出；失败返回非零。`--max-steps N` 限制调度轮次，不能抢占正在执行的 Lua 长循环或阻塞 C 调用。活动 socket 会保持事件循环运行。
@@ -120,15 +125,16 @@ ws --version
 
 `make install` 先执行本机 `native` 构建，将 `ws`、独立运行库及 C/WS 具名 module 复制到 `~/.local/share/ws`，在 `~/.local/bin/ws` 提供命令入口。编译器和框架 SDK 已嵌入 `ws`；安装只部署运行时，不复制外置 SDK、stubs、HTML 手册或 VSIX。默认 `make`/`make build` 仍生成完整开发产物，不执行安装。
 
-安装布局如下，`<slot>` 为 `<VERSION>-<platform>-<包摘要前16位>`：
+安装后的版本入口只使用 `releases/<VERSION>`，不在版本名中追加平台或哈希：
 
 ```text
 ~/.local/bin/ws -> ../share/ws/launcher
 ~/.local/share/ws/
   .ws-install-root.json
   launcher
-  current -> releases/<slot>
-  releases/<slot>/
+  current -> releases/<VERSION>
+  releases/<VERSION> -> ../.builds/<digest>
+  .builds/<digest>/
     .install-manifest.json
     bin/ws
     lib/libwsio.dylib 或 libwsio.so
@@ -136,7 +142,7 @@ ws --version
     modules/ws/...
 ```
 
-发布槽保存独立副本和内部相对布局，不链接回源码仓库或 `build`。入口先确定 `current` 对应的发布槽绝对路径，再启动其中的 `bin/ws`，保留命令参数、工作目录及进程信号；运行时据此定位同一发布槽中的配套库和系统 module。默认安装目录独立于项目构建目录，之后 `make clean` 不影响该安装。
+使用时只需关注版本入口和 `current`。内部 `.builds/<digest>` 保存按内容摘要区分的不可变快照、独立副本和相对布局，不链接回源码仓库或 `build`；平台和内容身份保留在清单中。入口先确定 `current` 对应的物理快照绝对路径，再启动其中的 `bin/ws`，保留命令参数、工作目录及进程信号；运行时据此定位同一快照中的配套库和系统 module。默认安装目录独立于项目构建目录，之后 `make clean` 不影响该安装。
 
 `PREFIX` 默认 `$(HOME)/.local`，可以选择其它前缀；`BUILD` 仍是本机精确构建目录：
 
@@ -147,7 +153,7 @@ make install PREFIX="$HOME/tools/ws" BUILD=build/custom-native
 
 若 `PREFIX/bin` 不在 `PATH`，将它加入当前 shell 的环境，例如默认前缀使用 `export PATH="$HOME/.local/bin:$PATH"`。安装器会提示所需路径，不修改 shell 配置文件；VSCode 调用 `ws` 时也需要继承含该目录的 `PATH`。
 
-再次执行 `make install` 会校验当前源码版本与构建产物，准备完整发布槽后原子切换 `current`；已安装的旧发布槽保留。安装器只更新自己登记管理的入口和链接，遇到现有普通文件、无归属目录或不安全链接时拒绝覆盖。安装动作不重启已有业务进程，也不执行运行中代码热更新。
+再次执行 `make install` 会校验当前源码版本与构建产物，准备完整快照后原子更新 `releases/<VERSION>` 并切换 `current`。同版本重装也可更新到新内容，旧快照继续保留，既有进程使用的文件不被覆盖。兼容此前受管理的长目录名安装时保留旧目录，不自动删除。安装器只更新自己登记管理的入口和链接，遇到未知内容或不安全链接时拒绝覆盖。安装动作不重启已有业务进程，也不执行运行中代码热更新。
 
 ## WS 语言开发
 
@@ -182,18 +188,19 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | WS 语言 | WS 自维护核心的 `.ws` → Lua 5.5；类型/导入/环境检查、129 项 SDK API、原子构建、VSCode 语言扩展与离线 HTML 手册 |
 | module | 每实例独立 Lua state；单例、多例、自动/指定正整数编号；精确名称与组名分开 |
 | 加载 | 最近 `package.wd` 完整覆盖/继承；真实路径归属；公共源码；缓存前检查；生产禁止`*.test.ws`/`*.test.lua`、旧`*_test.ws`/`*_test.lua`、生成工具与`ws.test`；隐藏原版装载入口 |
-| 源码捕获 | 启动时两次扫描整个源码根并比较；运行期间从捕获内容加载；同实例重启复用原捕获字节 |
+| 源码捕获 | 启动时两次扫描整个源码根并比较；运行期间从捕获内容加载；显式重启从可信来源准备新代码，切换后建立新捕获 |
 | 调度与通信 | 单 worker、协作 coroutine、实例 MQ、异步 call/自动 reply、send、sleep、超时、同实例 self-call |
 | 组路由 | round_robin、least_traffic、least_load；精确目标不可用时不转投其他实例 |
 | 主动消费 | 定义级组 MQ、消费者 credits、暂停/恢复；精确实例 MQ 单独归属，使用本实例 consumer 处理 |
 | 框架扩展 | `modules/c/` 与 `modules/ws/` 分开维护；`module.load` 按需加载并等待初始化；C 动态库使用 WS SDK v1，每实例独立状态，元数据导出 `.wd` 与类型化 RPC 代理 |
 | 静态类库 | `lualib/**/library.json` 显式登记C/WS/Lua实现，编译进单一`ws`，当前VM直接`require`；声明自动进入SDK和VSIX，按VM缓存和按profile装载 |
-| 管理终端 | `ws.telnet_debug` 提供Telnet命令行、module/log管理和指定VM的WS脚本；统计默认关闭，显式`stats on/off`控制 |
+| HTTP | `ws.http` 在当前 VM 内提供 HTTP/1.1 服务与函数 handler；`ws.http_server` 是可选的具名 MQ 适配器，需要跨 module 路由时再加载 |
+| 管理后台 | `ws.telnet_debug` 提供 Telnet；`ws.http_debug` 直接使用 `ws.http` 提供离线 React 后台。两者支持 module/log 管理及指定 VM 的 WS 代码执行，资源统计默认关闭 |
 | 网络与缓冲 | macOS kqueue / Linux epoll、TCP/UDP server/client、协程等待；池化 ByteBuf、切片/拼接/MQ 零拷贝、COW 与内存/发送预算 |
 | 共享数据 | 单发布者、原生不可变树、最新读取/固定快照、嵌套只读、版本 CAS、容量与租约回收 |
-| 配置文件 | YAML/INI、默认对象绑定、点路径和分段；原子更新对象与 shared、手动重载和定时监控，失败保留旧数据 |
+| 配置文件 | YAML/INI、默认对象绑定、点路径和全局分段；原子更新对象、缓存与 shared，支持重载和定时监控 |
 | 日志 | 具名四级、上下文、有界对象渲染、终端/滚动文件；按位置限流及摘要、临时屏蔽、运行开关、分层配置与文件重载 |
-| 生命周期 | 启动、排空停止、停止后重启；单例失败退避重建；共享数据保留，实例世代变化 |
+| 生命周期 | 启动、排空停止、运行中异步重启；保留实例编号与原启动参数；单例失败退避重建；共享数据保留，实例世代变化 |
 | 业务测试 | `ws test`、`ws.test`、私有 owner 单测、真实 RPC fixture、进程隔离、硬超时、断言/清理与基础泄漏检查 |
 | 性能与报告 | `ws bench`、可选离线 HTML/JSON、Lua 指令火焰图、函数耗时散点、运行 trace；报告与采集默认关闭 |
 | 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值，采集期间仍可通过 `ws log` 管理日志 |
@@ -232,6 +239,8 @@ modules/ws/counter/main.ws          → build/<platform>/modules/ws/counter/curr
 
 其他 module 通过 `ws.module` 按需加载。返回前已完成初始化；单例重复加载不重复初始化，多例可自动或指定编号。以下为 Lua 兼容片段，严格 WS 写法见完整示例。
 
+真实系统catalog还接受`module.load("telnet_debug")`、`module.load("http_debug")`、`module.load("http_server")`短名，先归一为对应`ws.`全名再继续可信来源/模式检查，返回canonical实例名。别名与全名共享定义；普通业务仍用`c.`/`ws.`前缀，未知短名报`INVALID_EXTENSION_NAME`。实际加载失败（包括pcall捕获和READY等待TIMEOUT）会记录`ws.module` ERROR，含安全操作/目标/错误码及调用上下文，不输出原参数、原始错误或源码；不改变原异常和超时副作用语义。
+
 ```lua
 local module = require "ws.module"
 return {init = function()
@@ -256,12 +265,12 @@ C 扩展使用 [WS C SDK](src/native/ws_native.h)，不包含 Lua 头文件、�
 接入说明见 [lualib/README.md](lualib/README.md)，完整示例见
 [examples/lualib](examples/lualib/README.md)。
 
-`ws.telnet_debug` 是按需启动的内置系统管理 module。无需配置文件即可启动：
+`ws.telnet_debug`是按需启动的内置系统管理module，默认监听`127.0.0.1:32323`。无需配置文件即可启动：
 
 ```sh
 WS=$(make -s print-ws-path)
 "$WS" --mod telnet_debug
-# 另一终端连接：telnet 127.0.0.1 2323
+# 另一终端连接：telnet 127.0.0.1 32323
 # 随应用启动："$WS" --mod telnet_debug examples/demo/runtime.ws
 ```
 
@@ -269,8 +278,8 @@ WS=$(make -s print-ws-path)
 `module.load("ws.telnet_debug", {args={host="127.0.0.1",port=2323}})`。
 真实内置来源自动拥有 `ws.admin`，不需要再设置 `admin_modules`；该配置保留给
 自定义管理 module，业务代码不能仅凭同名取得内置权限。
-`--mod` 可重复传入，首版仅支持 `telnet_debug` 及别名 `ws.telnet_debug`。
-别名与重复项复用同一单例，只初始化一次。部署需保留二进制旁
+`--mod` 可重复传入，接受系统 catalog 中的 `telnet_debug`、`http_debug`、`http_server` 及对应 `ws.*` 全名；不会将任意业务 module 授予管理权限。
+Telnet 和 Web Debug 的别名与重复项复用各自单例，只初始化一次。部署需保留二进制旁
 `../modules/ws/telnet_debug/current` 的完整构建代；内置 WS 源码未嵌入二进制，
 业务 `module_paths.ws` 不会替换该系统来源。
 监听成功会写入日志名 `telnet_debug` 的 INFO 记录，包含实际绑定地址和端口；端口为 0 时
@@ -281,6 +290,50 @@ WS=$(make -s print-ws-path)
 统计默认关闭；`stats on` 后才能查看附加内存指标与区间 CPU，`stats off` 结束统计。
 完整示例见 [examples/telnet_debug](examples/telnet_debug/README.md)，配置和命令见
 [终端说明](modules/ws/telnet_debug/README.md)。
+
+## HTTP 与 Web 调试后台
+
+HTTP 分成当前 VM 内的基础组件与可选的跨 module 适配器：
+
+| 层次 | 用途与调用边界 |
+|---|---|
+| `ws.http` | 通过 `require("ws.http")` 在当前 VM 中使用 HTTP/1.1 服务，handler 直接作为函数调用；负责解析、连接、超时和响应，不创建具名 module 或经过 MQ。 |
+| `ws.http_server` | 按需加载的独立具名 module，复用 `ws.http`，将声明的路由通过 `module.call_timeout` 转到目标实例。用于需要 HTTP 与业务 VM 分离的应用，不自动取得 `ws.admin`。 |
+| `ws.http_debug` | 按需启动的系统管理 module，在自己的 VM 中直接使用 `ws.http` 处理管理请求，提供 React 控制台；不额外创建 HTTP transport module。 |
+
+启动默认 Web 后台：
+
+```sh
+WS=$(make -s print-ws-path)
+"$WS" --mod http_debug
+# 浏览器打开 http://127.0.0.1:32324
+# 随应用启动："$WS" --mod http_debug examples/demo/runtime.ws
+```
+
+也可在启动任务中通过 `module.load("ws.http_debug", {args={host="127.0.0.1",port=8081}})` 指定监听参数。 `module.load("http_debug")`是同一可信系统单例的短别名，返回`ws.http_debug`；框架默认端口为`32324`，此处显式`8081`与基础HTTP默认`8080`分别设置。真实内置来源自动取得 `ws.admin`，无需重复配置 `admin_modules`。监听成功记录日志名 `http_debug` 的 INFO 日志，包含实际地址、端口和 URL；端口设为 0 时记录实际分配值。
+
+Telnet 和 HTTP Debug 启动时分别自动读取全局 `telnet_debug`、`http_debug` section，按 **默认值 < load args < section** 合并并校验，缺段沿用前两层。可用运行配置的 `conf_files` 或 CLI `--conf FILE` 先预载；普通业务成功 `conf.load/open/reload` 也能提供这些段。读取使用进程缓存，不读磁盘、不走 MQ、不等待未来配置。配置重载后，已运行的后台保持当前监听和凭证；重启才按原 args 与最新 section 重新合并。
+
+页面提供实例搜索、状态与 MQ 查看、生命周期控制、默认关闭的 CPU / 内存统计及有界历史曲线、日志等级/输出/滚动/临时屏蔽/配置管理、指定业务 VM 的多行 WS 执行和诊断 JSON 导出。 Module总览右侧第4张“CPU / 内存采集”卡和列表上方都提供“开启采集/停止采集”，控制当前进程全部module；CPU需至少两个有效样本。错误显示持久弹窗，保留操作/目标/错误码等详情，直到点击关闭按钮或Escape；轮询和成功操作不会清除，可复制详情。队列最多32项、重复轮询错误合并，不自动重试POST。启动仅适用于无待处理重启的已关闭或失败单例；现有实例可以直接重启，保留名称、编号及原启动参数。后台自身的生命周期操作在页面中禁用。
+
+重启请求接纳后在后台准备代码，旧 READY VM 在准备期间继续服务；`restart_pending` 表示准备、切换或新 VM 初始化尚未结束。重复重启被拒绝，停止可取消尚未提交的准备。准备错误通过独立的 `restart_error` 展示，保留旧 VM 与 incarnation；提交后重新初始化，旧状态与协程不保留。可信运行配置可按定义通过 `restart_sources` 指定 `project_root` / `build_root` 自动检查编译 WS；未配置时加载最新已发布构建代。页面不接收源码路径，最终 READY/FAILED 需继续查询状态。
+
+Module 可导出 `shutdown(reason)`（`stop` / `restart`）处理退出清理，并用定义/首次加载的 `shutdown_export`、`shutdown_timeout_ms` 调整名称与预算（默认 5000ms）。重启先等待旧回调，再完整关闭旧 VM 和原生资源，最后执行新实例 `init`。回调错误或超时会写 `ws.module` 错误日志，强制旧关后继续启动；`shutdown_error` 独立保留关闭诊断，新实例 READY 不清除它。回调可等待协程，结束后剩余旧任务会取消；没有回调的普通停止保持已有排空行为。
+
+HTTP后台实际请求/执行/日志操作或观测到的生命周期失败写`http_debug` ERROR结构化日志，含安全method/route/phase/code/target/世代及status/uncertain，不写原始错误、凭证、源码、args或业务输出；生命周期观察去重有界，日志失败不改变原响应或脚本结果。纯浏览器失败仅console.error安全metadata，不能据此保证服务端日志。
+
+默认仅监听本机，不要求 token；非 loopback 监听必须配置至少 16 字节 token，使用额外访问域名时显式设置 `allowed_hosts`。页面与 API 同源，令牌仅保存在当前页面内存中。执行直接影响目标 VM，错误和超时不会回滚已发生的修改；页面不会自动重试 POST 操作。
+
+热更新页面只展示真实能力状态并预留接口；当前没有保留状态与旧协程的完整代码热更新引擎。Web 尚未接入函数级在线采集，可继续使用已有 `ws monitor`。离线 React 资源随 WS module 构建代发布，运行时无需 Node.js 或 CDN。前端修改后显式执行：
+
+```sh
+npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund
+make web-debug
+make check-web-debug test-web-debug
+make native
+```
+
+普通 `make` / `make native` 只验证已提交预构建资源与源码的哈希并编译打包；不会安装 npm 依赖或重新构建 React。完整选项、API 和边界见 [Web Debug 说明](modules/ws/http_debug/README.md) 与 [API 手册](docs/api/index.html)。
 
 ## 网络与 ByteBuf
 
@@ -366,7 +419,7 @@ module.spawn("room", { id = 19, args = {} })
 module.status("room#17")
 module.list("room")
 module.stop("room#17")                    -- 排空；后续可查询 CLOSED
-module.restart("room#17")                 -- 仅在停止/失败后重建
+module.restart("room#17")                 -- 接纳异步重启；保留编号/原参数，随后查询 pending 与状态
 module.fail("reason")                     -- 按单例监督策略处理
 module.stats()                            -- 消息/RPC数量、实例数和未释放 Call 数
 ```
@@ -463,7 +516,30 @@ end}
 
 其他 module 在任务中用 `shared.open("app_config"):get("server","port")` 直接读最新值，不通过 `module.call`，也不复制整棵配置。旧 SharedSnapshot/SharedView 保持原版本。命名分段在共享数据中使用调用时传入的分段名作为键。可运行示例见 [examples/config/runtime.ws](examples/config/runtime.ws)。
 
-`cfg:reload()` 返回 `changed,version`，失败返回 `nil,error`。只有完整读盘、解析、类型转换及 shared CAS 发布成功后，才同步提交所有绑定对象、本地快照与共享版本；失败保留上一份成功配置。对象的根与可复用嵌套 table 保持身份。每次重载从首次 `conf.load` 开始时的默认值构造结果，因此删除文件中的字段会恢复原默认值；重新调用 `conf.load` 则使用对象当前值作为新的默认值。字节未变不产生新版本，`cfg:reload(true)` 可强制重新解析环境并发布。
+`cfg:reload()` 返回 `changed,version`，失败返回 `nil,error`。只有完整读盘、解析、类型转换、全局缓存准备及 shared CAS 发布成功后，才同步提交所有绑定对象、本地快照、全局分段与共享版本；这些检查失败保留上一份成功配置。对象的根与可复用嵌套 table 保持身份。每次重载从首次 `conf.load` 开始时的默认值构造结果，因此删除文件中的字段会恢复原默认值；重新调用 `conf.load` 则使用对象当前值作为新的默认值。字节未变不产生新版本，`cfg:reload(true)` 可强制重新解析环境并发布。外层管理脚本仍可能在整笔提交后被执行预算中断，不能根据脚本报错推断配置未更新。
+
+所有业务 `conf.load/open` 和成功提交的 `reload` 都将文件分段保留在进程缓存中。其他 module 可用自己的默认值直接读取，无需 MQ 或再次读文件：
+
+```ws
+local conf = require("ws.conf")
+return {init=function()
+    local options: {string:any} = {port=2323, max_clients=4}
+    local ok, err, version = conf.load_section("telnet_debug", options)
+    assert(ok, err)
+    print(options.port, version)
+end}
+```
+
+段名不区分大小写；同名段选择最近成功接受的整个段，缺省字段沿用读取者默认值。源文件的新版本删除段后回退到其他文件保留的段；关闭句柄或停止发布 module 不删除缓存。读取结果是当前 VM 的快照，重新调用才读取新配置。`conf.parse` 不发布缓存。
+
+`runtime.ws` 的 `conf_files={"app.ini","local.yaml"}` 或可重复的 `--conf FILE` 可在任何 module 启动前预载。先读取 `conf_files`，再按 CLI 顺序读取；相对路径以运行配置目录为准，无配置文件时使用 cwd：
+
+```sh
+WS=$(make -s print-ws-path)
+"$WS" --conf app.ini --mod telnet_debug
+```
+
+Telnet 每次启动/重启按 **默认值 < 原 load args < 全局 telnet_debug 段** 合并并校验。重载配置不会切换当前监听和 token，下一次重启才应用；`help` 列出用途与语法，`help COMMAND` 查看详细参数和示例。
 
 `cfg:status()` 查看状态，`cfg:unwatch()` 停止监控，`cfg:close()` 关闭本地句柄；传入对象及已发布 shared 保留最后成功值。默认每秒轮询一次，一个文件使用一个 module 子任务，不创建 OS 线程。监控仍受 `--max-steps` 预算约束；停止监控或 module 排空时，等待任务在最多 100ms 的分段唤醒后退出，实际读盘仍按完整轮询间隔执行。
 
@@ -636,7 +712,7 @@ admin socket 为 0600，拒绝覆盖已有路径。启用后增加 COUNT 安全�
 - [tests/test_runtime.py](tests/test_runtime.py)：独立进程黑盒验收，覆盖通信、队列、加载边界、共享数据、监督与错误路径。
 - [tests/test_shared.c](tests/test_shared.c)：跨 VM、并发 publish/acquire、快照回收、预算、世代和 Lua 分配失败注入。
 - [tests/test_log.py](tests/test_log.py)、[tests/test_log.c](tests/test_log.c)：日志筛选、上下文、输出路由、文件滚动与保留、I/O 失败、并发完整行和 Lua 分配失败清理。
-- [tests/test_loader.c](tests/test_loader.c)：目录继承、来源鉴权、缓存、软链接、声明解析和重启源码固定。
+- [tests/test_loader.c](tests/test_loader.c)：目录继承、来源鉴权、缓存、软链接、声明解析和底层捕获重用。
 - [tests/test_testing.py](tests/test_testing.py)：真实 owner 测试、mock 权限、sticky 断言、fixture、watchdog、后台错误/泄漏、可选报告与 benchmark。
 - [tests/test_hot_model.lua](tests/test_hot_model.lua)：热更新语义模型。手工 FunctionID/依赖/Cell 是实验输入；不表示业务源码已能热更。
 - [vendor/lua/upstream.lock](vendor/lua/upstream.lock)：官方源码/测试归档 SHA-256 与逐文件清单。

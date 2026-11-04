@@ -2,6 +2,7 @@
 """Compile and execute the WS terminal parser without opening any sockets."""
 from build_paths import default_binary
 import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,89 @@ BINARY = default_binary()
 
 
 class TelnetParserTests(unittest.TestCase):
+    def test_help_overview_details_permissions_and_no_command_side_effects(self):
+        source = r'''
+local commands = require("commands")
+local admin = require("ws.admin")
+local type P = require("types")
+
+local options: P.Options = {host="127.0.0.1",port=0,max_clients=1,idle_timeout_ms=1000,
+   write_timeout_ms=1000,max_line_bytes=2048,max_output_bytes=8192,token="HELP_TOKEN_MUST_NOT_APPEAR"}
+local session: P.Session = {authenticated=true,auth_failures=0,multiline_lines={},multiline_bytes=0}
+local locked: P.Session = {authenticated=false,auth_failures=0,multiline_lines={},multiline_bytes=0}
+
+local function text(line: string, current: P.Session): string
+   local result, closed = commands.handle(current,line,options)
+   assert(not closed)
+   assert(not result:find("HELP_TOKEN_MUST_NOT_APPEAR",1,true))
+   return result
+end
+
+local function contains(value: string, expected: string)
+   assert(value:find(expected,1,true),expected .. " missing from " .. value)
+end
+
+local function init()
+   local before = admin.stats_status()
+   local overview = text("help",session)
+   local names: {string} = {"help","auth","quit","list","status","stats","memory","cpu","log","load","start","stop","restart","exec","execfile"}
+   for _, name in ipairs(names) do
+      contains(overview,"  " .. name)
+      local details = text("help " .. name,session)
+      contains(details,"示例")
+      contains(details,"权限")
+      contains(details,name)
+   end
+   contains(text("help help",locked),"help [COMMAND]")
+   contains(text("help auth",locked),"3 次")
+   contains(text("help quit",locked),"不停止进程")
+   local public_overview = text("help",locked)
+   assert(not public_overview:find("  restart",1,true))
+   contains(public_overview,"AUTH_REQUIRED")
+   contains(text("help restart",locked),"AUTH_REQUIRED")
+   contains(text("help no_such_command",session),"unknown help topic: no_such_command")
+   contains(text("help no_such_command",locked),"unknown help topic")
+   local valid, problem = pcall(commands.handle,session,"help cpu extra",options)
+   assert(not valid and tostring(problem):find("help [COMMAND]",1,true))
+   contains(text('help "cpu"',session),"默认 1000 毫秒")
+   local logs = text("help log",session)
+   for _, command in ipairs({"status","config","level","enable","configure","mute","unmute","mutes","reset","reload","file_status","flush"}) do
+      contains(logs,"log " .. command)
+   end
+   local execution = text("help exec",session)
+   contains(execution,".end");contains(execution,".abort");contains(execution,"64 KiB")
+   contains(execution,"max_output_bytes=8192");contains(execution,"max_line_bytes=2048")
+   contains(text("help restart",session),"只表示接纳")
+   contains(text("help stop",session),"不代表已排空或关闭")
+   assert(session.authenticated and not locked.authenticated and locked.auth_failures == 0)
+   assert(session.multiline_target == nil and #session.multiline_lines == 0)
+   local after = admin.stats_status()
+   assert(before.enabled == after.enabled and before.generation == after.generation)
+   print("TELNET_HELP_OK")
+end
+
+return {init=init}
+'''
+        with tempfile.TemporaryDirectory(prefix="ws-telnet-help-") as temporary:
+            root = Path(temporary)
+            project = root / "source"
+            project.mkdir()
+            for name in ("commands.ws", "types.wd"):
+                shutil.copyfile(ROOT / "modules/ws/telnet_debug" / name, project / name)
+            (project / "package.wd").write_text('return {module="help"}\n')
+            (project / "main.ws").write_text(source)
+            built = root / "built"
+            compiled = subprocess.run([str(BINARY), "build", "--project", str(project), "--out", str(built), "main.ws"],
+                                      text=True, capture_output=True, timeout=20)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            configuration = root / "runtime.lua"
+            configuration.write_text('return {source_root=' + json.dumps(str(built / "current")) +
+                                     ',admin_modules={"help"},modules={help={entry_script="main.ws"}},start={{name="help"}}}\n')
+            completed = subprocess.run([str(BINARY), str(configuration)], cwd=root,
+                                       text=True, capture_output=True, timeout=15)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertIn("TELNET_HELP_OK", completed.stdout)
+
     def test_incremental_nvt_limits_editing_and_output(self):
         source = r'''
 local parser = require("terminal")

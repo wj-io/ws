@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "id": "json",
+  "exports": [
+    {
+      "name": "json",
+      "kind": "lua",
+      "source": "json.lua",
+      "declaration": "json.wd",
+      "profiles": ["server", "test", "run", "gen", "config"]
+    }
+  ]
+}

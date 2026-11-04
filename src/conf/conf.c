@@ -5,6 +5,8 @@
 #include "conf.h"
 #include "yaml.h"
 #include "lauxlib.h"
+#include "lualib.h"
+#include "message/codec.h"
 #include "ws_conf_lua.h"
 
 #include <errno.h>
@@ -17,6 +19,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -28,7 +31,12 @@ typedef struct ConfBinding {
     WsConfGuard guard;
     void *context;
     char directory[PATH_MAX];
+    WsConfRegistry *registry;
 } ConfBinding;
+
+static int conf_push_factory(lua_State *L, const char *config_directory,
+                    WsConfGuard guard, void *context, WsConfRegistry *registry,
+                    int shared_index, int module_index, int log_index, int results);
 
 static ConfBinding *binding(lua_State *L) {
     ConfBinding *value = lua_touserdata(L, lua_upvalueindex(1));
@@ -316,6 +324,8 @@ static void rollback_apply(lua_State *L, int plan, size_t reserved) {
     }
 }
 
+#include "hook_guard.inc"
+
 static int api_apply(lua_State *L) {
     (void)binding(L);
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -323,7 +333,12 @@ static int api_apply(lua_State *L) {
         return luaL_error(L, "CONF_BINDING: invalid private commit callback");
     size_t count = lua_rawlen(L, 1);
     if (count > 100000) return luaL_error(L, "CONF_LIMIT: too many configuration updates");
-    luaL_checkstack(L, 20, "configuration transaction");
+    /* Reserve the complete bounded trusted callback/check/commit chain,
+     * including each native frame's LUA_MINSTACK, before any publication.
+     * The pre-CAS check and shared pcall also exercise the same two nested
+     * CallInfo frames used by the post-CAS commit helper. Adding callbacks,
+     * deeper calls or allocating work after CAS requires a fresh review. */
+    luaL_checkstack(L, 128, "configuration transaction");
     if (lua_isnone(L, 2)) lua_pushnil(L);
     ApplyContext context = {count, 0};
     lua_pushlightuserdata(L, &context);
@@ -332,9 +347,16 @@ static int api_apply(lua_State *L) {
     lua_pushcclosure(L, apply_work, 3);
     bool running = lua_gc(L, LUA_GCISRUNNING) != 0;
     lua_gc(L, LUA_GCSTOP);
+    /* A diagnostic/budget hook must not interrupt the trusted commit after
+     * shared CAS while File fields, section generation and bound objects are
+     * still being synchronized. Parsing/validation occurred before this call.
+     * The exact remaining count is restored, so short repeated transactions
+     * cannot reset or bypass the caller's instruction/timeout hook. */
+    ConfHookGuard hooks=conf_hook_pause(L);
     int result = lua_pcall(L, 0, 1, 0);
     if (result != LUA_OK) rollback_apply(L, 1, context.reserved);
     if (running) lua_gc(L, LUA_GCRESTART);
+    conf_hook_restore(L,&hooks);
     if (result != LUA_OK) return lua_error(L);
     return 1;
 }
@@ -344,9 +366,11 @@ static int api_yaml(lua_State *L) {
     return ws_conf_parse_yaml(L);
 }
 
-int ws_conf_push_api(lua_State *L, const char *config_directory,
-                    WsConfGuard guard, void *context,
-                    int shared_index, int module_index, int log_index) {
+#include "registry.inc"
+
+static int conf_push_factory(lua_State *L, const char *config_directory,
+                    WsConfGuard guard, void *context, WsConfRegistry *registry,
+                    int shared_index, int module_index, int log_index, int results) {
     shared_index = lua_absindex(L, shared_index);
     module_index = lua_absindex(L, module_index);
     log_index = lua_absindex(L, log_index);
@@ -363,23 +387,52 @@ int ws_conf_push_api(lua_State *L, const char *config_directory,
     ConfBinding *value = lua_newuserdatauv(L, sizeof *value, 0);
     value->guard = guard;
     value->context = context;
+    value->registry = registry;
     memcpy(value->directory, config_directory, strlen(config_directory) + 1);
     int context_index = lua_gettop(L);
     static const luaL_Reg helpers[] = {
         {"check", api_check}, {"read_file", api_read_file},
         {"environment", api_environment}, {"validate", api_validate},
-        {"apply", api_apply}, {"yaml", api_yaml}, {NULL, NULL}
+        {"apply", api_apply}, {"yaml", api_yaml},
+        {"prepare_sections", registry_prepare}, {"check_sections", registry_check},
+        {"commit_sections", registry_commit}, {"section", registry_section}, {NULL, NULL}
     };
     for (const luaL_Reg *helper = helpers; helper->name; ++helper) {
         lua_pushvalue(L, context_index);
         lua_pushcclosure(L, helper->func, 1);
         lua_setfield(L, native, helper->name);
     }
+    lua_pushboolean(L, registry != NULL);
+    lua_setfield(L, native, "registered");
     lua_pop(L, 1);
     lua_pushvalue(L, shared_index);
     lua_pushvalue(L, module_index);
     lua_pushvalue(L, log_index);
-    lua_call(L, 4, 1);
+    lua_call(L, 4, results);
     luaL_checktype(L, -1, LUA_TTABLE);
-    return 1;
+    return results;
+}
+
+int ws_conf_push_api(lua_State *L, const char *directory, WsConfGuard guard, void *context,
+                    int shared, int module, int log) {
+    return conf_push_factory(L,directory,guard,context,NULL,shared,module,log,1);
+}
+
+int ws_conf_push_registered_api(lua_State *L, const char *directory, WsConfGuard guard,
+                    void *context, WsConfRegistry *registry, int shared, int module, int log) {
+    return conf_push_factory(L,directory,guard,context,registry,shared,module,log,1);
+}
+
+int ws_conf_registry_preload(lua_State *L, WsConfRegistry *registry,
+                             const char *directory, const char *path) {
+    int base=lua_gettop(L);
+    lua_newtable(L); lua_newtable(L); lua_newtable(L);
+    ws_conf_push_registered_api(L,directory,NULL,NULL,registry,base+1,base+2,base+3);
+    lua_getfield(L,-1,"open"); lua_pushstring(L,path); lua_call(L,1,2);
+    if (lua_isnil(L,-2)) { lua_pushvalue(L,-1); return lua_error(L); }
+    lua_pop(L,1);
+    lua_getfield(L,-1,"close"); lua_pushvalue(L,-2); lua_call(L,1,2);
+    if (lua_isnil(L,-2)) { lua_pushvalue(L,-1); return lua_error(L); }
+    lua_settop(L,base);
+    return 0;
 }

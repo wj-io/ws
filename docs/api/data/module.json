@@ -1,7 +1,7 @@
 {
   "system": "Module 运行系统",
   "module": "ws.module",
-  "description": "当前 C 运行框架实际注册的 17 个 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "description": "当前 C 运行框架实际注册的 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "entries": [
     {
       "id": "module-self",
@@ -766,6 +766,26 @@
           "name": "info.sessions",
           "type": "integer",
           "description": "该实例作为请求方仍在等待响应的 RPC 数量；不等于所有尚未释放的 Call 对象数。"
+        },
+        {
+          "name": "info.restart_pending",
+          "type": "boolean",
+          "description": "是否有未完成重启：包含自动退避等待、后台源码准备、切换提交及新VM的STARTING。准备时旧state可仍为READY；完成到READY/FAILED或取消后为false。"
+        },
+        {
+          "name": "info.restart_error",
+          "type": "string|nil",
+          "description": "最近重启准备/新VM启动失败或取消说明，最多2047字节；无错时nil。接纳新请求和新VM进入READY时清空；准备失败可同时state=READY，表示仍在运行旧VM。"
+        },
+        {
+          "name": "info.shutdown_pending",
+          "type": "boolean",
+          "description": "是否正在执行旧VM的关闭回调；此时为QUIESCING，不接纳新业务，不允许重复启动/重启。回调结束、失败或超时并完成旧VM清理后为false。"
+        },
+        {
+          "name": "info.shutdown_error",
+          "type": "string|nil",
+          "description": "最近一次关闭回调报错/超时或关闭清理异常，最多2047字节；没有时nil。下一次关闭尝试开始时清空，新VM成功进入READY仍保留该诊断。此错误按约定不阻止强制旧关后的新实例启动。"
         }
       ],
       "errors": [
@@ -786,7 +806,8 @@
         "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "返回表是本次查询结果，之后不会自动刷新；再次查询才能得到最新数据。",
-        "本接口没有把 FAILED 自动转换为重启成功；结合 state 与 incarnation 判断监督状态。"
+        "本接口没有把 FAILED 自动转换为重启成功；结合 state 与 incarnation 判断监督状态。",
+        "判断重启完成需同时观察restart_pending、restart_error、state与incarnation；返回名称或旧VM仍READY都不是新代码已经生效的证明。"
       ],
       "examples": [
         {
@@ -858,10 +879,10 @@
       "name": "module.stop",
       "signature": "module.stop(instance_name) → true",
       "category": "实例生命周期",
-      "summary": "请求精确实例排空并停止，同时取消其自动重启意图。",
+      "summary": "请求精确实例停止，执行可选关闭回调，并取消其自动重启意图。",
       "description": [
-        "立即停止该实例接纳新的精确/组业务请求，把运行中的实例置为 QUIESCING；已有实例 MQ 和活动任务继续排空，满足关闭条件后销毁 VM。",
-        "清除 desired/restart_pending，并立即撤销该世代的共享数据发布资格。停止不会清除已发布的共享数据。"
+        "立即停止该实例接纳新的业务请求并进入QUIESCING。未定义shutdown回调时保持原排空语义：立即关闭该世代网络/撤销共享发布资格，已有MQ与活动任务排空后销毁VM。有回调时先运行旧VM的shutdown(\"stop\")；回调完成、报错或超时后取消剩余旧任务及队列并强制完成VM/资源清理。",
+        "清除desired/restart_pending，取消尚未提交的新源码准备，记录restart_error=RESTART_CANCELLED；后台编译不能强制中断，结果只丢弃。停止不会隐式清除最后发布的共享数据。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -902,9 +923,11 @@
         "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "调用本身不等待排空，也不 yield；通过 status 观察 CLOSED。",
-        "活动任务可能仍在等待 RPC/sleep，非 yield 长循环会延迟停止；当前不提供强制杀死任务的停止策略。",
+        "活动任务可能仍在等待 RPC/sleep，非 yield 长循环会延迟停止；没有shutdown回调时继续保留该兼容排空行为；有回调时结束后取消剩余任务。",
         "对已无 VM 的 FAILED/CLOSED 记录调用会保留名称并将状态置为 CLOSED；不会重新启动它。",
-        "pull 模式已领取任务继续处理；未领取的定义级组工作不属于该实例，不因它停止而转成已领取或丢失。"
+        "pull 模式已领取任务继续处理；未领取的定义级组工作不属于该实例，不因它停止而转成已领取或丢失。",
+        "取消未提交重启不会让候选稍后复活实例；后台编译线程可能仍在收尾，单Runtime准备槽要到其返回后才能复用。stop按自身关闭回调/排空语义结束旧VM，不把取消准备当作回滚已提交的新初始化。",
+        "重复stop不会重复回调；若stop取消正在执行的restart关闭阶段，沿用已开始的shutdown(reason)，不改写reason或再调用一次。"
       ],
       "examples": [
         {
@@ -920,10 +943,15 @@
       "name": "module.restart",
       "signature": "module.restart(instance_name) → instance_name",
       "category": "实例生命周期",
-      "summary": "为已停止/失败的保留实例重建 VM。",
+      "summary": "接纳精确实例的后台源码重启，保留名称、编号和原启动参数。",
       "description": [
-        "仅接受 CLOSED 或 FAILED 记录。保留公开名称和编号，分配新的 Incarnation，重新编译该实例最初捕获的源码字节并执行 init。",
-        "清零该实例累计自动重启次数，恢复 desired 状态；返回后可能仍处于 STARTING，不等待初始化完成。"
+        "可对READY、STARTING、QUIESCING、CLOSED或FAILED的精确实例请求重启，不必先stop。立即返回原实例名称只表示接纳，既不等待源码准备，也不表示新VM已启动。允许当前实例请求自身重启；调用先返回，由调度器在安全边界切换。LOADING或正在原生关闭的实例拒绝。",
+        "每Runtime最多一个后台源码准备任务；同实例已有准备、自动退避或尚未完成的新init时返回RESTART_PENDING，其它实例占用准备槽时返回RESTART_BUSY。接纳时清空restart_error、标记restart_pending并重置该实例累计自动重启次数，恢复desired意图。",
+        "后台只捕获/校验/编译候选，不执行业务入口。旧VM在准备期间继续按原状态运行，原本READY的实例仍接纳业务；编译、来源或归属失败保留旧VM及其incarnation，清除pending并把最多2047字节错误写入restart_error。关闭/失败实例没有可继续运行的旧VM，状态不会被伪装成READY。",
+        "配置restart_sources[定义名]时，从可信project_root对原entry_script普通.ws及可达依赖做server生产检查/编译，写独立build_root缓存，按编译报告build_id固定物理代。未配置则刷新保存的原source_root或catalog/current，捕获最新已发布Lua/WS构建代；不会从wsmap、manifest显示路径或HTTP请求推导读取权限。",
+        "候选成功后，在旧VM不执行的调度安全边界关闭旧任务/协程、MQ、RPC等待和网络资源，不排空继续执行旧调用，也不搬运或重放旧请求。安装候选loader、创建新VM和新incarnation，用该实例首次启动/创建时保存的m.startup_args重新执行init，完整名称和#id保留；同定义其它实例仍使用各自捕获版本。",
+        "restart_pending涵盖准备、提交及新VM的STARTING，新VM进入READY或FAILED后结束；新init失败已无法保留旧VM，错误写入restart_error，不保证回滚此前副作用。Lua全局、闭包、local/upvalue和活动栈不保留；C动态库仍驻留，重建C实例不会换载.so/.dylib。",
+        "候选准备成功后进入QUIESCING，先在旧VM运行可选shutdown(\"restart\")；回调报错或超时写shutdown_error及ws.module错误日志，随后强制清理。旧任务、MQ/RPC、网络、Lua GC及native.destroy全部结束后才创建新VM并执行init，不会新旧初始化重叠。关闭错误与准备/新init失败的restart_error分开，新READY仍保留上一关闭错误。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -932,54 +960,128 @@
           "name": "instance_name",
           "type": "string",
           "required": true,
-          "description": "已存在且 CLOSED/FAILED 的精确实例名。"
+          "description": "已有的精确实例名，如app或room#17；不按组负载均衡，也不广播。READY/STARTING/QUIESCING/CLOSED/FAILED均可请求；LOADING/原生closing拒绝。"
         }
       ],
       "returns": [
         {
           "name": "instance_name",
           "type": "string",
-          "description": "同一个精确公开名称；内部 VM/运行世代已经重建。"
+          "description": "已接纳重启的原精确名称；准备/切换/初始化可能尚未发生。轮询module.status，等待restart_pending=false后检查restart_error/state和incarnation确认结果。"
         }
       ],
       "errors": [
         {
           "code": "PREPARE_EFFECT_FORBIDDEN",
-          "description": "在业务源码加载/准备期间调用 ws.module 的操作会抛出此错误。把操作放在 init、dispatch 或框架子任务中。"
+          "description": "源码加载/prepare阶段禁止生命周期副作用；在init、dispatch或框架子任务调用。"
         },
         {
           "code": "MODULE_STOPPING",
-          "description": "当前调用方的 VM 正在关闭、已经 CLOSED/FAILED，或框架进程正在关闭。"
+          "description": "调用方/Runtime正关闭，拒绝登记新请求；目标自身QUIESCING仍可按重启规则接纳。"
         },
         {
           "code": "NO_INSTANCE",
-          "description": "没有保留的对应实例记录。"
+          "description": "没有对应精确实例记录。"
         },
         {
           "code": "MODULE_BUSY",
-          "description": "实例仍在启动、运行或排空；需先 stop 并等 CLOSED。"
+          "description": "目标LOADING或正在原生closing，当前不能接纳重启。"
         },
         {
-          "code": "INVALID_MODULE_NAME / Lua 参数错误",
-          "description": "名称格式或类型错误。"
+          "code": "RESTART_PENDING",
+          "description": "同实例已有重启准备、自动退避或尚未完成的新初始化；不重复启动任务。"
         },
         {
-          "code": "重建/启动错误",
-          "description": "重建 Lua state、加载捕获源码、入口校验或启动任务创建失败时抛出错误。"
+          "code": "RESTART_BUSY",
+          "description": "Runtime唯一的后台准备任务槽被其它准备/取消后的收尾占用，稍后重新查询状态再决定操作。"
+        },
+        {
+          "code": "INVALID_MODULE_NAME / Lua参数错误 / OUT_OF_MEMORY",
+          "description": "名称/类型不合法或无法接纳任务；通过Lua错误抛出。"
+        },
+        {
+          "code": "RESTART_THREAD",
+          "description": "无法创建后台准备线程，重启未接纳；保持原实例状态。"
+        },
+        {
+          "code": "status.restart_error",
+          "description": "接纳后的来源捕获、编译/归属、候选创建或新VM启动错误通过状态报告，不因异步失败再向已返回的调用抛错；stop取消准备记录RESTART_CANCELLED。"
         }
       ],
       "notes": [
-        "先在文件顶层执行 local module = require \"ws.module\" 取得 API；顶层只保存引用，实际操作放在 init、dispatch 或已调度任务中。",
-        "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
-        "这不是热更新：不保留旧 VM 的 Lua 堆、Cell、闭包或活动调用栈，也不重放旧 RPC。",
-        "当前重建使用该实例已捕获的源码，磁盘上的后续编辑不会因此混入；没有提供替换捕获源码的生产热更 API。",
-        "共享数据 Registry 独立于 VM，最后成功发布值保持。"
+        "操作不yield等待完成；返回只是接纳。准备期间旧state=READY且旧incarnation不变，不能只看READY就宣布新代码生效。",
+        "这是新VM重启，不保留Lua状态或旧协程；源码准备成功才中断旧VM。编译失败保留旧VM，初始化失败发生在切换后，不承诺无副作用回滚。",
+        "原启动参数是框架保存的每实例编码快照，不是重新读取当前配置或业务改过的Lua参数表；module.spawn/module.load为该实例指定的args也会保留。定义/实例名称、编号和已有宿主预算不改变。",
+        "独立测试框架继续遵守其封存源码身份和profile限制，不能借重启切换到其它生产/测试来源。",
+        "共享数据Registry独立于VM，重启不隐式清空或回退最后发布值；切换时旧发布资格失效，新VM按既有授权重新取得。",
+        "候选准备不能读取其它VM堆或继承管理调用者权限。阻塞C/不yield代码可能延迟到达安全边界，不能并发lua_close正在执行的state。",
+        "关闭钩子的等待有shutdown_timeout_ms预算；原生C调用及Lua finalizer不能被该预算安全抢占。框架不在新VM开始后继续运行旧VM关闭代码。"
       ],
       "examples": [
         {
-          "title": "Lua兼容片段：从管理 module 重建已停止的实例",
+          "title": "兼容Lua：直接重启运行中实例并等待新结果",
           "language": "lua",
-          "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        module.stop(\"room#17\")\n        while module.status(\"room#17\").state ~= \"CLOSED\" do module.sleep(1) end\n        local old = module.status(\"room#17\").incarnation\n        local name = module.restart(\"room#17\")\n        assert(module.status(name).incarnation ~= old)\n    end,\n}"
+          "code": "local module=require(\"ws.module\")\nreturn {init=function()\n local target=\"room#17\"\n local old=assert(module.status(target)).incarnation\n assert(module.restart(target)==target) -- 仅接纳，无需先stop\n while true do\n   local info=assert(module.status(target))\n   if not info.restart_pending then\n     assert(not info.restart_error,info.restart_error)\n     assert(info.state==\"READY\" and info.incarnation~=old)\n     break\n   end\n   module.sleep(10)\n end\nend}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-shutdown",
+      "name": "Module shutdown callback",
+      "signature": "exports[shutdown_export or \"shutdown\"](reason) -> ()",
+      "category": "实例生命周期",
+      "summary": "在旧实例中执行有界退出清理，旧VM完全关闭后才启动替代实例。",
+      "status": "implemented",
+      "language": "Lua",
+      "description": [
+        "入口plain导出表可提供shutdown函数，或使用definition/首次module.load的shutdown_export指定另一个名称。该字段缺省可不实现；存在时必须为函数。每次正常stop/restart至多执行一次；重复stop复用进行中的关闭，不重复回调。",
+        "重启先完成新代码准备，成功后旧实例进入QUIESCING、停止接纳新业务，再在旧loader/VM中以独立managed task执行回调。回调可以module.sleep、module.call其它仍可用实例及释放自己管理的资源，必须协作完成退出；不能向正退出的自身发起新的业务请求。",
+        "回调执行期间已运行任务可能在其yield时继续运行；回调完成、报错或超时后取消剩余旧任务及队列，再关闭网络、ByteBuf owner、共享发布资格、Lua VM/finalizer和原生instance。全部同步清理返回后才新建VM并按原args执行init。不能用回调承诺所有已接纳业务均成功完成。",
+        "默认5000ms，definition/首次load通过shutdown_timeout_ms设为1..60000ms。回调错误/超时不阻止重启：保留最多2047字节shutdown_error，写error级ws.module日志，强制关闭旧VM后继续新实例；新READY仍保留该关闭警告，下一次关闭尝试开始才清空。",
+        "初始化/入口失败、致命VM失败/OOM和进程销毁直接走框架原生清理，不执行可能不可靠的业务shutdown；原生C module的destroy维持原有同步不yield约定。进程信号退出也不承诺执行此回调。",
+        "普通stop没有关闭回调时保留已有排空行为；提供回调是选择有界清理后取消剩余任务的方式。stop取消已经开始的restart关闭阶段时，原回调继续使用restart原因，最终只停止，不启动候选。",
+        "重启准备、同步重启拒绝、关闭异常和新实例启动失败均通过error级日志名ws.module记录；fields含module、definition、instance_number、phase、old_incarnation、new_incarnation、error。遵守ws.log的等级、路由、屏蔽及大小上限；未执行阶段的世代为0。宿主日志上下文为<lifecycle>:0，global变量来自独立诊断VM而非业务VM；日志分配或I/O失败时有界stderr兜底，不把可恢复失败变成进程失败。"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "type": "\"stop\" | \"restart\"",
+          "required": true,
+          "description": "正常module.stop传stop，成功准备后的module.restart传restart；在旧VM内调用，保留原闭包/local/upvalue及源码捕获。"
+        },
+        {
+          "name": "shutdown_timeout_ms",
+          "type": "integer 1..60000",
+          "required": false,
+          "default": "5000",
+          "description": "配置字段而非回调实参，单位毫秒。限制协程等待和可中断Lua执行，不是阻塞C代码/文件I/O/finalizer的进程级超时保证。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "SHUTDOWN_TIMEOUT / callback error",
+          "description": "记录shutdown_error与框架日志，强制旧关后继续原stop/restart意图；新实例不会在旧VM清理前开始。"
+        },
+        {
+          "code": "INVALID_ENTRY",
+          "description": "指定关闭导出存在且不是函数时，入口校验失败。"
+        },
+        {
+          "code": "MODULE_STOPPING / MODULE_BUSY",
+          "description": "关闭阶段不允许创建新业务任务或重复启动/重启；仍可使用被允许的清理API。"
+        }
+      ],
+      "notes": [
+        "回调的返回值忽略；失败请error抛出。不能用__gc替代有序、可yield的关闭回调。最终资源清理仍由框架执行。",
+        "完整状态保持热更新仍未实现，旧Lua堆与活动栈不传给新实例。"
+      ],
+      "examples": [
+        {
+          "title": "兼容Lua：关闭回调先完成清理再替换实例",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal log=require(\"ws.log\")\nlocal stopped=false\nreturn {\n init=function(args) log.info(\"app\",\"started\",true) end,\n shutdown=function(reason)\n  stopped=true -- 通知已有任务协作结束\n  log.info(\"app\",\"shutdown_reason\",reason)\n  module.sleep(10) -- 可等待异步清理；不要超过配置预算\n end,\n}"
         }
       ],
       "source": "src/runtime.c"
@@ -1260,6 +1362,95 @@
           "title": "Lua兼容片段：查看进程级计数",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local s = module.stats()\n        print(\"accepted\", s.messages_accepted, \"RPCs\", s.rpcs_started)\n        print(\"instances\", s.instances, \"live calls\", s.live_calls)\n    end,\n}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-now-ms",
+      "name": "module.now_ms",
+      "signature": "module.now_ms() -> milliseconds",
+      "category": "实例身份与诊断",
+      "summary": "读取框架单调时钟的毫秒值。",
+      "description": [
+        "适用于总期限与耗时计算；不是 Unix 时间，不能转换为日期。调试器暂停期间不计入该时钟，与框架 sleep/RPC 超时采用相同基准。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "milliseconds",
+          "type": "integer",
+          "description": "进程内单调毫秒值，仅比较同一 Runtime 中的差值。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN / MODULE_STOPPING",
+          "description": "源码准备期或关闭期间不可调用。"
+        }
+      ],
+      "notes": [
+        "即时读取，不 yield；返回独立快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在 managed 任务中读取",
+          "language": "lua",
+          "code": "local module = require(\"ws.module\")\nreturn {init=function() print(module.now_ms()) end}"
+        }
+      ],
+      "source": "src/runtime.c"
+    },
+    {
+      "id": "module-caller",
+      "name": "module.caller",
+      "signature": "module.caller() -> info",
+      "category": "实例身份与诊断",
+      "summary": "取得当前 RPC 的真实来源名称和 VM 世代。",
+      "description": [
+        "仅由 module.call/call_timeout 接纳的请求任务返回来源；启动、管理脚本、单向消息和 spawn_child 子任务返回 nil。字段由宿主提供，不读取业务请求中的名称，子任务不继承父请求身份。",
+        "来源名称与 incarnation 用于对特定实例世代授权；来源重启后旧请求仍保留旧世代。不要仅凭请求 table、peer.host 或 module 名称授予权限。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "info",
+          "type": "table|nil",
+          "description": "真实 RPC 来源，无 RPC 上下文为 nil。"
+        },
+        {
+          "name": "info.name",
+          "type": "string",
+          "description": "发起方精确实例名。"
+        },
+        {
+          "name": "info.incarnation",
+          "type": "integer",
+          "description": "发起时 VM 世代。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN / MODULE_STOPPING",
+          "description": "源码准备期或关闭期间不可调用。"
+        },
+        {
+          "code": "NO_MANAGED_TASK",
+          "description": "调用来自普通Lua coroutine等未受框架管理的执行上下文；仅managed启动、消息或子任务可以查询RPC上下文。"
+        }
+      ],
+      "notes": [
+        "即时读取，不 yield；返回独立快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在 managed 任务中读取",
+          "language": "lua",
+          "code": "local module = require(\"ws.module\")\nreturn {dispatch=function() local who=module.caller(); return who end}"
         }
       ],
       "source": "src/runtime.c"

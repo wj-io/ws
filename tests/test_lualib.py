@@ -118,6 +118,9 @@ end,cases={
         self.assertIn("DECLARATION_WITHOUT_IMPLEMENTATION", self.ws(["check", "--project", self.project], expected=1))
 
     def test_sdk_and_catalog_are_published_together(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        from ws_lualib import discover
+        declarations = {row["name"]: row["declaration"] for row in discover(ROOT)["exports"]}
         sdk = json.loads((ROOT / "language/sdk/index.json").read_text())
         catalog = json.loads((BUILD / "lualib/catalog.json").read_text())
         modules = {row["name"]: row for row in sdk["modules"]}
@@ -125,7 +128,7 @@ end,cases={
             declared = modules[row["name"]]
             self.assertEqual(declared["origin"], "lualib")
             self.assertEqual((ROOT / "language/sdk" / declared["path"]).read_bytes(),
-                             (ROOT / "lualib/example" / (row["name"].split(".")[-1] + ".wd")).read_bytes())
+                             declarations[row["name"]].read_bytes())
         self.assertEqual({x["name"] for x in catalog["exports"]},
                          {x["name"] for x in sdk["modules"] if x.get("origin") == "lualib"})
 

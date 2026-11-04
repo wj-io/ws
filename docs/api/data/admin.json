@@ -10,7 +10,7 @@
       "category": "管理API",
       "summary": "查看当前进程已创建的全部module实例和运行状态。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
         "返回独立快照，包括已停止/失败但仍由框架保留的实例；没有创建实例的定义不在列表。",
         "统计默认关闭，关闭时保留基础状态，不执行额外内存/CPU查询；开启后才填充统计字段。",
@@ -71,7 +71,12 @@
         {
           "name": "info.restart_pending",
           "type": "boolean",
-          "description": "是否等待自动重启。"
+          "description": "是否尚有手动/自动重启未完成，含自动退避、后台准备、提交及新VM的STARTING；旧READY准备期间仍可为true。完成READY/FAILED或取消后false。"
+        },
+        {
+          "name": "info.restart_error",
+          "type": "string|nil",
+          "description": "最近重启准备/新VM初始化失败或取消说明，最多2047字节；无错时nil。接纳新请求和进入READY时清空；旧VM仍READY也可能有准备失败错误。"
         },
         {
           "name": "info.failure",
@@ -142,6 +147,16 @@
           "name": "info.sampled_at_ns",
           "type": "integer|nil",
           "description": "开启统计时采样的单调时钟纳秒；同一快照各行相同。"
+        },
+        {
+          "name": "info.shutdown_pending",
+          "type": "boolean",
+          "description": "是否正在执行旧VM的关闭回调；此时为QUIESCING，不接纳新业务，不允许重复启动/重启。回调结束、失败或超时并完成旧VM清理后为false。"
+        },
+        {
+          "name": "info.shutdown_error",
+          "type": "string|nil",
+          "description": "最近一次关闭回调报错/超时或关闭清理异常，最多2047字节；没有时nil。下一次关闭尝试开始时清空，新VM成功进入READY仍保留该诊断。此错误按约定不阻止强制旧关后的新实例启动。"
         }
       ],
       "examples": [
@@ -152,7 +167,8 @@
         }
       ],
       "notes": [
-        "快照不yield；读内存不会强制执行完整GC。CPU统计覆盖Lua/C/GC/hook等task resume片段，不完整归属VM启动/析构及调度器成本；同步启动其它VM的成本可能计入调用方片段。"
+        "快照不yield；读内存不会强制执行完整GC。CPU统计覆盖Lua/C/GC/hook等task resume片段，不完整归属VM启动/析构及调度器成本；同步启动其它VM的成本可能计入调用方片段。",
+        "重启名称返回只表示接纳；结合restart_pending/restart_error/state/incarnation查看新来源是否成功生效，准备失败可保留旧VM继续READY。"
       ],
       "errors": [],
       "source": "src/admin/runtime_adapter.inc",
@@ -166,9 +182,10 @@
       "category": "管理API",
       "summary": "查看指定精确实例的管理快照。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
-        "返回结构同admin.modules的info。不存在返回nil，不进行组名负载均衡。"
+        "返回结构同admin.modules的info。不存在返回nil，不进行组名负载均衡。",
+        "shutdown_pending在旧VM关闭回调期间为true；shutdown_error独立保留关闭报错/超时，不代表新的READY实例启动失败。相关生命周期错误同时写ws.module日志。"
       ],
       "params": [
         {
@@ -183,6 +200,16 @@
           "name": "info",
           "type": "table|nil",
           "description": "独立状态快照；不存在为nil，字段见admin.modules。"
+        },
+        {
+          "name": "info.shutdown_pending",
+          "type": "boolean",
+          "description": "是否正在执行旧VM的关闭回调；此时为QUIESCING，不接纳新业务，不允许重复启动/重启。回调结束、失败或超时并完成旧VM清理后为false。"
+        },
+        {
+          "name": "info.shutdown_error",
+          "type": "string|nil",
+          "description": "最近一次关闭回调报错/超时或关闭清理异常，最多2047字节；没有时nil。下一次关闭尝试开始时清空，新VM成功进入READY仍保留该诊断。此错误按约定不阻止强制旧关后的新实例启动。"
         }
       ],
       "examples": [
@@ -205,7 +232,7 @@
       "category": "管理API",
       "summary": "显式开启或关闭额外运行统计，默认关闭。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
         "关闭时不进行每次任务的CPU时钟读取，也不运行额外持续采样。模块/MQ原有调度计数不受影响。",
         "从关闭切换到开启时重置当前实例CPU累计并建立新的统计代；重复开启幂等；关闭后后续快照统计字段为nil。CPU百分比必须用同一统计代、同一incarnation的两次快照差值计算。"
@@ -245,7 +272,7 @@
       "category": "管理API",
       "summary": "读取额外统计开关及采样代次。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。"
       ],
       "params": [],
@@ -286,7 +313,7 @@
       "category": "管理API",
       "summary": "从进程内管理module复用日志控制协议。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
         "复用ws.log及原管理通道的验证、配置基线/overlay、定时屏蔽、输出和reload逻辑，不另起日志状态。",
         "request的op可使用已有status/get_config/set_level/set_name_level/set_enabled/set_name_enabled/mute/unmute/list_mutes/configure/reset/flush/reload/file_status等管理操作；具体字段与日志管理文档相同。"
@@ -326,14 +353,17 @@
       "category": "管理API",
       "summary": "在指定业务module的VM中执行WS脚本并等待结果。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
         "管理脚本作为独立managed Task在目标VM运行，绑定精确实例名及incarnation；目标必须READY且有任务额度。可使用该VM的全局状态和受控require权限，不自动获得已有函数的lexical local/upvalue。",
         "使用内部WS管理编译profile：WS语法、显式类型及已知SDK参与检查，未知动态全局和项目require结果保守处理；不等价于production严格构建，也不复用可信配置权限。不读取当前磁盘业务文件、不执行编译期import。",
         "print仅覆盖新脚本的环境，读写其它全局回到目标VM；业务函数自己的print仍使用其原环境。保存的新闭包可以继续使用该VM，但已结束脚本的捕获print关闭，后续调用安全地不再输出。",
         "脚本来源和映射有界保留至VM关闭，确保保存的闭包仍按正确owner解析require并显示原WS来源。预算耗尽明确拒绝，不删除仍可能被引用的来源。",
         "超时/指令取消是Lua协作边界，等待RPC/网络会解除相应等待；不能抢占阻塞的第三方C函数。错误和取消不回滚此前修改，不能保证撤销已发送MQ、已启动子任务或外部副作用。",
-        "内存预算只在本脚本装载/执行切片临时包裹目标VM原Lua allocator，结束后恢复；默认普通业务不增加此分配计数。由脚本触发的GC/finalizer分配计入该活动；不覆盖C库外部分配。"
+        "内存预算只在本脚本装载/执行切片临时包裹目标VM原Lua allocator，结束后恢复；默认普通业务不增加此分配计数。由脚本触发的GC/finalizer分配计入该活动；不覆盖C库外部分配。",
+        "options.echo_print=true 时，将本次捕获 print 新生成的有界字节同时直接写到进程 stdout；默认 false。只复用安全渲染结果，不调用业务 print 或 __tostring，返回值不额外打印；终端回显和返回捕获共享 max_output_bytes 预算。脚本结束后保存的 print 闭包对捕获和回显同时关闭。",
+        "回显是尽力而为：stdout 满、关闭、写入出错或达到有界写次数时停止本次脚本后续回显，不阻塞等待可写、不向脚本抛回显错误、不重试脚本，result.output 仍保留预算内捕获。使用线程局部 SIGPIPE 屏蔽，不改变进程信号处置；写入期间临时设置 stdout open-file-description 的 O_NONBLOCK 并恢复，因此共享同一描述的外部并发写入仍可能观察到短暂非阻塞标志。",
+        "options.expected_incarnation 可绑定预先读取的精确 VM 世代；正整数且不匹配时在脚本执行前抛 ADMIN_INSTANCE_CHANGED。省略时绑定本次调用开始读取的目标世代；编译/分配重入后仍核对同一世代，避免把原请求悄悄执行到重启后的 VM。该检查不回滚已经发生的业务状态。"
       ],
       "params": [
         {
@@ -382,6 +412,20 @@
           "required": false,
           "description": "本脚本装载/执行活动的Lua分配正增长累计预算，65536..67108864字节；不覆盖原生库自行malloc。",
           "default": "8388608"
+        },
+        {
+          "name": "options.echo_print",
+          "type": "boolean|nil",
+          "required": false,
+          "default": "false",
+          "description": "是否把本次 print 捕获同时尽力回显到运行进程 stdout；只输出预算内新字节，不额外打印返回值。stdout 满/关闭/错误不改变脚本成功状态或捕获结果。"
+        },
+        {
+          "name": "options.expected_incarnation",
+          "type": "integer|nil",
+          "required": false,
+          "default": "本次调用读取的目标 incarnation",
+          "description": "可选正整数目标 VM 世代，通常来自 admin.status/module.status；不匹配在执行前抛 ADMIN_INSTANCE_CHANGED。用于批量快照，防止同名实例重启后误执行。"
         }
       ],
       "returns": [
@@ -429,7 +473,8 @@
         "Lua非yieldable原生回调、__close/__gc清理里的恶意吞错循环与阻塞C调用一样无法保证强抢；管理脚本是受信能力，不是完整资源沙箱。独立spawn_child任务属于已发生的业务副作用，后续切片不继续使用该脚本预算。",
         "纯C module的VM也可执行脚本；无WS入口时仅能require内置API和登记类库，不能取得项目源码导入权限。",
         "读取已有目标全局可直接使用变量名。global n:integer没有右侧表达式仍会按WS默认初始化写0，不是对现有全局的只读类型声明。",
-        "安全展示最多32个返回值、table深度3/累计64项、单字符串4096字节；不调用tostring元方法。打印与返回值共享输出预算，错误文本另有约1KiB固定上限。"
+        "安全展示最多32个返回值、table深度3/累计64项、单字符串4096字节；不调用tostring元方法。打印与返回值共享输出预算，错误文本另有约1KiB固定上限。",
+        "echo_print不经过ws.log的日志名/等级/格式/文件路由，只回显该脚本安全print字节；截断预算不是终端完整接收保证。"
       ],
       "errors": [
         {
@@ -439,6 +484,10 @@
         {
           "code": "ADMIN_SOURCE_LIMIT / ADMIN_SOURCE_BUDGET / memory/instruction/timeout budget",
           "description": "来源容量、Lua分配或执行预算超过限制。"
+        },
+        {
+          "code": "ADMIN_INSTANCE_CHANGED",
+          "description": "expected_incarnation 与调用时捕获的目标 VM 世代不一致，脚本尚未执行。"
         }
       ],
       "source": "src/admin/runtime_adapter.inc",
@@ -452,10 +501,11 @@
       "category": "管理API",
       "summary": "可选地读取允许目录中的WS文件并在目标VM执行。",
       "description": [
-        "真实内置系统module ws.telnet_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
+        "真实内置系统管理module ws.telnet_debug / ws.http_debug的VM由框架按可信来源自动取得ws.admin；不必再配置admin_modules。自定义管理module继续通过可信配置admin_modules的精确实例名单授权。仅同名、复制源码、package声明或module.load参数不能取得内置身份；未授权使用报ADMIN_FORBIDDEN。",
         "所有接口在框架owner线程调用；exec/exec_file等待操作要求managed Task；即时接口不yield，仍受源码准备、关闭状态和测试副作用检查。生产测试文件与ws.test隔离继续有效。",
         "filename相对可信配置admin_script_root，默认配置文件目录；无配置系统启动时默认调用cwd。绝对路径也须实际位于该根内。只接受普通.ws文件，拒绝.test.ws/_test.ws/.gen.ws/package.wd、目录、越界和超64KiB文件。直接admin.exec可提交源码，不需配置或创建脚本文件。",
-        "读取一次后按封存字节编译和执行，参数/返回值/任务预算与admin.exec相同。脚本的require按目标module归属解析，不按脚本文件所在目录扩张权限。"
+        "读取一次后按封存字节编译和执行，参数/返回值/任务预算与admin.exec相同。脚本的require按目标module归属解析，不按脚本文件所在目录扩张权限。",
+        "options.echo_print/expected_incarnation 与 admin.exec 一致：可选择终端回显并绑定预期 VM 世代；默认捕获而不回显。"
       ],
       "params": [
         {
@@ -764,6 +814,82 @@
       "source": "src/loader/loader.h",
       "language": "C",
       "status": "internal"
+    },
+    {
+      "id": "admin-runtime-info",
+      "name": "admin.runtime_info",
+      "signature": "admin.runtime_info() -> info",
+      "category": "管理API",
+      "summary": "读取实际运行版本和当前引擎能力。",
+      "description": [
+        "版本来自统一 VERSION 构建信息，不由前端硬编码。该接口准确报告当前进程热更新和 Web 采集接入能力；源码映射不代表支持完整热更新。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "info",
+          "type": "table",
+          "description": "运行内核与能力快照。"
+        },
+        {
+          "name": "info.ws_version",
+          "type": "string",
+          "description": "WS 产品版本。"
+        },
+        {
+          "name": "info.lua_base",
+          "type": "string",
+          "description": "内部 Lua 内核基线。"
+        },
+        {
+          "name": "info.process_id",
+          "type": "integer",
+          "description": "操作系统进程号。"
+        },
+        {
+          "name": "info.hot_update_supported",
+          "type": "boolean",
+          "description": "当前为 false；尚未实现保留状态/旧协程的代码热更新。"
+        },
+        {
+          "name": "info.hot_update_mode",
+          "type": "string",
+          "description": "当前为 unavailable。"
+        },
+        {
+          "name": "info.source_map_kind",
+          "type": "string",
+          "description": "当前 ws-source-map-v1。"
+        },
+        {
+          "name": "info.profiling_web_supported",
+          "type": "boolean",
+          "description": "当前为 false；ws monitor 独立采集能力不等于 Web API。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "PREPARE_EFFECT_FORBIDDEN / MODULE_STOPPING",
+          "description": "源码准备期或关闭期间不可调用。"
+        },
+        {
+          "code": "ADMIN_FORBIDDEN",
+          "description": "调用方未经真实系统来源或可信配置授权。"
+        }
+      ],
+      "notes": [
+        "即时读取，不 yield；返回独立快照。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在 managed 任务中读取",
+          "language": "lua",
+          "code": "local admin = require(\"ws.admin\")\nreturn {init=function() print(admin.runtime_info().ws_version) end}"
+        }
+      ],
+      "source": "src/admin/runtime_adapter.inc"
     }
   ]
 }

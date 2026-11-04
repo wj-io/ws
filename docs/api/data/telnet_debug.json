@@ -24,7 +24,10 @@
           "description": "启动参数、绑定或监听失败按实际Lua/网络错误报告；module.load抛错。通过--mod请求的终端启动失败使进程非零退出。"
         }
       ],
-      "notes": [],
+      "notes": [
+        "root conf_files与CLI --conf在任何module前预载，可供CLI --mod telnet_debug立即读取；不自动watch。优先级按字段overlay，选中的全局段本身按文件整段最近提交优先，不拼接其它文件段。",
+        "module.load加载或READY等待失败（含可捕获错误与TIMEOUT）记录ws.module ERROR，operation=module.load、phase=load、target及安全code；不输出参数、原始错误或token，异常/超时语义保持。"
+      ],
       "id": "telnet-debug-load",
       "name": "ws.telnet_debug",
       "signature": "module.load(\"ws.telnet_debug\"[, {args=options}]) -> \"ws.telnet_debug\"",
@@ -33,18 +36,22 @@
       "description": [
         "实现位于modules/ws/telnet_debug，使用独立VM、MQ与socket。module.load等待其READY；也可使用ws --mod telnet_debug [CONFIG.ws]从CLI以默认参数加载，无需应用先编写加载代码。",
         "module.load只能在managed启动任务或消息处理器等允许等待的位置调用，可能yield至目标READY；不得在require源码准备、普通coroutine或关闭阶段调用。本条options专指外层load选项的args；instance_mode、auto_restart及timeout_ms等外层字段遵循module.load通用契约，系统终端只支持singleton。",
-        "框架仅对真实内置来源自动授予ws.admin，不要求admin_modules重复授权，也不按名称信任业务代码。统计默认关闭；仅加载终端不会启动CPU计时或额外持续采样。默认监听127.0.0.1:2323，module.load的args可配置端口和资源预算。",
+        "框架仅对真实内置来源自动授予ws.admin，不要求admin_modules重复授权，也不按名称信任业务代码。统计默认关闭；仅加载终端不会启动CPU计时或额外持续采样。默认监听127.0.0.1:32323，module.load的args可配置端口和资源预算。",
         "init先绑定监听器，再建立accept子任务并返回；连接在独立managed任务中处理，输入、命令、输出串行。module.stop会关闭监听和会话socket并进入排空。",
         "这是高权限运维入口，支持修改日志和在业务VM执行代码。非loopback监听须显式设置口令，Telnet仍是明文协议；通过本机端口或已有安全隧道访问。",
         "真实部署路径为BINDIR/../modules/ws/telnet_debug/current，WS源码未嵌入二进制；必须保留其完整构建代。业务module_paths.ws不影响这个固定系统根。仅支持singleton；CLI别名/重复项去重，不重复初始化。",
-        "无配置启动时配置基目录为调用cwd，业务source_root为空而不捕获cwd；终端只捕获自身真实构建代。监听成功后通过ws.log写日志名telnet_debug的INFO记录，message=\"telnet_debug listening\"，host与port为实际绑定地址；端口0记录系统分配值，不输出口令。日志遵守现有等级、过滤和输出路由，绑定失败不写成功记录。"
+        "无配置启动时配置基目录为调用cwd，业务source_root为空而不捕获cwd；终端只捕获自身真实构建代。监听成功后通过ws.log写日志名telnet_debug的INFO记录，message=\"telnet_debug listening\"，host与port为实际绑定地址；端口0记录系统分配值，不输出口令。日志遵守现有等级、过滤和输出路由，绑定失败不写成功记录。",
+        "实例状态同时显示shutdown_pending和shutdown_error。前者表示旧VM关闭回调执行中，不能重复启动/重启；后者为独立历史关闭警告，回调失败/超时后强制旧关，新实例仍可成功READY。相关失败均由ws.module错误日志记录。",
+        "启动选项优先级为内置默认值 < module.load args < Runtime全局[telnet_debug]段。init先按默认/原args构造对象，再load_section覆盖并进行完整端口/token/预算校验；缺段沿用前两层，非法配置使启动失败。所有module可读取该全局段，包括token，不提供秘密隔离。",
+        "仅init读取全局段；文件reload或缓存切换不会直接改变已运行listener/token。显式restart用保留的原args重新合并当前最新全局段，按正常后台重启/关闭边界生效；不是热更新监听参数。",
+        "module.load(\"telnet_debug\")是同一真实系统catalog项的短别名，在查找/创建前归一为ws.telnet_debug，和全名复用同一单例并返回canonical名称。可信来源校验不放宽，未知短业务名仍拒绝。"
       ],
       "params": [
         {
           "name": "options",
           "type": "table|nil",
           "required": false,
-          "description": "终端启动参数，放在module.load的外层选项args字段中；省略时采用下列默认值。CLI --mod始终使用默认参数，不在CLI后追加这些字段。未知字段或不符合类型/范围的值使初始化失败。",
+          "description": "module.load外层args中的终端选项，省略使用默认值；init之后还会被全局[telnet_debug]段覆盖。CLI --mod不传args但同样读取全局段；最终字段按下列类型/范围校验，未知/非法值启动失败。",
           "default": "{}"
         },
         {
@@ -59,7 +66,7 @@
           "type": "integer|nil",
           "required": false,
           "description": "0..65535；0由系统分配空闲端口，可通过status查询。",
-          "default": "2323"
+          "default": "32323"
         },
         {
           "name": "options.token",
@@ -108,7 +115,7 @@
         {
           "title": "无需配置文件，默认参数启动",
           "language": "sh",
-          "code": "make -j4 native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 2323"
+          "code": "make -j4 native\nWS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 另一终端：telnet 127.0.0.1 32323"
         },
         {
           "title": "在应用启动任务内设置端口",
@@ -119,6 +126,16 @@
           "title": "构建并运行现有显式加载示例",
           "language": "sh",
           "code": "make -j4 native\nWS=$(make -s print-ws-path)\npython3 tools/build_examples.py --only telnet_debug\n\"$WS\" examples/telnet_debug/runtime.ws\n# 应用app的init通过module.load加载终端；另一终端连接后可执行exec app。"
+        },
+        {
+          "title": "预载最高优先级全局Telnet配置",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --conf app.ini --mod telnet_debug\n# app.ini内容示例：\n# [telnet_debug]\n# host=127.0.0.1\n# port=2324\n# max_clients=4\n# token=\"a-visible-token-at-least-16-bytes\"\n# 全局段覆盖默认值/load args；修改后需成功reload并restart才改监听。"
+        },
+        {
+          "title": "WS：使用系统短别名加载终端",
+          "language": "ws",
+          "code": "local module=require(\"ws.module\")\nreturn {init=function()\n local name=module.load(\"telnet_debug\",{args={port=0}})\n assert(name==\"ws.telnet_debug\")\n print(module.call(name,\"lua\",\"status\"))\nend}"
         }
       ]
     },
@@ -181,7 +198,7 @@
         {
           "title": "记录内容示意，具体渲染由日志格式决定",
           "language": "text",
-          "code": "日志名: telnet_debug\n等级: info\nmessage: telnet_debug listening\nhost: 127.0.0.1\nport: 2323\n\n# port=0启动时，port字段将是系统分配的实际端口。"
+          "code": "日志名: telnet_debug\n等级: info\nmessage: telnet_debug listening\nhost: 127.0.0.1\nport: 32323\n\n# port=0启动时，port字段将是系统分配的实际端口。"
         }
       ]
     },
@@ -190,18 +207,30 @@
       "language": "WS",
       "source": "modules/ws/telnet_debug/main.ws",
       "returns": [],
-      "errors": [],
+      "errors": [
+        {
+          "code": "RESTART_PENDING / RESTART_BUSY / MODULE_BUSY",
+          "description": "已有未完成准备/启动或后台槽占用，或目标LOADING/closing不可接纳；只影响本次命令，不自动重试。"
+        },
+        {
+          "code": "status.restart_error",
+          "description": "异步来源/编译/新初始化失败通过status查询；stop取消未提交准备记录RESTART_CANCELLED，不误报为代码已更新。"
+        }
+      ],
       "notes": [],
       "id": "telnet-debug-commands",
       "name": "telnet_debug commands",
-      "signature": "help | list [definition] | status NAME | memory [NAME] | cpu [interval_ms] | load NAME [id] | start NAME | stop NAME | restart NAME | quit",
+      "signature": "help [COMMAND] | list [definition] | status NAME | memory [NAME] | cpu [interval_ms] | load NAME [id] | start NAME | stop NAME | restart NAME | quit",
       "category": "终端扩展",
       "summary": "通过终端查看实例并管理其生命周期。",
       "description": [
         "list枚举当前进程已创建的实例，可按定义名过滤；status接受精确实例名。状态、active、queued和sessions来自框架；sessions是RPC等待数。",
         "memory在统计开启时显示Lua堆、ByteBuf配额计费、MQ和网络计费，不能将共享块重复计费求和当RSS。cpu默认等待1000ms后取第二次快照，以Δtask_cpu_ns/Δmonotonic_ns计算一个核心100%的区间占比。",
-        "load按c./ws.目录module机制加载，可为多例指定编号；start用于已定义单例，stop表示接纳停止排空请求，restart仅适用于已关闭/失败实例。load返回时目标READY，超时不会回放或取消公共初始化。",
-        "基础命令错误只影响本次响应，不关闭整个进程。未知命令给出help提示；quit只关闭本连接。"
+        "load按c./ws.目录module机制加载，可指定多例编号，返回时目标READY；start用于定义单例，stop接纳排空请求并取消未提交重启。restart可对运行中或已关闭/失败的精确实例直接提交，返回名称只表示后台准备已接纳；无需先stop，旧READY准备时继续工作。load超时不会回放或取消公共初始化。",
+        "基础命令错误只影响本次响应，不关闭整个进程。未知命令给出help提示；quit只关闭本连接。",
+        "重启按restart_sources可信配置编译原WS入口，或刷新原source_root/catalog/current中的最新发布代；保留原实例args、name/#id，成功后新建VM/incarnation并取消旧任务/MQ/RPC/net，不保留Lua状态。终端不能指定project_root/build_root、替换入口或重新传入args。",
+        "status显示restart_pending和restart_error。pending涵盖退避、准备、提交及新init；准备失败保留旧VM，error最多2047字节。只有新世代进入READY并结束pending才是完成；新init失败无法回滚。每Runtime最多一个准备任务，同目标重复RESTART_PENDING，其它占位RESTART_BUSY。",
+        "help无参数列出当前可用命令的用途与完整语法；help COMMAND查询该命令的参数、子命令、默认值、调用前提、返回/等待语义和示例。未认证仅开放help/auth/quit帮助；帮助不执行被查询的命令。"
       ],
       "params": [
         {
@@ -222,7 +251,63 @@
         {
           "title": "查看与控制",
           "language": "text",
-          "code": "list\nstatus room#7\nload ws.counter\nstop ws.counter\nrestart ws.counter\nquit"
+          "code": "list\nstatus room#7\nload ws.counter\nrestart ws.counter\nstatus ws.counter\n# 观察pending/error/新incarnation，再判断完成\nstop ws.counter\nquit"
+        }
+      ]
+    },
+    {
+      "id": "telnet-debug-help",
+      "name": "telnet_debug help",
+      "signature": "help [COMMAND]",
+      "category": "终端扩展",
+      "summary": "查看命令总览或单个命令的详细说明。",
+      "status": "implemented",
+      "language": "终端命令",
+      "source": "modules/ws/telnet_debug/commands.ws",
+      "description": [
+        "省略COMMAND列出每个可用命令的简要用途和语法。认证后包含help、auth、quit、list、status、stats、memory、cpu、log、load、start、stop、restart、exec、execfile共15个主题。",
+        "指定COMMAND只显示该主题详情，包括参数、子命令、范围/单位、默认值、前提、结果与示例。help log列出全部已实现日志子命令；help exec和help execfile还显示当前终端的输入/输出额度。help help说明查询方式和参数引用规则。",
+        "未认证仅列出并开放help、auth、quit的帮助；查询已知管理主题返回AUTH_REQUIRED。真实token、命令源码和配置内容不会出现在帮助中。查询帮助不改变认证、统计、日志或module生命周期，也不执行目标命令。",
+        "输出由Telnet正常编码及max_output_bytes限制，必要时带截断标记；命令名使用小写且区分大小写。普通参数引用和反斜杠规则同终端，不做shell或环境展开。"
+      ],
+      "params": [
+        {
+          "name": "COMMAND",
+          "type": "string",
+          "required": false,
+          "default": "省略：命令总览",
+          "description": "一个已实现的顶层命令名，例如log、exec、restart或help。最多一个主题参数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "text",
+          "type": "UTF-8 text",
+          "description": "命令总览或该命令的详情，经Telnet输出预算编码后发送；只查询本地静态说明，不yield等待业务操作。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "unknown help topic",
+          "description": "未识别的主题返回明确提示和help引导，不执行其它命令。"
+        },
+        {
+          "code": "AUTH_REQUIRED",
+          "description": "未认证连接查询管理主题时拒绝，认证状态保持不变。"
+        },
+        {
+          "code": "usage: help [COMMAND]",
+          "description": "提供多余参数或终端分词失败时，本次命令返回错误；不关闭框架进程。"
+        }
+      ],
+      "notes": [
+        "这里只描述已经实现的命令，不通过帮助宣称完整热更新、原生库热卸载或未实现的管理能力。"
+      ],
+      "examples": [
+        {
+          "title": "查询总览和具体功能",
+          "language": "text",
+          "code": "help\nhelp log\nhelp exec\nhelp restart\nhelp help"
         }
       ]
     },

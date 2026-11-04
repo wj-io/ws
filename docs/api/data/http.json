@@ -1,0 +1,556 @@
+{
+  "system": "HTTP 服务系统",
+  "module": "ws.http",
+  "description": "与 ws.net 同层使用的 VM 内 HTTP/1.1 基础组件；在调用方 VM 执行 WS 协议解析和 handler，不创建额外 MQ/module/VM。",
+  "entries": [
+    {
+      "id": "http-listen",
+      "name": "http.listen",
+      "signature": "http.listen(options: Http.Options | nil, handler: function(Http.Request): Http.Response): Http.Server",
+      "category": "监听与连接",
+      "summary": "在当前 module VM 创建独立 HTTP listener，并直接调用可 yield 的处理器。",
+      "description": [
+        "先 require(\"ws.http\")，再在启动任务/消息处理器/managed 子任务内调用 http.listen(options, handler)。require 本身不监听、不 yield；listen 绑定数字 TCP 地址并创建 accept 子任务后返回 VM 本地 Server 对象，不创建具名 module、MQ 或新 VM。同一 VM 可以有多个独立 listener，关闭其中一个不会停止业务 module 或其它 listener。",
+        "handler(request) 在同一 VM 的 managed 连接任务中直接函数调用，可以 yield。它能正常使用所属业务 module 的私有函数/状态和受控 require；不通过序列化复制 request，也不需要为本 VM 回调设置 module.caller 授权。基础组件不提供 CPU 指令预算或强制 callback 期限；handler 必须给下游 RPC、网络等操作设置适当预算。",
+        "每个连接顺序处理请求，支持 keep-alive 和有界顺序流水。超过 max_clients 的新连接立即关闭；每连接完成 max_requests 后关闭。handler 错误/非法响应返回500并关闭该连接，其它连接与业务 VM 不因此主动停止。",
+        "默认保持全进程性能统计关闭；clients/requests 是每个 listener 的基本计数。监听成功写日志名 http 的 INFO，message=\"http listening\"，host/port 为实际地址；port=0时可从 server:status() 获取系统分配端口。",
+        "需要独立 VM、MQ 路由或生命周期 owner 时，可选加载 ws.http_server 薄适配 module；基础组件本身不强制这种部署。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "lualib/http/http.ws",
+      "params": [
+        {
+          "name": "options",
+          "type": "Http.Options|nil",
+          "required": false,
+          "default": "{}",
+          "description": "当前VM内listener配置；未知字段、错误类型和越界值抛错误。无需routes、owner或MQ配置。"
+        },
+        {
+          "name": "options.host",
+          "type": "string|nil",
+          "required": false,
+          "default": "127.0.0.1",
+          "description": "1..255 字节的数字 IPv4/IPv6 地址，实际有效性由 ws.net 校验；不执行 DNS。通用 server 不附带鉴权或 Host 白名单。"
+        },
+        {
+          "name": "options.port",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8080",
+          "description": "TCP 监听端口，0..65535；0 由操作系统分配，通过 status 查询实际端口。"
+        },
+        {
+          "name": "options.backlog",
+          "type": "integer|nil",
+          "required": false,
+          "default": "128",
+          "description": "传给 TCP listener 的待接受连接队列上限，1..4096，操作系统可进一步约束。"
+        },
+        {
+          "name": "options.max_clients",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32",
+          "description": "并行连接上限，1..64；满额时关闭新连接，不排无限用户态队列。"
+        },
+        {
+          "name": "options.max_header_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32768",
+          "description": "1024..65536 字节；限制请求行+头块（含 CRLF）及完整响应头块（含服务端生成的 framing 字段）。"
+        },
+        {
+          "name": "options.max_headers",
+          "type": "integer|nil",
+          "required": false,
+          "default": "100",
+          "description": "1..512；请求 header field 行数及处理器提供的响应 header 条数上限，不含请求行与服务端自行生成的响应 framing 字段。"
+        },
+        {
+          "name": "options.max_line_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8192",
+          "description": "64..32768 字节；单条请求行、header/trailer 或 chunk-size/extension 行长度上限，不含该行 CRLF，仍受各总额度限制。"
+        },
+        {
+          "name": "options.max_body_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "1048576",
+          "description": "0..1048576 字节；解码后的完整请求体上限，Content-Length 和 chunked 均适用。0 只接受空 body。"
+        },
+        {
+          "name": "options.max_response_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "1048576",
+          "description": "0..1048576 字节；处理器完整 body 的字符串字节数或 ByteBuf readable_bytes 上限。即使 HEAD/204/205/304 最终不写 body，仍验证传入 body 的类型和长度。"
+        },
+        {
+          "name": "options.max_trailer_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "8192",
+          "description": "0..32768 字节；chunked trailer 非空行累计长度，含各行 CRLF，不含最终空行。"
+        },
+        {
+          "name": "options.max_trailers",
+          "type": "integer|nil",
+          "required": false,
+          "default": "32",
+          "description": "0..128；chunked trailer field 行数上限。"
+        },
+        {
+          "name": "options.max_chunk_metadata_bytes",
+          "type": "integer|nil",
+          "required": false,
+          "default": "65536",
+          "description": "1024..1048576 字节；所有 chunk-size/extension 行累计长度，含各行 CRLF，避免大量极小 chunk 无限消耗元数据预算。body 和 trailer 分别使用独立额度。"
+        },
+        {
+          "name": "options.idle_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "30000",
+          "description": "1..3600000 毫秒；没有已缓冲请求字节时等待下一次输入的上限。空闲超时直接关闭，未开始的新请求不返回 408。"
+        },
+        {
+          "name": "options.header_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "10000",
+          "description": "1..3600000 毫秒；开始读已到达请求后的整个请求行/头块总期限，分片输入不重置该期限。"
+        },
+        {
+          "name": "options.body_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "30000",
+          "description": "1..3600000 毫秒；整个请求体（含 chunk 元数据/trailers）的总读取期限。"
+        },
+        {
+          "name": "options.write_timeout_ms",
+          "type": "integer|nil",
+          "required": false,
+          "default": "5000",
+          "description": "1..60000 毫秒；响应头和 body 合用的总写入期限；100 Continue 使用独立一次写入期限。写失败可能已经发送前缀，不自动重发。"
+        },
+        {
+          "name": "options.max_requests",
+          "type": "integer|nil",
+          "required": false,
+          "default": "100",
+          "description": "1..10000；每个连接最多处理的请求次数，达到上限的响应带 Connection: close。"
+        },
+        {
+          "name": "handler",
+          "type": "function(Http.Request): Http.Response",
+          "required": true,
+          "description": "同VM直接回调，每连接依序调用，可使用managed yield；返回完整响应表，不能依赖基础HTTP强制取消其CPU或业务操作。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "server",
+          "type": "Http.Server",
+          "description": "当前VM本地对象，支持status()/close()；不可经MQ传输。每次listen有独立socket、计数和关闭状态。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "configuration / NET_* / BACKPRESSURE",
+          "description": "未知配置、错误类型/范围、监听绑定、原生池或子任务配额失败时抛错误。已创建的监听资源在启动失败时关闭。"
+        }
+      ],
+      "notes": [
+        "协议由本项目WS源码实现，底层继续使用ws.net的epoll/kqueue协程NIO，不修改Lua内核、不把HTTP协议编译为独立C库。",
+        "通用HTTP不附带鉴权、Host白名单、CSRF/CORS策略、TLS、DNS或文件路由；高权限管理端必须自行验证网络请求。",
+        "完整请求body是有界字符串；返回ByteBuf可共享底层块，不承诺TCP内核send完全无复制。"
+      ],
+      "examples": [
+        {
+          "title": "同VM基础HTTP listener",
+          "language": "ws",
+          "code": "local http=require(\"ws.http\")\nlocal type H=require(\"ws.http\")\nlocal server:H.Server\nreturn {init=function()\n server=http.listen({host=\"127.0.0.1\",port=8080},function(request:H.Request):H.Response\n   return {headers={[\"content-type\"]=\"text/plain\"},body=\"hello WS\\n\"}\n end)\n print(server:status().port)\nend}\n-- 放入已声明package.wd的业务module，显式构建后由运行配置启动。"
+        }
+      ]
+    },
+    {
+      "id": "http-request",
+      "name": "http handler request",
+      "signature": "handler(request: Http.Request): Http.Response",
+      "category": "业务处理器契约",
+      "summary": "通过固定路由把完整 HTTP 请求交给业务 module 的 lua 协议。",
+      "description": [
+        "协议完成header/framing、body和trailer读取后，将请求作为普通本VM table 直接传给handler；不含socket/VM指针，不触发MQ复制。每个连接独立managed任务，handler可yield；同一连接按响应顺序处理流水请求。",
+        "path/query保持原始文本，不做URL decode、点段折叠、Unicode归一化或业务schema校验。不能将未验证path直接作为文件路径；Host语法校验不代表业务域名授权。",
+        "peer是TCP对端，不自动信任X-Forwarded-For，不授予权限。基础handler本身运行在调用方VM；需要MQ路由时由可选ws.http_server适配器按独立契约复制请求。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "lualib/http/http.ws",
+      "params": [
+        {
+          "name": "request.method",
+          "type": "string",
+          "required": true,
+          "description": "区分大小写的原始 HTTP token，如 GET/POST/HEAD；不自动转换大写。"
+        },
+        {
+          "name": "request.target",
+          "type": "string",
+          "required": true,
+          "description": "原始 request-target，普通请求为 /path?query；只对 OPTIONS 接受特殊 *。不接受 absolute-form 或 CONNECT。"
+        },
+        {
+          "name": "request.path",
+          "type": "string",
+          "required": true,
+          "description": "target 在首个 ? 之前的原始部分；路由只匹配此字段，不做百分号解码。"
+        },
+        {
+          "name": "request.query",
+          "type": "string",
+          "required": true,
+          "description": "首个 ? 后的原始文本，不含 ?；无查询时为空串，不解析成 key/value。"
+        },
+        {
+          "name": "request.version",
+          "type": "string",
+          "required": true,
+          "description": "HTTP/1.1 或 HTTP/1.0。"
+        },
+        {
+          "name": "request.headers",
+          "type": "table<string,string>",
+          "required": true,
+          "description": "小写字段名映射；值去除首尾 SP/HTAB，普通重复字段用逗号空格合并，Cookie 用分号空格合并。Host/Content-Length/Transfer-Encoding/Expect 重复会在派发前拒绝。"
+        },
+        {
+          "name": "request.header_values",
+          "type": "table<string,string[]>",
+          "required": true,
+          "description": "小写字段名到原始各行已 trim 值的数组，可检查重复 Origin/Authorization 等敏感字段；保留字段值顺序，不含字段名原大小写。"
+        },
+        {
+          "name": "request.trailers",
+          "type": "table<string,string>",
+          "required": true,
+          "description": "chunked 末尾允许的 trailer 字段，小写名，重复用逗号空格合并；普通请求为空表。framing/routing/auth/cookie/content 相关危险 trailer 被拒绝。"
+        },
+        {
+          "name": "request.body",
+          "type": "string",
+          "required": true,
+          "description": "已按 Content-Length 或 chunked 解码拼成的完整原始 body，最多 max_body_bytes 字节；空 body 为 \"\"，不自动解压、JSON decode 或表单解析。"
+        },
+        {
+          "name": "request.peer",
+          "type": "WsNetAddress",
+          "required": true,
+          "description": "TCP 对端地址表，含数字 IP host 和源端口 port；不是 X-Forwarded-For，也不自动信任代理头。"
+        },
+        {
+          "name": "request.request_id",
+          "type": "integer",
+          "required": true,
+          "description": "本 HTTP 实例每接收一个完整合法请求递增的序号，从 1 开始；跨连接共享，实例重启重新开始，不是全局 ID、认证令牌或去重凭证。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "response",
+          "type": "Http.Response",
+          "description": "同VM完整响应表，支持string、ByteBuf或空body；用途与所有权见http response。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "500",
+          "description": "handler抛错误或返回非法响应，当前连接返回有界错误后关闭；不回滚handler已有副作用。"
+        }
+      ],
+      "notes": [
+        "请求完整缓冲后才派发，不提供 streaming request。headers 不解析认证、Cookie 或 CORS；授权由应用负责。"
+      ],
+      "examples": [
+        {
+          "title": "WS类型化回调",
+          "language": "ws",
+          "code": "local type H=require(\"ws.http\")\nlocal function handle(request:H.Request):H.Response\n return {status=200,body=request.method..\" \"..request.path}\nend\n-- 在启动任务中传给http.listen(options,handle)。"
+        }
+      ]
+    },
+    {
+      "id": "http-response",
+      "name": "http handler response",
+      "signature": "{status?: integer, headers?: {string:string}, body?: string | WsByteBuf, close_body?: boolean}",
+      "category": "业务处理器契约",
+      "summary": "返回完整响应表，由 HTTP server 校验 framing 并发送。",
+      "description": [
+        "handler直接返回普通本VM响应table。默认close_body=false借用应用的ByteBuf，HTTP创建自身只读slice，发送后关闭slice，应用原对象仍打开且reader index不变，后续写入遵守COW。close_body=true显式转交body wrapper所有权，成功、写失败或响应校验失败都会关闭该wrapper；共享相同块的其它wrapper仍独立归应用所有。string不需要资源释放。",
+        "handler 不控制 Content-Length/Transfer-Encoding/Connection/Upgrade/Trailer，服务端统一生成安全 framing。响应 header 字段名必须为 token，值不得含 CR/LF、NUL 或其它被禁止控制字节；大小写折叠后重复的字段同样拒绝。当前 headers 为单值映射，因此不提供多个独立 Set-Cookie 行。",
+        "响应使用 HTTP/1.1。普通 body 长度用于 Content-Length；HEAD 写对应 body 长度但不写 body。204/304 不写 body，也不生成 Content-Length；205 写 Content-Length: 0，不写 body。仍需传入类型/长度合法的响应表，不因无 body 状态而绕过校验。",
+        "响应头和完整 body 在 write_timeout_ms 共享总期限内写出。网络写入可能已经发出前缀，失败后只关闭连接，不自动重发或恢复流；响应完整发送表示服务器完成本次 write，不保证客户端业务已消费。无 chunked/流式响应、协议 upgrade、WebSocket 或 HTTP/2。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "lualib/http/http.ws",
+      "params": [
+        {
+          "name": "response.status",
+          "type": "integer|nil",
+          "required": false,
+          "default": "200",
+          "description": "200..599；不允许 handler 返回 1xx。100 Continue 仅由 server 按请求协议自动发送。"
+        },
+        {
+          "name": "response.headers",
+          "type": "table<string,string>|nil",
+          "required": false,
+          "default": "{}",
+          "description": "自定义单值 header 映射，条数不超过 max_headers，完整生成响应头字节不超过 max_header_bytes；禁止 framing 字段与大小写重复字段。Content-Type 没有隐式默认，由业务显式设置。"
+        },
+        {
+          "name": "response.body",
+          "type": "string|WsByteBuf|nil",
+          "required": false,
+          "default": "nil（长度 0）",
+          "description": "完整响应体；string 使用字节长度，ByteBuf 只发送 readable 区域，不推进应用原对象的 reader index。长度不超过 max_response_bytes。不接受任意 table、函数或 userdata。"
+        },
+        {
+          "name": "response.close_body",
+          "type": "boolean|nil",
+          "required": false,
+          "default": "false",
+          "description": "仅对ByteBuf有效。false借用并保留应用源对象；true把此wrapper交给HTTP并在成功/失败后close。可选MQ适配器自动true，以释放接收端快照。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "HTTP response",
+          "type": "HTTP/1.1 bytes",
+          "description": "完整响应头与允许发送的body；库负责自有slice和显式转交wrapper生命周期。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "500",
+          "description": "响应类型、status/body/header/framing或额度校验失败，在业务响应写出前返回invalid handler response并关闭连接；close_body=true的body仍释放。"
+        },
+        {
+          "code": "connection closed",
+          "description": "写超时/网络失败可能直接关闭连接；已写出前缀时不保证仍能发送第二个错误响应。"
+        }
+      ],
+      "notes": [
+        "所谓 ByteBuf 零拷贝指 MQ/用户态共享底层块，不承诺操作系统 TCP send 路径完全无内核复制；共享块、pin 和 provider 所有权继续遵守 ws.bytebuf/ws.net。",
+        "HTTP与调用方VM的原生池、内存/任务配额共同限制资源；基础组件没有MQ/max_payload限制。可选MQ适配器额外受双方max_payload与队列额度约束。"
+      ],
+      "examples": [
+        {
+          "title": "WS：在业务处理器中返回文本响应",
+          "language": "ws",
+          "code": "local function response(): table\n return {status=200,headers={[\"content-type\"]=\"text/plain; charset=utf-8\"},body=\"ready\\n\"}\nend\n-- 由路由目标的 dispatch 返回 response()；不在加载阶段执行网络副作用。"
+        }
+      ]
+    },
+    {
+      "id": "http-status",
+      "name": "http.Server:status",
+      "signature": "server:status(): Http.Status",
+      "category": "状态与生命周期",
+      "summary": "同步查询当前listener的地址、计数、限额与关闭状态。",
+      "description": [
+        "当前VM直接方法调用，不yield，不跨MQ，不开启性能统计。返回独立状态table，修改它不改变listener。",
+        "clients计数活跃连接任务；close后在其它业务操作中yield的handler可能尚未返回，所以closed=true时clients仍可能大于0。requests是本listener完整合法请求数，重建listener重新计数。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "lualib/http/http.ws",
+      "params": [
+        {
+          "name": "server",
+          "type": "Http.Server",
+          "required": true,
+          "description": "本VM中由http.listen返回的对象。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "status.host",
+          "type": "string",
+          "description": "配置的监听数字 IP。"
+        },
+        {
+          "name": "status.port",
+          "type": "integer",
+          "description": "实际绑定端口，1..65535；配置为 0 时返回 OS 分配值。"
+        },
+        {
+          "name": "status.clients",
+          "type": "integer",
+          "description": "尚未结束的连接任务数；上限max_clients，close后可能等待handler自行结束。"
+        },
+        {
+          "name": "status.requests",
+          "type": "integer",
+          "description": "本实例已完整读入的合法 HTTP 请求累计数，包括最终 404/handler 失败请求；重启归零，不代表成功响应数。"
+        },
+        {
+          "name": "status.max_clients",
+          "type": "integer",
+          "description": "配置的并行连接上限。"
+        },
+        {
+          "name": "status.max_requests",
+          "type": "integer",
+          "description": "配置的每连接请求次数上限。"
+        },
+        {
+          "name": "status.max_header_bytes",
+          "type": "integer",
+          "description": "配置的请求/响应头块字节上限。"
+        },
+        {
+          "name": "status.max_body_bytes",
+          "type": "integer",
+          "description": "配置的完整请求体字节上限。"
+        },
+        {
+          "name": "status.max_response_bytes",
+          "type": "integer",
+          "description": "配置的完整响应 body 字节上限。"
+        },
+        {
+          "name": "status.closed",
+          "type": "boolean",
+          "description": "listener是否已关闭；关闭不等于所有已开始handler副作用已排空。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "Server对象及其函数不能跨VM/MQ序列化。"
+      ],
+      "examples": [
+        {
+          "title": "查询并关闭一个listener",
+          "language": "ws",
+          "code": "local info=server:status()\nprint(info.port,info.clients,info.closed)\nserver:close() -- 只关闭此server，不停止业务module。"
+        }
+      ]
+    },
+    {
+      "id": "http-close",
+      "name": "http.Server:close",
+      "signature": "server:close(): boolean",
+      "category": "状态与生命周期",
+      "summary": "幂等关闭一个listener及其全部连接socket，不停止所在module。",
+      "description": [
+        "同步关闭本server的listener和已接受stream，不yield；阻塞在accept/read/write的managed任务被唤醒并退出，另一个listener不受影响。",
+        "不能强制取消handler在RPC、sleep或其它业务操作上的等待；它们可能稍后返回并继续副作用。close不表示业务事务回滚或handler全部排空；需要由应用设计自己的取消/排空协议。VM关闭仍由ws.net所有权自动释放原生socket。"
+      ],
+      "status": "implemented",
+      "language": "WS",
+      "source": "lualib/http/http.ws",
+      "params": [
+        {
+          "name": "server",
+          "type": "Http.Server",
+          "required": true,
+          "description": "本VM中由http.listen返回的对象。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "closed",
+          "type": "boolean",
+          "description": "第一次关闭返回true，已经关闭返回false。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "Server对象及其函数不能跨VM/MQ序列化。"
+      ],
+      "examples": [
+        {
+          "title": "查询并关闭一个listener",
+          "language": "ws",
+          "code": "local info=server:status()\nprint(info.port,info.clients,info.closed)\nserver:close() -- 只关闭此server，不停止业务module。"
+        }
+      ]
+    },
+    {
+      "id": "http-protocol",
+      "name": "http HTTP/1.1 protocol",
+      "signature": "TCP HTTP/1.1 / HTTP/1.0 → bounded request → same-VM handler → Content-Length response",
+      "category": "协议范围与失败语义",
+      "summary": "提供严格 framing、有界 chunked 解码及明确的协议能力范围。",
+      "description": [
+        "只接受 HTTP/1.1 和 HTTP/1.0 请求；普通 request-target 必须为 origin-form，OPTIONS 可解析 *并传给handler自行处理。HTTP/1.1 要求一个语法有效的 Host，重复 Host/Content-Length/Transfer-Encoding/Expect 一律拒绝，即使值相同。CRLF 必须完整，禁止裸 LF、obs-fold、冒号前空白以及非法控制字节。",
+        "请求体支持 Content-Length 或唯一 chunked Transfer-Encoding，二者同时存在拒绝。Content-Length 先按十进制文本与上限比较，避免数值转换溢出；chunked 检查 chunk-size、扩展、终止 CRLF、累计 body、元数据和 trailers 预算。不支持其它 transfer coding 或自动内容解压。",
+        "合法 Expect: 100-continue 且请求确有 body 时先写 100 Continue，再读取请求体；header/framing 已拒绝的请求不会得到成功 continue。HTTP/1.1 默认 keep-alive，HTTP/1.0 默认 close，后者显式 Connection: keep-alive 可复用；Connection: close 优先。",
+        "header/body/trailer协议错误返回有界错误后关闭连接；响应发送失败可能只表现为关闭。handler自行管理业务调用预算；基础库不强制中断其CPU或其它yield操作。无TLS、HTTP/2、CONNECT、WebSocket/Upgrade、流式请求/响应、absolute-form或自动重试。"
+      ],
+      "status": "implemented",
+      "language": "HTTP",
+      "source": "lualib/http/http.ws",
+      "params": [],
+      "returns": [
+        {
+          "name": "success response",
+          "type": "HTTP/1.1",
+          "description": "由业务响应契约生成，按 keep-alive/max_requests 决定连接复用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "400 Bad Request",
+          "description": "错误请求行/Host/header、重复 framing 字段、TE+CL、非法 chunk/trailer、提前 EOF 或不完整 framing。"
+        },
+        {
+          "code": "408 Request Timeout",
+          "description": "已开始的请求 header/body 总期限到达；尚无请求输入的 idle 超时直接关闭。"
+        },
+        {
+          "code": "413 Content Too Large",
+          "description": "解码 body 或累计 chunk 元数据超出对应上限。"
+        },
+        {
+          "code": "417 Expectation Failed",
+          "description": "Expect 不是 HTTP/1.1 的唯一 100-continue。"
+        },
+        {
+          "code": "431 Request Header Fields Too Large",
+          "description": "请求行/header/trailer/chunk 行长度或 header/trailer 总量/条数超额。"
+        },
+        {
+          "code": "501 Not Implemented",
+          "description": "不支持的 transfer coding、CONNECT 或协议 upgrade。"
+        },
+        {
+          "code": "505 HTTP Version Not Supported",
+          "description": "语法可识别但不是 HTTP/1.1/HTTP/1.0 的版本。"
+        },
+        {
+          "code": "500",
+          "description": "handler抛错或返回无效响应；已有副作用不回滚。"
+        }
+      ],
+      "notes": [
+        "这里列出当前HTTP协议能力，不宣称完整反向代理或生产TLS网关。"
+      ],
+      "examples": [
+        {
+          "title": "对已启动的本机路由发送普通请求",
+          "language": "sh",
+          "code": "curl --silent --show-error http://127.0.0.1:8080/\n# 端口从http INFO日志或server:status()获取。"
+        }
+      ]
+    }
+  ]
+}

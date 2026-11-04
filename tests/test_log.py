@@ -576,6 +576,12 @@ return {init=function()
     end
     assert(module.status("other").state == "CLOSED")
     module.restart("other")
+    for _=1,1000 do
+        local state=module.status("other")
+        assert(not state.restart_error,state.restart_error)
+        if state.state=="READY" and state.incarnation~=original and not state.restart_pending then break end
+        module.sleep(1)
+    end
     assert(module.status("other").incarnation ~= original)
     module.call("other","lua","AFTER_RESTART")
     print("LOG_OK")

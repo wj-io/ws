@@ -8,6 +8,7 @@ __pycache__/
 .ws-test/
 .ws-gen/
 .ws-run/
+.ws-restart/
 /patches/*
 !/patches/lua/
 /patches/lua/*
@@ -22,3 +23,4 @@ __pycache__/
 # Public independent C libraries must override developer-global clib ignores.
 !/clib/
 /clib/**/build*/
+/modules/ws/http_debug/web/node_modules/

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -87,6 +88,19 @@ class InstallTests(unittest.TestCase):
         self.info["vm_build_id"] = "c" * 64
         self.write(self.build / "build-info.json", json.dumps(self.info))
 
+    def set_version(self, version):
+        self.version = version
+        self.info["runtime_version"] = version
+        self.compiler["language_version"] = version
+        self.write(self.root / "VERSION", version + "\n")
+        self.write(self.build / "build-info.json", json.dumps(self.info))
+        self.write(self.build / "compiler-build.json", json.dumps(self.compiler))
+        for name in ("counter", "telnet_debug"):
+            path = self.build / "modules/ws" / name / "current/.ws-build.json"
+            manifest = json.loads(path.read_text())
+            manifest["language_version"] = version
+            path.write_text(json.dumps(manifest))
+
     def test_runtime_is_self_contained_and_same_install_is_idempotent(self):
         self.write(self.build / "obj/private.o", "not a runtime file")
         self.write(self.build / "tools/lua", "not deployed")
@@ -95,7 +109,14 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(manifest["ws_version"], self.version)
         self.assertEqual(manifest["platform"], self.platform)
         self.assertEqual((self.prefix / "bin/ws").readlink().as_posix(), installer.COMMAND_TARGET)
-        self.assertEqual((self.prefix / "share/ws/current").resolve(), release)
+        self.assertEqual(release.name, self.version)
+        self.assertTrue(release.is_symlink())
+        self.assertEqual(release.readlink().as_posix(), "../.builds/" + manifest["package_digest"])
+        self.assertEqual((self.prefix / "share/ws/current").readlink().as_posix(), "releases/" + self.version)
+        self.assertEqual((self.prefix / "share/ws/current").resolve(), release.resolve())
+        self.assertEqual(release.resolve().name, manifest["package_digest"])
+        self.assertEqual(manifest["release_id"], self.version)
+        self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual((release / "bin/ws").read_bytes(), self.binary.read_bytes())
         self.assertEqual((release / "VERSION").read_text().strip(), self.version)
         self.assertFalse((release / "obj").exists())
@@ -109,14 +130,107 @@ class InstallTests(unittest.TestCase):
 
     def test_upgrade_keeps_old_release_and_switches_one_current_link(self):
         first = self.install()
+        first_build = first.resolve()
         self.upgrade()
         second = self.install()
-        self.assertNotEqual(first, second)
-        self.assertTrue((first / "bin/ws").is_file())
+        self.assertEqual(first, second)
+        self.assertNotEqual(first_build, second.resolve())
+        self.assertTrue((first_build / "bin/ws").is_file())
         self.assertTrue((second / "bin/ws").is_file())
-        self.assertEqual((self.prefix / "share/ws/current").resolve(), second)
-        installer.validate_release(first)
+        self.assertEqual((self.prefix / "share/ws/current").resolve(), second.resolve())
+        self.assertEqual(list((self.prefix / "share/ws/releases").iterdir()), [second])
+        installer.validate_release(first_build)
         installer.validate_release(second)
+
+    def test_full_versions_have_readable_names_and_new_versions_keep_the_previous_alias(self):
+        first = self.install()
+        first_build = first.resolve()
+        self.upgrade()
+        complete_version = "2.0.0-" + "a" * 180 + "+metadata.123"
+        self.set_version(complete_version)
+        second = self.install()
+        self.assertEqual(second.name, complete_version)
+        self.assertEqual(installer.validate_release(second)["release_id"], complete_version)
+        self.assertEqual(len(second.resolve().name), 64)
+        self.assertEqual(first.resolve(), first_build)
+        self.assertEqual((self.prefix / "share/ws/current").readlink().as_posix(), "releases/" + complete_version)
+
+    def test_legacy_real_release_directories_are_migrated_without_modification(self):
+        alias = self.install()
+        physical = alias.resolve()
+        data_root = self.prefix / "share/ws"
+        manifest = installer.validate_release(physical)
+        legacy = dict(manifest, schema_version=1, release_id=installer.legacy_release_name(
+            manifest["ws_version"], manifest["platform"], manifest["package_digest"]))
+        old_directory = data_root / "releases" / legacy["release_id"]
+        shutil.copytree(physical, old_directory, symlinks=True)
+        (old_directory / installer.RELEASE_MANIFEST).write_bytes(installer.encoded(legacy))
+        alias.unlink()
+        shutil.rmtree(physical)
+        current = data_root / "current"
+        current.unlink()
+        current.symlink_to("releases/" + old_directory.name)
+        installer.validate_release(old_directory)
+        before = installer.tree_inventory(old_directory)
+        new_alias = self.install()
+        self.assertEqual(new_alias.name, self.version)
+        self.assertTrue(new_alias.is_symlink())
+        self.assertNotEqual(new_alias.resolve(), old_directory)
+        self.assertEqual(installer.tree_inventory(old_directory), before)
+        installer.validate_release(old_directory)
+        self.assertEqual(current.readlink().as_posix(), "releases/" + self.version)
+
+    def test_same_version_activation_failure_restores_its_previous_alias(self):
+        alias = self.install()
+        previous = alias.resolve()
+        self.upgrade()
+        real_validate = installer.validate_release
+        def validate(directory, expected=None, **arguments):
+            if Path(directory) == alias and expected is not None:
+                raise ValueError("simulated activation validation failure")
+            return real_validate(directory, expected, **arguments)
+        with patch.object(installer, "validate_release", side_effect=validate):
+            with self.assertRaisesRegex(ValueError, "activation validation"):
+                self.install()
+        self.assertEqual(alias.resolve(), previous)
+        self.assertEqual((self.prefix / "share/ws/current").resolve(), previous)
+        self.assertEqual(len(list((self.prefix / "share/ws/.builds").iterdir())), 2)
+        installer.validate_release(alias)
+
+    def test_unknown_real_version_entries_and_malformed_aliases_are_not_overwritten(self):
+        original = self.install().resolve()
+        self.set_version("1.2.4")
+        candidate = self.prefix / "share/ws/releases" / self.version
+        candidate.mkdir()
+        (candidate / "user.txt").write_text("user data")
+        with self.assertRaisesRegex(ValueError, "real version"):
+            self.install()
+        self.assertEqual((candidate / "user.txt").read_text(), "user data")
+        shutil.rmtree(candidate)
+        candidate.write_text("user file")
+        with self.assertRaisesRegex(ValueError, "real version"):
+            self.install()
+        self.assertEqual(candidate.read_text(), "user file")
+        candidate.unlink()
+        for selected in ("/outside", "../../outside", "../.builds/short", "../.builds/../releases/other"):
+            with self.subTest(selected=selected):
+                candidate.symlink_to(selected)
+                with self.assertRaisesRegex(ValueError, "unsafe build target"):
+                    self.install()
+                self.assertEqual(candidate.readlink().as_posix(), selected)
+                self.assertEqual((self.prefix / "share/ws/current").resolve(), original)
+                candidate.unlink()
+        candidate.symlink_to("../.builds/" + original.name)
+        with self.assertRaisesRegex(ValueError, "does not match its build version"):
+            self.install()
+        self.assertEqual(candidate.readlink().as_posix(), "../.builds/" + original.name)
+
+    def test_link_updates_refuse_to_overwrite_ordinary_files(self):
+        entry = self.directory / "ordinary-entry"
+        entry.write_text("user file")
+        with self.assertRaisesRegex(ValueError, "non-symlink"):
+            installer.replace_symlink(entry, "target")
+        self.assertEqual(entry.read_text(), "user file")
 
     def test_unknown_entry_or_install_directory_is_never_overwritten(self):
         self.write(self.prefix / "bin/ws", "another program")
@@ -131,7 +245,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.prefix / "share/ws/notes").read_text(), "user data")
 
     def test_missing_stale_wrong_platform_or_corrupt_inputs_preserve_active_runtime(self):
-        first = self.install()
+        first = self.install().resolve()
         old = self.library.read_bytes()
         for problem in ("missing", "wrong native", "stale metadata", "corrupt generation"):
             with self.subTest(problem=problem):
@@ -162,8 +276,9 @@ class InstallTests(unittest.TestCase):
             self.install()
 
     def test_current_switch_failure_keeps_the_previous_runtime(self):
-        first = self.install()
+        first = self.install().resolve()
         self.upgrade()
+        self.set_version("1.2.4")
         real_replace = os.replace
         def replace(source, destination):
             if Path(destination) == self.prefix / "share/ws/current":
@@ -175,6 +290,18 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((self.prefix / "share/ws/current").resolve(), first)
         self.assertEqual((self.prefix / "bin/ws").readlink().as_posix(), installer.COMMAND_TARGET)
         self.assertFalse(list((self.prefix / "share/ws").glob(".current-*")))
+        self.assertFalse((self.prefix / "share/ws/releases" / self.version).exists())
+
+    def test_staged_executable_mismatch_never_publishes_or_replaces_current(self):
+        first_alias = self.install()
+        first = first_alias.resolve()
+        self.upgrade()
+        with patch.object(installer, "program_versions", side_effect=[None, ValueError("staged executable mismatch")]):
+            with self.assertRaisesRegex(ValueError, "staged executable"):
+                self.install()
+        self.assertEqual((self.prefix / "share/ws/current").resolve(), first)
+        self.assertEqual(list((self.prefix / "share/ws/releases").iterdir()), [first_alias])
+        self.assertEqual(list((self.prefix / "share/ws/.builds").iterdir()), [first])
 
     def test_modified_installed_files_or_launcher_are_not_silently_replaced(self):
         release = self.install()

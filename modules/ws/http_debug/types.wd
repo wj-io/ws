@@ -1,0 +1,22 @@
+local record Types
+   record Request
+      method: string
+      path: string
+      query: string
+      headers: {string: string}
+      body: string
+   end
+   record Response
+      status: integer
+      headers: {string: string}
+      body: string
+   end
+   record Options
+      host: string
+      port: integer
+      token: string | nil
+      max_clients: integer
+      allowed_hosts: {string}
+   end
+end
+return Types

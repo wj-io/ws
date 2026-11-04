@@ -11,7 +11,7 @@ local function increment(state: DebugState): integer
 end
 return {init = function()
     local state: DebugState = {count=0, label="debug-demo"}
-    for _ = 1, 120 do
+    for _ = 1, 10 do
         local count = increment(state)
         log.info(nil, "module", module.self(), "count", count)
         module.sleep(1000)

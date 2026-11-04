@@ -59,7 +59,7 @@ class LibraryManifest(unittest.TestCase):
         self.assertEqual(discover(self.root)["exports"], [])
 
     def test_reserved_and_unsafe_names_fail(self):
-        for name in ("ws.net", "WS.net", "math", "Math.extra", "package", "../escape", "bad/name", "bad..name", "__internal"):
+        for name in ("ws.net", "ws.http", "WS.http", "WS.net", "math", "Math.extra", "package", "../escape", "bad/name", "bad..name", "__internal"):
             with self.subTest(name=name):
                 data = copy.deepcopy(self.manifest)
                 data["exports"][0]["name"] = name

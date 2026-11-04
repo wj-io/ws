@@ -16,7 +16,7 @@ from ws_version import read_version
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs/api"
 OUTPUT = DOCS / "index.html"
-ORDER = {name: i for i, name in enumerate(("runtime", "runtime_controls", "language_compiler", "script", "generation", "module", "native_modules", "admin", "telnet_debug", "lualib", "framework_extensions", "net", "bytebuf", "log", "admin_log", "conf", "shared", "testing", "diagnostics", "debugger", "native", "native_log_controls", "model"))}
+ORDER = {name: i for i, name in enumerate(("runtime", "runtime_controls", "language_compiler", "script", "generation", "module", "native_modules", "admin", "telnet_debug", "http_debug", "http", "http_server", "json", "lualib", "framework_extensions", "net", "bytebuf", "log", "admin_log", "conf", "shared", "testing", "diagnostics", "debugger", "native", "native_log_controls", "model"))}
 LABELS = {"implemented": "已实现", "internal": "内部接口", "experimental": "实验模型"}
 RESERVED_IDS = {
     "overview", "conventions", "error-index", "main", "no-results", "menu-toggle",

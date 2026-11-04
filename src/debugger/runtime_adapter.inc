@@ -417,6 +417,10 @@ static int rd_variables(lua_State *L, RuntimeDebug *d, int args) {
 
 static bool rd_normalize(Runtime *rt, const char *input, char *out, size_t capacity) {
     if (!input || !*input) return false;
+    for (Module *m = rt->modules; m; m = m->next) if (m->L && m->loader) {
+        const char *live = ws_loader_display_path(m->loader, input);
+        if (live && strlen(live) < capacity) { snprintf(out, capacity, "%s", live); return true; }
+    }
     const char *captured = ws_loader_display_path(rt->debug_sources, input);
     if (captured && strlen(captured) < capacity) { snprintf(out, capacity, "%s", captured); return true; }
     const char *relative = input;
@@ -436,6 +440,17 @@ static bool rd_normalize(Runtime *rt, const char *input, char *out, size_t capac
         p += n; if (*p) ++p;
     }
     int n=snprintf(out, capacity, "%s/%s", rt->source_root, relative); return n>0&&(size_t)n<capacity;
+}
+static bool rd_live_line_exists(Runtime *rt, const char *path, int line) {
+    bool known = false;
+    for (Module *m = rt->modules; m; m = m->next) if (m->L && m->loader) {
+        if (ws_loader_display_path(m->loader, path)) {
+            known = true;
+            const char *owner=ws_loader_source_owner(m->loader,path);
+            if ((!owner || !strcmp(owner,m->def->name)) && ws_loader_source_line_exists(m->loader, path, line)) return true;
+        }
+    }
+    return !known && (!rt->debug_sources || ws_loader_source_line_exists(rt->debug_sources, path, line));
 }
 static int rd_breakpoints(Runtime *rt, lua_State *L, RuntimeDebug *d, int args) {
     lua_getfield(L, args, "source"); luaL_checktype(L, -1, LUA_TTABLE);
@@ -474,7 +489,7 @@ static int rd_breakpoints(Runtime *rt, lua_State *L, RuntimeDebug *d, int args) 
             lua_pop(L, 1);
         }
         lua_pop(L, 1);
-        bool mapped = !rt->debug_sources || ws_loader_source_line_exists(rt->debug_sources, relative, line);
+        bool mapped = rd_live_line_exists(rt, relative, line);
         if (supported && mapped) candidates[candidate_count++] = line;
         lua_newtable(L); rd_boolean(L, "verified", supported && mapped); rd_integer(L, "line", line);
         if (!supported) rd_string(L, "message", "Conditions, hit counts and logpoints are not supported");

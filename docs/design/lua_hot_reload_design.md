@@ -1,7 +1,7 @@
 # WS 多脚本在线热更新：讨论记录与后续计划（Lua 执行内核）
 
 - 整理日期：2026-10-28。
-- 当前修订：2026-11-02，同步“WS 业务语言契约 + Lua 执行内核 + 自研并持续优化的 WS 运行时”。已有 WS 类型、泛型、默认值和显式检查/构建；WS IR、完整源码身份及受管理 VM 热更新仍为规划，业务合同和状态权限检查仍后置。
+- 当前修订：2026-11-04，同步“WS 业务语言契约 + Lua 执行内核 + 自研并持续优化的 WS 运行时”。已有 WS 类型、泛型、默认值和显式检查/构建；WS IR、完整源码身份及受管理 VM 热更新仍为规划，业务合同和状态权限检查仍后置。
 - 命名修订：module 是单例/多例运行单元；多例启动可自动/指定编号，module#编号精确投递，裸 module 的普通业务按轮询/流量/负载或消费拉取模式分配。实例热更/控制必须精确，不能走负载随机选择。require 代码称“脚本单元”；确认一具名实例一 VM，单例 auto_restart 与保状态热更分开。
 - 队列术语：业务消息队列统一称 MQ，分为已绑定目标的实例 MQ 和 pull 模式未领取的 module 组 MQ。
 - 发布约定：保留显式 `ws check/build`；当前 `.ws` 生成 Lua 产物供运行时加载，现有 `.lua` 路径兼容保留。目录以最近祖先 package.wd 声明 module 归属或 public=true，不强制归档打包。未来加载/prepare 可复用受控编译链，旧段不回读最新磁盘文件；完整 prepare 尚未实现。
@@ -11,6 +11,44 @@
 - 阅读约定：“已明确”是本次讨论形成的目标；“建议”是候选实现；“待定”需要后续设计或实验。
 
 后续架构文档已细化本文早期的若干候选项；本文保留需求和推导。实际实现状态以 README 和可执行验收为准，不能把设计已确定或模型测试通过当作完整运行时已经可用。
+
+## 0. 当前源码重启的明确边界
+
+当前运行时的 `module.restart(name)` 是新 VM 重启，不是本文后续的保状态热更新。
+它可直接接纳 READY/STARTING/QUIESCING/CLOSED/FAILED 的精确实例，返回名称仅表示
+接纳；LOADING/原生 closing 拒绝。每 Runtime 最多一个后台源码准备任务，旧 READY
+在准备时继续业务。准备失败保留旧 VM 和世代，通过最多 2047 字节的
+`restart_error` 报告；候选成功才在安全边界关闭旧任务、MQ、RPC、网络和 VM，再以
+原实例保存的实际 `startup_args` 创建新 VM/incarnation，保留 name/#id。
+新初始化失败不能回滚已关闭旧 VM 或此前副作用；旧 Lua 堆和协程不会保留。
+
+旧 VM 可导出 `shutdown(reason)`，由 `shutdown_export`（默认 shutdown）选择，
+`shutdown_timeout_ms` 默认 5000ms（1..60000）。候选成功后才在旧 QUIESCING VM 中
+调用，可 yield；回调结束或报错/超时后强制清理剩余旧任务及资源，完整销毁旧 VM、
+返回 native.destroy 后才执行新 init。关闭错误写 `shutdown_error` 并保留至下一次
+关闭尝试，新 READY 不清除；按用户选择的策略继续启动新实例。没有回调的普通
+stop 保留排空，有回调时传 stop 并在结束后取消剩余任务。fatal/OOM/初始化失败/
+进程销毁不执行不可靠的业务回调。相关失败均记录含实例/编号/阶段/世代的
+`ws.module` 错误日志，不仅保存到管理状态。
+
+可信启动配置可登记 `restart_sources[定义名]={project_root,build_root?}`，最多
+128 项，路径相对配置目录固定。仅普通 `.ws` 入口（含目录 WS module 的 `main.ws`）
+允许生产检查/编译；默认缓存 `project_root/.ws-restart/<定义名>`，不覆盖共享生产
+output，按编译报告 build_id 固定物理代。系统 catalog、C/native 定义不接受该源码
+覆盖。未配置时刷新保存的原 `source_root` 或可信 catalog/current，读取最新已发布
+Lua/WS 代。WSMP1/manifest/display 的原始路径不是读取或编译权限，不能据它们自行
+返回构建机目录加载新文件。
+
+`restart_pending` 覆盖自动退避、准备、提交及新 VM 的 STARTING，结束时结合
+`state/incarnation/restart_error` 判定完成。同实例重复请求报 `RESTART_PENDING`，
+准备槽占用报 `RESTART_BUSY`。`stop` 取消未提交准备，立即清 pending 并记录
+`RESTART_CANCELLED`；后台只能丢弃结果，不能强制中断编译，也不能稍后复活实例。
+自动重启沿用原退避/次数，但也准备新来源；C 动态库继续驻留，只重建实例。
+其它 VM 保持自己的不可变捕获，共享数据不被隐式清空或回退。
+
+完整多代帧、状态保持、稳定引用迁移和历史发布恢复仍是后续设计，不以重启新来源、
+重新初始化或重跑 require 充当实现。默认重启缓存仅在正规 marker 匹配项目根时由
+项目 clean 逐叶清理；未知缓存、自定义输出路径和符号链接不因名称被推断为可删。
 
 ## 1. 要解决的问题
 
@@ -437,6 +475,6 @@ shared / migratable / wait_for_frame / needs_migration / unknown
 
 WS 是统一的业务语言与发布契约，Lua 5.5.1 是执行内核基线，module 框架与持续优化属于自有 WS 运行时。WS 类型/泛型和基础默认值已实现，业务合同/状态权限仍后置。多例启动自动/指定编号，业务地址用 module#编号或裸组名：前者精确，后者轮询/流量/负载分发或消费队列领取。热更、stop、restart 和实例诊断必须精确或显式列表，不借组策略随机挑实例。确认每个具名实例一 VM，首轮一个 worker 驱动多个 Realm，验证消息/RPC/timer、组路由/pull 与实例内 a/b/c/d 热更新、迁移和实际回收，随后接真实 NIO。单例可 auto_restart，保留名称/编号但新建 VM/世代，不保证旧内存状态；已绑定 RPC 不自动转投。不要把重启、逐 VM 提交或清理 require 缓存当成完整热更已实现。
 
-当前保留显式 `ws check/build`，运行生成 Lua，现有 `.lua` 兼容路径不撤销；不强制归档打包。目录 package.wd 的 module 字段指定义名，public=true 声明公共目录；子目录继承最近声明或用自身声明完整覆盖。require 建立绑定时校验真实目标归属、调用代码 OriginScope 与 VM 上下文。未来热更固定原始 WS/Lua 兼容源码、声明、编译契约与绑定映射的 SourceSnapshot，生成 Lua 不取代 WS 源码身份；已有实例重启使用最后成功的完整 restart_snapshot，新实例读取 default_source 的启动时内容。这些受管理发布与恢复能力仍待实施。
+当前保留显式 `ws check/build`，运行生成 Lua，现有 `.lua` 兼容路径不撤销；不强制归档打包。目录 package.wd 的 module 字段指定义名，public=true 声明公共目录；子目录继承最近声明或用自身声明完整覆盖。require 建立绑定时校验真实目标归属、调用代码 OriginScope 与 VM 上下文。当前手动/自动重启按第 0 节准备可信新来源、复用原启动参数，不再承诺永远使用最初 capture 或某个历史 restart_snapshot。未来保状态热更仍需固定原始 WS/Lua 源码、声明、编译契约与绑定映射的完整 SourceSnapshot；生成 Lua 不取代 WS 源码身份，历史发布恢复需另行定义，不能把它写成当前重启的默认行为。
 
-全局配置等纯数据放入原生 SharedDataRegistry，按数据名取得小型本地只读句柄；单发布者构建完整不可变版本再切根，读者 get 实时取当前版本，需要跨字段/等待一致性时显式持 snapshot。共享树不含 Lua 指针，不按 VM 全量复制，按需 Lua 字符串仍有本地存储成本；旧数据只因真实快照 pin 保留。发布者 VM 重启不清数据，代码 hot.commit/restart_snapshot 不隐式回退共享数据；这与代码更新是两个事务。
+全局配置等纯数据放入原生 SharedDataRegistry，按数据名取得小型本地只读句柄；单发布者构建完整不可变版本再切根，读者 get 实时取当前版本，需要跨字段/等待一致性时显式持 snapshot。共享树不含 Lua 指针，不按 VM 全量复制，按需 Lua 字符串仍有本地存储成本；旧数据只因真实快照 pin 保留。发布者 VM 重启不清数据，代码 hot.commit/源码重启不隐式回退共享数据；这与代码更新是两个事务。

@@ -1909,7 +1909,8 @@
       "summary": "建立带当前 VM 身份的受信任 ws.conf 库。",
       "description": [
         "构造 VM 内原生助手，加载编译时嵌入 ws 的 lualib/ws/conf.lua 受信任工厂，传入助手、shared、module、log API table，最后压入对业务可见的配置 API table。绑定自身不读取配置文件，也不启动监控。",
-        "输入 API table 必须来自当前实际 VM 身份的框架绑定；配置发布的 publisher/Incarnation 来自传入 shared，监控任务归属来自传入 module。工厂及助手不向业务暴露通用 Lua load、io 或环境修改能力。"
+        "输入 API table 必须来自当前实际 VM 身份的框架绑定；配置发布的 publisher/Incarnation 来自传入 shared，监控任务归属来自传入 module。工厂及助手不向业务暴露通用 Lua load、io 或环境修改能力。",
+        "这是无registry的内部standalone/日志解析兼容工厂，保留旧未登记段与watch前置规则，不自动写Runtime全局缓存。普通Runtime业务改用ws_conf_push_registered_api；此入口的load_section没有保留段时返回CONF_SECTION_NOT_FOUND。"
       ],
       "status": "internal",
       "language": "C",

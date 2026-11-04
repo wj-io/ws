@@ -1,0 +1,1 @@
+{"format_version":1,"id":"http","exports":[{"name":"ws.http","kind":"ws","source":"http.ws","declaration":"http.wd","profiles":["server","test"]}]}

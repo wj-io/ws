@@ -33,3 +33,12 @@
 
 ## 讨论项目
 [ ] 集群框架
+
+
+## 待优化项目
+### ws conf
+[x] 所有成功的 `conf.load/open/reload` 保留原始 section 于进程缓存，其他 VM 通过 `conf.load_section(name,obj)` 按自己的默认值读取；覆盖/删除回退、失败原子性、版本及 OOM 回收已验证。
+
+### module telnet_debug
+[x] telnet_debug / http_debug 启动及重启分别自动读取 `[telnet_debug]` / `[http_debug]`，按默认值 < load args < section 覆盖；缺段沿用前两层，支持 `conf_files` / `--conf` 启动预载，运行中监听和凭证不自动切换。
+[x] help按命令列出用途与语法，`help COMMAND` 提供参数、子命令、默认值、前提及使用示例；未认证主题隔离、真实WS回归及API/语言文档已同步。

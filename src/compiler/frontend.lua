@@ -441,7 +441,11 @@ function M.compile(input)
          return finish()
       end
       for _, library in ipairs(input.libraries.exports) do
-         if type(library) ~= "table" or not module_path(library.name) or library.name:match("^ws%.") or
+         local framework_http = type(library) == "table" and library.name == "ws.http" and
+            library.library_id == "http" and library.kind == "ws" and library.source_path == "lualib/http/http.ws" and
+            type(library.profiles) == "table" and #library.profiles == 2 and
+            library.profiles[1] == "server" and library.profiles[2] == "test"
+         if type(library) ~= "table" or not module_path(library.name) or (library.name:match("^ws%.") and not framework_http) or
             type(library.profiles) ~= "table" or library_profiles[library.name] ~= nil then
             diagnostic(nil,nil,"INVALID_LIBRARY_CATALOG","invalid or duplicate linked library export")
          else
@@ -701,16 +705,16 @@ function M.compile(input)
          if #errs == 0 then
             capture_origins(ast, path)
             if admin_profile and path:sub(1,5) ~= "@sdk/" then
-               local function check_pragmas(node)
-                  if type(node) ~= "table" then return end
-                  if node.kind == "pragma" and node.pkey == "arity" and node.pvalue ~= "on" then
-                     diagnostic(path,node,"ADMIN_ARITY_REQUIRED","admin snippets require known function arity checking")
-                  end
-                  for key,child in pairs(node) do
-                     if key ~= "_ws_origin" and type(child) == "table" then check_pragmas(child) end
-                  end
-               end
-               check_pragmas(ast)
+               -- Parser nodes contain back-references such as if_parent.
+               -- Follow the core's syntactic edges, including nested bodies,
+               -- rather than recursively walking every table field.
+               traversal.traverse_nodes(nil, ast, {allow_missing_cbs=true,
+                  cbs={pragma={before=function(_, node)
+                     if node.pkey == "arity" and node.pvalue ~= "on" then
+                        diagnostic(path,node,"ADMIN_ARITY_REQUIRED","admin snippets require known function arity checking")
+                     end
+                  end}},
+               }, {allow_missing_cbs=true})
                -- Reuse the core's existing non-emitting arity mechanism after
                -- source origins are captured; original WS bytes/maps stay exact.
                table.insert(ast,1,{kind="pragma",pkey="arity",pvalue="on",y=1,x=1,f=path})

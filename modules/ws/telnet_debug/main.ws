@@ -5,9 +5,11 @@ local log = require("ws.log")
 local terminal = require("terminal")
 local commands = require("commands")
 local admin = require("ws.admin")
+local conf = require("ws.conf")
 local type T = require("ws.types")
 local type P = require("types")
 
+local DEFAULT_PORT: integer = 32323
 local options: P.Options
 local listener: T.WsTcpListener
 local bound_port: integer
@@ -26,7 +28,8 @@ local function configured(arguments: table | nil): P.Options
    local known: {string: boolean} = {host=true, port=true, max_clients=true, idle_timeout_ms=true,
       write_timeout_ms=true, max_line_bytes=true, max_output_bytes=true, token=true}
    for key in pairs(args) do if not known[key] then error("unknown telnet option") end end
-   local host_value = args.host or "127.0.0.1"
+   local host_value = args.host
+   if host_value == nil then host_value = "127.0.0.1" end
    if not (host_value is string) then error("host must be a numeric IP string") end
    local host = host_value as string
    local token: string | nil = nil
@@ -39,12 +42,29 @@ local function configured(arguments: table | nil): P.Options
    local loopback = host == "::1" or host == "0:0:0:0:0:0:0:1" or host:match("^127%.%d+%.%d+%.%d+$") ~= nil
    if not loopback and (not token or #token < 16) then error("non-loopback telnet requires a token of at least 16 bytes") end
    return {host=host, token=token,
-      port=integer_option(args.port, 2323, 0, 65535),
+      port=integer_option(args.port, DEFAULT_PORT, 0, 65535),
       max_clients=integer_option(args.max_clients, 4, 1, 64),
       idle_timeout_ms=integer_option(args.idle_timeout_ms, 300000, 1, 3600000),
       write_timeout_ms=integer_option(args.write_timeout_ms, 5000, 1, 60000),
       max_line_bytes=integer_option(args.max_line_bytes, 8192, 1, 65536),
       max_output_bytes=integer_option(args.max_output_bytes, 65536, 1024, 1048576)}
+end
+
+---Resolve startup options once: defaults, explicit args, then the shared conf section.
+---@param arguments? table Original module arguments; never mutate the saved startup table.
+---@return P.Options options Strictly validated effective options before any socket is bound.
+local function startup_options(arguments: table | nil): P.Options
+   local merged: {string:any} = {host="127.0.0.1",port=DEFAULT_PORT,max_clients=4,
+      idle_timeout_ms=300000,write_timeout_ms=5000,max_line_bytes=8192,max_output_bytes=65536}
+   local supplied = (arguments or {}) as {string:any}
+   for key, value in pairs(supplied) do merged[key]=value end
+   -- token has no fake default: a section may add a new string field.
+   local loaded, problem = conf.load_section("telnet_debug",merged)
+   if not loaded then
+      local message = tostring(problem or "CONF_SECTION_LOAD_FAILED")
+      if not message:match("^CONF_SECTION_NOT_FOUND") then error(message) end
+   end
+   return configured(merged)
 end
 
 local function active(): boolean
@@ -147,8 +167,8 @@ local function accepting()
 end
 
 local function init(arguments: table | nil)
-   options = configured(arguments)
    admin.stats_status() -- Check the host's trusted system-module admission before bind.
+   options = startup_options(arguments)
    listener = assert(net.tcp_listen(options.host, options.port)) as T.WsTcpListener
    local address = assert(listener:local_address()) as T.WsNetAddress
    bound_port = address.port

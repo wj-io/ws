@@ -1,6 +1,6 @@
 # CI 与双系统构建
 
-[`workflows/native.yml`](workflows/native.yml) 在 `ubuntu-latest` 与 `macos-latest` 两个独立 runner 上分别构建、测试本机产物。每个 job 记录 `make -s print-platform`，运行 `make native`，再执行现有 `make test test-examples`。它们不调用双系统 `make all`，Linux runner 不需要 Apple SDK。`-latest` 标签的镜像会更新，实际平台以该次日志及产物标记为准，不能把配置存在当成 CI 已运行通过。
+[`workflows/native.yml`](workflows/native.yml) 在 `ubuntu-latest` 与 `macos-latest` 两个独立 runner 上分别构建、测试本机产物。每个 job 记录 `make -s print-platform`，运行 `make native`，显式安装锁定的 Web Debug 测试依赖，再执行现有 `make test test-examples`。React 页面交互测试使用 jsdom；此安装不重建已提交的前端资源，普通 `make`/`make native` 不安装 npm 依赖。它们不调用双系统 `make all`，Linux runner 不需要 Apple SDK。`-latest` 标签的镜像会更新，实际平台以该次日志及产物标记为准，不能把配置存在当成 CI 已运行通过。
 
 GitHub 允许按 `runs-on` 分配不同系统的 job，当前 runner 规格也列明托管 ARM macOS 不支持嵌套虚拟化。因此不能默认让 `macos-latest` 启动 Docker/Podman 的 Linux VM；两个系统的 native 矩阵与一台 Mac 上的 `make all` 是两种验收。[GitHub runner 官方说明](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 

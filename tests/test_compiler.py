@@ -686,6 +686,28 @@ end}
         self.assertEqual(first["build_id"], second["build_id"])
         self.assertEqual([item["path"] for item in self.manifest(nested)["inputs"]], ["main.ws", "package.wd"])
 
+    def test_node_modules_does_not_enter_source_capture_or_build_identity(self) -> None:
+        self.basic()
+        process, original = self.compile(build=True)
+        self.accepted(process, original)
+        original_manifest = self.manifest()
+        self.write({
+            "node_modules/dependency/package.wd": "not WS package metadata",
+            "node_modules/dependency/source.ws": 'local invalid: integer = "bad"\n',
+            "web/node_modules/dependency/types.wd": "not a WS declaration",
+            "web/node_modules/dependency/package.lua": 'error("DEPENDENCY_MUST_NOT_LOAD")\n',
+        })
+        process, installed = self.compile(build=True)
+        self.accepted(process, installed)
+        self.assertEqual(installed["build_id"], original["build_id"])
+        self.assertEqual(self.manifest(), original_manifest)
+        self.assertEqual([item["path"] for item in self.manifest()["inputs"]], ["main.ws", "package.wd"])
+
+        self.write({"web/node_modules/dependency/types.wd": "changed dependency contents"})
+        process, changed = self.compile()
+        self.accepted(process, changed)
+        self.assertEqual(changed["build_id"], original["build_id"])
+
     def test_empty_and_invalid_cli_inputs_have_valid_json(self) -> None:
         process, report = self.compile()
         self.rejected(process, report, "NO_ENTRY", exit_code=1)

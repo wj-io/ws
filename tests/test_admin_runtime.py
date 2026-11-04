@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from build_paths import default_binary, default_build_dir
 import argparse
+import fcntl
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,7 +22,8 @@ def literal(text: str) -> str:
 
 
 class AdminRuntime(unittest.TestCase):
-    def run_case(self, commands: str, *, authorized=True, files=None, setup=None, fault_driver=None):
+    def run_case(self, commands: str, *, authorized=True, files=None, setup=None, fault_driver=None,
+                 stdout_sink=None, marker=True):
         with tempfile.TemporaryDirectory(prefix="ws-admin-runtime-") as temporary:
             root = Path(temporary)
             for name in ("controller", "app", "other"):
@@ -43,7 +46,7 @@ end}
             (root / "modules/controller/main.lua").write_text('''local module=require("ws.module")
 local admin=require("ws.admin")
 return {init=function()
-''' + commands + '\nprint("ADMIN_RUNTIME_OK")\nend}\n')
+''' + commands + ('\nprint("ADMIN_RUNTIME_OK")' if marker else '') + '\nend}\n')
             scripts = root / "scripts"
             scripts.mkdir()
             for name, value in (files or {}).items():
@@ -71,7 +74,9 @@ return {init=function()
                     result.stderr = log.read() if result.returncode else ""
             else:
                 result = subprocess.run([str(BINARY), str(configuration)], cwd=root,
-                                        capture_output=True, text=True, timeout=12)
+                                        stdout=stdout_sink if stdout_sink is not None else subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, timeout=12)
+                result.stdout = result.stdout or ""
             return result
 
     def success(self, commands, **kwargs):
@@ -168,6 +173,101 @@ local test=admin.exec_file("app","bad.test.ws")
 assert(not test.ok)
 ''', files={"one.ws": "return 17", "bad.test.ws": "return 19"})
 
+    def test_echo_print_is_opt_in_safe_and_stops_with_retained_closure(self):
+        source = '''local value:any=setmetatable({answer=42},{__tostring=function():string error("unexpected tostring") end})
+print("ECHO_ON",value)
+global saved:function():string=function():string print("LATE_PRINT_MUST_STAY_CLOSED");return "saved" end
+return "RETURN_VALUE_IS_NOT_ECHOED"
+'''
+        result = self.success(f'''local quiet=admin.exec("app",'print("CAPTURE_ONLY");return 7')
+assert(quiet.ok and quiet.output=="CAPTURE_ONLY\\n")
+local loud=admin.exec("app",{literal(source)},{{echo_print=true}})
+assert(loud.ok,loud.error)
+assert(string.find(loud.output,"ECHO_ON",1,true))
+assert(loud.values[1]=='"RETURN_VALUE_IS_NOT_ECHOED"')
+assert(module.call("app","lua","saved")=="saved")
+assert(module.call("app","lua","print_unchanged"))
+''')
+        self.assertEqual(result.stdout.count("ECHO_ON"), 1)
+        self.assertIn('"answer"=42', result.stdout)
+        self.assertNotIn("CAPTURE_ONLY", result.stdout)
+        self.assertNotIn("LATE_PRINT_MUST_STAY_CLOSED", result.stdout)
+        self.assertNotIn("RETURN_VALUE_IS_NOT_ECHOED", result.stdout)
+
+    def test_echo_print_uses_capture_budget_and_file_execution(self):
+        source = 'local value=string.rep("x",4096);for i=1,2000 do print(value) end;return "NOT_ECHOED"'
+        result = self.success(f'''local result=admin.exec("app",{literal(source)},{{echo_print=true,max_output_bytes=1024}})
+assert(result.ok and result.truncated and #result.output==1024)
+local total=#result.output
+for _,value in ipairs(result.values) do total=total+#value end
+assert(total<=1024)
+local file=admin.exec_file("app","echo.ws",{{echo_print=true}})
+assert(file.ok and file.output=="FILE_ECHO\\n")
+''', files={"echo.ws": 'print("FILE_ECHO");return "FILE_RETURN_NOT_ECHOED"'})
+        self.assertEqual(result.stdout, "x" * 1024 + "FILE_ECHO\nADMIN_RUNTIME_OK\n")
+
+    def test_echo_print_closed_and_full_stdout_do_not_fail_or_block_script(self):
+        commands = '''local result=admin.exec("app",'print("PIPE_ECHO");print("SECOND");return 42',{echo_print=true})
+assert(result.ok and result.output=="PIPE_ECHO\\nSECOND\\n" and result.values[1]=="42",result.error)
+assert(admin.status("app").state=="READY")
+'''
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            closed = self.run_case(commands, stdout_sink=write_fd, marker=False)
+            self.assertEqual(closed.returncode, 0, closed.stderr)
+            self.assertFalse(fcntl.fcntl(write_fd, fcntl.F_GETFL) & os.O_NONBLOCK)
+        finally:
+            os.close(write_fd)
+        read_fd, write_fd = os.pipe()
+        try:
+            os.set_blocking(write_fd, False)
+            while True:
+                try:
+                    os.write(write_fd, b"p" * 4096)
+                except BlockingIOError:
+                    break
+            os.set_blocking(write_fd, True)
+            full = self.run_case(commands, stdout_sink=write_fd, marker=False)
+            self.assertEqual(full.returncode, 0, full.stderr)
+            self.assertFalse(fcntl.fcntl(write_fd, fcntl.F_GETFL) & os.O_NONBLOCK)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_expected_incarnation_rejects_before_any_script_execution(self):
+        self.success('''local incarnation=admin.status("app").incarnation
+local ok,problem=pcall(admin.exec,"app",'global wrong_incarnation_hit:integer=1',{expected_incarnation=incarnation+1})
+assert(not ok and string.find(problem,"ADMIN_INSTANCE_CHANGED",1,true))
+local untouched=admin.exec("app","return wrong_incarnation_hit",{expected_incarnation=incarnation})
+assert(untouched.ok and untouched.values[1]=="nil",untouched.error)
+local matched=admin.exec("app","return 42",{expected_incarnation=incarnation})
+assert(matched.ok and matched.values[1]=="42",matched.error)
+''')
+
+    def test_nested_if_elseif_and_branch_local_arity_cannot_be_disabled(self):
+        source = '''local m=require("ws.module")
+local selected:string=""
+if m.self()=="missing" then selected="wrong"
+elseif m.self()=="app" then
+ if m.self()=="app" then selected="app branch" else selected="wrong nested" end
+else selected="wrong outer" end
+return selected,m.self()
+'''
+        forbidden = '''if false then return 1
+elseif true then
+ if true then
+--#pragma arity off
+ end
+end
+'''
+        self.success(f'''local result=admin.exec("app",{literal(source)})
+assert(result.ok,result.error)
+assert(result.values[1]=='"app branch"' and result.values[2]=='"app"')
+local denied=admin.exec("app",{literal(forbidden)})
+assert(not denied.ok and string.find(denied.error,"ADMIN_ARITY_REQUIRED",1,true),denied.error)
+''')
+
     def test_raw_render_and_file_types_do_not_invoke_or_block(self):
         import os
 
@@ -233,7 +333,14 @@ local full=admin.exec("app","return 2")
 assert(not full.ok and string.find(full.error,"ADMIN_SOURCE_BUDGET",1,true))
 module.stop("app")
 while module.status("app").state~="CLOSED" do module.sleep(0) end
+local old_incarnation=module.status("app").incarnation
 module.restart("app")
+while true do
+ local current=module.status("app")
+ if current.state=="READY" and current.incarnation~=old_incarnation and not current.restart_pending then break end
+ assert(not current.restart_error,current.restart_error)
+ module.sleep(1)
+end
 local fresh=admin.exec("app","return 42")
 assert(fresh.ok and fresh.values[1]=="42",fresh.error)
 ''')
@@ -246,7 +353,7 @@ print("bounded",{answer=42})
 global kept:string=string.rep("external",2048)
 module.sleep(0)
 global escaped:function():integer=function():integer print("closed"); return 7 end
-return {answer=42},function():integer return 1 end]])
+return {answer=42},function():integer return 1 end]],{echo_print=true})
 assert(result.ok,result.error)
 assert(result.values[2]=="<function>")
 ''', fault_driver=FAULT_DRIVER)

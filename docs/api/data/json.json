@@ -1,0 +1,223 @@
+{
+  "system": "JSON 编解码系统",
+  "module": "json（VM 内嵌类库）",
+  "description": "由 lualib catalog 登记的有界 JSON 兼容 Lua 实现；WS 通过 require(\"json\") 使用，提供严格解析、明确的空值/数组语义和固定资源限额。",
+  "entries": [
+    {
+      "id": "json-encode",
+      "name": "json.encode",
+      "signature": "json.encode(value: any): string",
+      "category": "JSON 编解码",
+      "summary": "将当前 VM 的 JSON 兼容值编码为有界 UTF-8 JSON。",
+      "description": [
+        "通过 require(\"json\") 取得类库，在 server/test/run/gen/config profile 中均可使用；在调用者 VM 内同步执行，不 yield，不经过 MQ，也不启动具名 module。编码器是本项目维护的嵌入 Lua 兼容源码，.wd 是真实导出的编译期契约，不表示实现经过 WS 类型检查。",
+        "nil 和 json.null 编码为 null；boolean、string、有限 number 可直接编码。普通空 table 编码为 {}，稠密 1..n 数字键 table 编码为数组；json.array 标记的空 table 编码为 []。对象只允许字符串键，按原始键字节排序，禁止混合字符串/数字键和稀疏数组。重复引用可以编码，但当前递归路径上的循环引用会失败。",
+        "只读取原始 table 键和值，不调用应用的 __pairs、__index、__len、__eq 或 __tostring。除本 VM 的 json.null 外，带 metatable 的 table 一律拒绝；函数、协程、userdata 等类型不能编码。",
+        "合法 UTF-8 原样保留；引号、反斜杠和控制字节转为 JSON 转义。非法 UTF-8 的孤立字节逐个映射为 U+00XX 转义，便于显示脚本诊断；这不是任意二进制字符串的无损传输。如果不同原始对象键在该映射后变成同一 Unicode 字符串，编码失败，避免输出重复 JSON key。",
+        "Lua 整数以精确十进制输出，包含完整 signed 64-bit 范围；浮点数使用足够往返的有效数字，并始终使用点作为小数分隔符。JavaScript Number 不能精确表示所有 64 位整数，需由具体协议另行限制范围或改用字符串 ID。",
+        "每次调用固定限制为最多 1048576 输出字节、64 层容器、50000 个值节点。根容器和每个成员值分别计为节点，对象 key 不单独计节点；64 层指数组/对象层数，叶子标量不增加容器层数。拼接前检查输出额度，转义片段分批合并，超过额度直接抛错，不返回截断或部分 JSON。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua 兼容",
+      "source": "lualib/json/json.lua",
+      "params": [
+        {
+          "name": "value",
+          "type": "any",
+          "required": true,
+          "description": "待编码值；允许 nil、json.null、boolean、string、有限 number、满足上述键规则的普通 table。数组中的 null 应使用 json.null，Lua nil 会删除对应槽位。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "source",
+          "type": "string",
+          "description": "完整 UTF-8 JSON，最多 1048576 字节；新字符串归当前 VM 管理，不共享表对象或数组标记，生命周期由 GC 管理。"
+        }
+      ],
+      "errors": [
+        {"code": "JSON_TYPE", "description": "遇到函数、协程、userdata 等不支持的值类型。"},
+        {"code": "JSON_METATABLE", "description": "遇到非本 VM json.null 的带 metatable table，不执行其回调。"},
+        {"code": "JSON_TABLE_KEYS / JSON_SPARSE_ARRAY", "description": "对象键非字符串、数组索引不为从 1 开始的连续正整数、混合键，或数组标记后来被破坏。"},
+        {"code": "JSON_CYCLE", "description": "当前递归路径上重复遇到同一 table，形成循环。"},
+        {"code": "JSON_NUMBER_RANGE", "description": "NaN 或正负无穷不能编码。"},
+        {"code": "JSON_DUPLICATE_KEY", "description": "非法 UTF-8 key 的 U+00XX 映射与另一个 key 重合。"},
+        {"code": "JSON_BYTES_LIMIT / JSON_DEPTH_LIMIT / JSON_NODES_LIMIT", "description": "超过固定的 1 MiB 输出、64 层容器或 50000 值节点限制；错误字符串以对应 JSON_* 前缀开头。"}
+      ],
+      "notes": [
+        "不提供绕过预算或允许 metatable 的选项。Lua 内存分配失败仍可能抛宿主内存错误，不以 JSON_* 覆盖原有 OOM 边界。",
+        "编码结果可以作为普通字符串经 MQ 传递；底层 MQ 字符串复制、大小与配额规则继续适用，不构成 JSON 对象的跨 VM 零拷贝。"
+      ],
+      "examples": [
+        {
+          "title": "独立 WS 脚本：对象、空数组和 null",
+          "language": "ws",
+          "code": "local json = require(\"json\")\nlocal text = json.encode({name=\"WS\", empty=json.array(), value=json.null})\nassert(text == '{\"empty\":[],\"name\":\"WS\",\"value\":null}')\nprint(text)\n-- 保存为 main.ws 后运行：ws run main.ws"
+        }
+      ]
+    },
+    {
+      "id": "json-decode",
+      "name": "json.decode",
+      "signature": "json.decode(source: string): any",
+      "category": "JSON 编解码",
+      "summary": "严格解析一个完整的 UTF-8 JSON 值，保留空数组和 null。",
+      "description": [
+        "在当前 VM 同步解析，不 yield，不执行任何输入代码或应用 metatable。只接受 JSON 的空格、tab、CR、LF；不接受 BOM、注释、尾随逗号、未加引号的 key 或第二个 JSON 值。返回值中的对象/数组是新建普通 table；数组通过 VM 私有弱表记录形状，不安装 metatable。",
+        "JSON null 统一返回本 VM 的 json.null，而不是 Lua nil，因此对象中的 null 字段和数组中的 false/null 不会丢失。重复对象 key 一律拒绝，包含不同转义写法实际表示同一 key 的情况。",
+        "字符串只允许合法 UTF-8 Unicode scalar；原始控制字节和非法 UTF-8 被拒绝。支持标准转义和 \\uXXXX，正确合并高/低代理对；孤立、倒序或不完整代理对会失败。\\u0000 合法，返回 Lua 字符串中的 NUL 字节。",
+        "严格检查数字语法：禁止前导零、十六进制、NaN、Infinity、不完整小数和不完整指数。没有小数/指数的整数 token 必须精确落在 signed 64-bit 范围，超界报错；带小数/指数的 token 使用有限 Lua 浮点，可能按二进制浮点精度舍入，极小值可能下溢到零。",
+        "每次调用最多接受 1048576 输入字节、64 层容器、50000 值节点。节点与深度定义和 json.encode 一致；解析失败不返回部分对象或部分成功结果。错误字符串以 JSON_* 开头，语法、UTF-8、重复 key、数字范围及解析中的节点/深度错误包含从 1 开始的字节位置，可能指向输入末尾之后的期望位置。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua 兼容",
+      "source": "lualib/json/json.lua",
+      "params": [
+        {
+          "name": "source",
+          "type": "string",
+          "required": true,
+          "description": "完整 JSON 文本，最多 1048576 字节，允许合法 JSON 首尾空白；不是文件名。传入非字符串抛 JSON_TYPE。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any",
+          "description": "boolean、string、integer/number、普通 table 或 json.null。JSON 数组为 1-based table；空数组标记和 null 身份仅在当前 VM 内保留，引用由 GC 管理。"
+        }
+      ],
+      "errors": [
+        {"code": "JSON_TYPE", "description": "source 不是 string。"},
+        {"code": "JSON_SYNTAX", "description": "不符合严格 JSON 语法、无效转义/代理对、BOM、尾随数据或输入不完整。"},
+        {"code": "JSON_UTF8", "description": "JSON 字符串中含非法原始 UTF-8 字节，不以替换字符静默修复。"},
+        {"code": "JSON_DUPLICATE_KEY", "description": "对象中出现重复的已解码 key，即使第一次的值是 false 或 json.null。"},
+        {"code": "JSON_NUMBER_RANGE", "description": "整数 token 超出 signed 64-bit 或数字转换后不为有限 Lua number。"},
+        {"code": "JSON_BYTES_LIMIT / JSON_DEPTH_LIMIT / JSON_NODES_LIMIT", "description": "超过 1 MiB 输入、64 层容器或 50000 个值节点的固定限额。"}
+      ],
+      "notes": [
+        "JSON 能成功解析不代表符合业务 schema、权限、ID 安全范围或 HTTP 协议；调用者仍须逐项校验后执行副作用。",
+        "null/数组形状不可依靠普通 table 的 MQ 序列化保持；跨 module 建议先传 JSON 文本，由接收者 VM 自己 decode。"
+      ],
+      "examples": [
+        {
+          "title": "WS：false、null 与空数组往返",
+          "language": "ws",
+          "code": "local json = require(\"json\")\nlocal value = json.decode('[false,null,[]]')\nassert(json.encode(value) == '[false,null,[]]')\nassert(json.decode(\"null\") == json.null)"
+        }
+      ]
+    },
+    {
+      "id": "json-array",
+      "name": "json.array",
+      "signature": "json.array(values?: table | nil): table",
+      "category": "JSON 数据模型",
+      "summary": "给普通稠密 table 标记数组形状，使空数组保持 []。",
+      "description": [
+        "nil/省略创建一个新的空 table；传 table 则检查其原始键为连续 1..n 正整数后返回同一 table，不复制元素、不安装 metatable、不 yield。最多接受 50000 个条目；encode 仍另按根容器计节点，因此包含 50000 个值的数组会超过 50000 节点总限制。",
+        "数组标记存在当前 VM 私有的弱键登记表中，不阻止 table 被 GC，也不随着普通 MQ table 序列化传到其他 VM。json.decode 产生的数组自动具有相同标记，可用 json.is_array 检查。非空稠密数字键 table 无需预先标记也可以编码为数组，但 encode 不会补写该标记。",
+        "标记不冻结 table；之后可以添加、删除或替换元素，encode 时再次验证形状。Lua nil 删除元素，不能作为数组中的 null 占位；使用 json.null。需要对象 {} 时直接使用未标记的空 table。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua 兼容",
+      "source": "lualib/json/json.lua",
+      "params": [
+        {
+          "name": "values",
+          "type": "table|nil",
+          "required": false,
+          "default": "nil（创建新的空 table）",
+          "description": "无 metatable 的普通 table，只允许连续 1..n 正整数键，n=0..50000。json.null 不可作为数组本身。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "values",
+          "type": "table",
+          "description": "已登记数组标记的原 table，或新建空 table；不转移所有权，仍由本 VM 的引用和 GC 管理。"
+        }
+      ],
+      "errors": [
+        {"code": "JSON_TYPE", "description": "传入非 table/nil 或把 json.null 当作数组。"},
+        {"code": "JSON_METATABLE", "description": "传入带 metatable 的 table。"},
+        {"code": "JSON_TABLE_KEYS / JSON_SPARSE_ARRAY", "description": "存在字符串/其他类型键、非正整数索引、混合键或空洞。"},
+        {"code": "JSON_NODES_LIMIT", "description": "原始条目数量超过 50000。"}
+      ],
+      "notes": [
+        "本函数只检查数组键，不递归验证各元素类型；元素类型、循环、深度与最终字节预算在 json.encode 时检查。"
+      ],
+      "examples": [
+        {
+          "title": "WS：显式空数组",
+          "language": "ws",
+          "code": "local json = require(\"json\")\nlocal items = json.array()\nassert(json.encode(items) == \"[]\")\nassert(json.encode({}) == \"{}\")\nlocal values = json.array({false, json.null})\nassert(json.encode(values) == \"[false,null]\")"
+        }
+      ]
+    },
+    {
+      "id": "json-is-array",
+      "name": "json.is_array",
+      "signature": "json.is_array(value: any): boolean",
+      "category": "JSON 数据模型",
+      "summary": "只查询本 VM 的显式数组标记，区分解码后的 [] 与 {}。",
+      "description": [
+        "对 json.array 创建/标记的 table，以及 json.decode 生成的 JSON 数组返回 true。对 json.decode 生成的对象、json.null、未标记 table 和所有非 table 值返回 false。空数组与空对象均是普通 Lua table，但只有数组具有该 VM 私有弱标记。",
+        "本函数仅以原始查找读取私有登记表，不 yield、不遍历数据、不调用应用 metamethod，也不检查 metatable、元素类型、稠密性、深度或字节限额。已经标记的 table 后来被修改成稀疏/混合数组或添加 metatable，查询仍返回 true；完整有效性继续由 json.encode 检查。",
+        "普通稠密数字键 table 即使能被 encode 自动推断为数组，也仍返回 false；encode 不会隐式标记它。该接口用于读取明确的 JSON 形状身份，不是通用的 Lua 数组推断器或 JSON schema 校验器。",
+        "标记仅属于当前 VM 的 json 类库，普通 table 经 MQ 复制后不保留。不会增加被查询 table 的生命周期或转移所有权；要跨 VM 保留形状，传 JSON 字符串后在接收 VM decode。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua 兼容",
+      "source": "lualib/json/json.lua",
+      "params": [
+        {"name": "value", "type": "any", "required": true, "description": "任意候选值；nil、标量、函数、json.null、未知或带 metatable 的 table 均可查询，不因类型抛错。"}
+      ],
+      "returns": [
+        {"name": "marked", "type": "boolean", "description": "仅在本 VM 私有登记表已有显式数组标记时为 true，否则 false；不表示当前内容可成功编码为 JSON 数组。"}
+      ],
+      "errors": [],
+      "notes": [
+        "可先排除 json.null，再对 decode 得到的 table 使用 is_array，从而区分 JSON 对象与数组；具体字段和值类型仍需另外校验。"
+      ],
+      "examples": [
+        {"title": "WS：检查显式 JSON 数组形状", "language": "ws", "code": "local json=require(\"json\")\nassert(json.is_array(json.decode(\"[]\")))\nassert(not json.is_array(json.decode(\"{}\")))\nassert(json.is_array(json.array()))\nassert(not json.is_array({1,2}))\nassert(not json.is_array(json.null))"}
+      ]
+    },
+    {
+      "id": "json-null",
+      "name": "json.null",
+      "signature": "json.null: table",
+      "category": "JSON 数据模型",
+      "summary": "以 VM 内唯一只读哨兵表示 JSON null。",
+      "description": [
+        "每个 VM 的 json 类库初始化创建一个稳定的哨兵；相同 VM 反复 require(\"json\") 使用同一导出缓存。decode 的所有 null 都引用该哨兵，encode 识别真实身份后输出 null，不能通过构造同形 table 冒充。",
+        "普通字段赋值被 __newindex 拒绝，metatable 通过 __metatable 保护。它仍是 Lua table，可信代码使用 rawset 可绕过普通写保护，因此不是针对任意拥有底层反射权限代码的防篡改对象；编码始终按哨兵身份处理。",
+        "不直接通过 MQ 发送该 table 来保留 null 语义：其他 VM 有自己的哨兵，普通 table 序列化会丢失身份。先 encode 为 JSON 字符串，再在接收 VM decode；不支持把原始哨兵跨线程/VM 共享。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua 兼容",
+      "source": "lualib/json/json.lua",
+      "params": [],
+      "returns": [
+        {
+          "name": "json.null",
+          "type": "table",
+          "description": "当前 VM 唯一的 JSON null 哨兵；常规 table 引用生命周期，无需显式释放，不 yield。"
+        }
+      ],
+      "errors": [
+        {"code": "JSON_NULL_READONLY", "description": "通过普通字段赋值修改哨兵时抛错。"}
+      ],
+      "notes": [
+        "json.encode(nil) 同样产生 JSON null；解码时使用哨兵以避免 table 字段/数组元素被 Lua nil 删除。"
+      ],
+      "examples": [
+        {
+          "title": "WS：显式 nullable 字段",
+          "language": "ws",
+          "code": "local json = require(\"json\")\nlocal result = {value=json.null}\nassert(json.encode(result) == '{\"value\":null}')\nassert(json.decode(\"null\") == json.null)"
+        }
+      ]
+    }
+  ]
+}

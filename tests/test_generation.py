@@ -51,6 +51,7 @@ class GenerationScenarios(unittest.TestCase):
             self.write(directory + "/job.gen.ws", 'error("MUST_NOT_EXECUTE")\n')
         self.write("public/package.wd", "return {public=true}\n")
         self.write("public/job.gen.ws", 'error("MUST_NOT_EXECUTE")\n')
+        self.write("web/node_modules/dependency/ignored.gen.ws", '--ws:gen dependency-command-must-not-run\n')
         report = self.gen("--list")
         self.assertEqual([entry["module"] for entry in report["entries"]], ["@public", "alpha", "zeta"])
         self.assertEqual([entry["status"] for entry in report["entries"]], ["SELECTED", "SELECTED", "SELECTED"])

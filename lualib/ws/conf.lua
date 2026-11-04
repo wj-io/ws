@@ -421,6 +421,14 @@ local function required_fields(data, options, location)
     end
 end
 
+-- File acceptance freezes the environment before any user validator runs.
+-- Readers of a retained section must observe those inputs, not a later env.
+local function config_environment(options)
+    local environment = options.environment_snapshot and clone(options.environment_snapshot) or native.environment()
+    for key, value in next, options.env do environment[key] = value end
+    return environment
+end
+
 local function parse_ini_impl(text, options, filename)
     if #text > options.max_bytes or #text > MAX_BYTES then fail("CONF_LIMIT", "configuration text exceeds max_bytes", filename) end
     if find(text, "\0", 1, true) then fail("CONF_PARSE", "configuration text contains NUL", filename) end
@@ -432,7 +440,8 @@ local function parse_ini_impl(text, options, filename)
             local location = (filename or "<text>") .. ":" .. line_no
             if sub(line, 1, 1) == "[" and sub(line, -1) == "]" then
                 current = upper(trim(sub(line, 2, -2)))
-                if current ~= "CONF" and current ~= "ENV" and current ~= "SETTING" and current ~= options.section and not options.sections[current] and not (options.section_keys and options.section_keys[current]) then
+                if current == "" then fail("CONF_SECTION", "empty section name", location) end
+                if not options.retain_sections and not options.capture_sections and current ~= "CONF" and current ~= "ENV" and current ~= "SETTING" and current ~= options.section and not options.sections[current] and not (options.section_keys and options.section_keys[current]) then
                     fail("CONF_SECTION", "unregistered section", location)
                 end
             else
@@ -446,8 +455,7 @@ local function parse_ini_impl(text, options, filename)
             end
         end
     end
-    local environment = native.environment()
-    for key, value in next, options.env do environment[key] = value end
+    local environment = config_environment(options)
     local expanded_bytes = 0
     local function expand(value, location)
         local chunks, start = {}, 1
@@ -486,17 +494,40 @@ local function parse_ini_impl(text, options, filename)
     -- final accepted-data check gets a chance to run.
     local construction = {nodes = 0, bytes = 0}
     local data = copy_data(options.defaults, construction, {}, 0, "CONF_PARSE")
+    local captured = options.capture_sections and {format = "ini", sections = {}} or nil
+    if captured then
+        -- Keep empty named sections too; an empty override is still a section.
+        for raw in gmatch(text .. "\n", "(.-)\n") do
+            local line = trim(raw)
+            if sub(line, 1, 1) == "[" and sub(line, -1) == "]" then
+                local name = upper(trim(sub(line, 2, -2)))
+                if name ~= "ENV" then captured.sections[name] = {entries = {}, syntax = {}} end
+            end
+        end
+    end
+    local function accept_entry(section, key, value, location)
+        if not captured then return ini_entry(data, options, section, key, value, location, construction) end
+        local item = captured.sections[section]
+        if not item then item = {entries = {}, syntax = {}}; captured.sections[section] = item end
+        put_path(item.syntax, key, value, location, construction)
+        item.entries[#item.entries + 1] = {key = key, value = value, location = location}
+        charge_path(construction, 1, 0, location)
+    end
     for i = 1, #entries do
         local entry = entries[i]
         if entry.section ~= "ENV" then
-            ini_entry(data, options, entry.section, trim(expand(entry.key, entry.location)), expand(entry.value, entry.location), entry.location, construction)
+            accept_entry(entry.section, trim(expand(entry.key, entry.location)), expand(entry.value, entry.location), entry.location)
         end
     end
     local keys = {}
     for key in next, environment do if sub(key, 1, 4) == "CFG_" and #key > 4 then keys[#keys + 1] = key end end
     sort(keys)
     for i = 1, #keys do
-        ini_entry(data, options, options.section, sub(keys[i], 5), expand(environment[keys[i]], "CFG environment"), "CFG environment", construction)
+        accept_entry(options.section, sub(keys[i], 5), expand(environment[keys[i]], "CFG environment"), "CFG environment")
+    end
+    if captured then
+        for _, item in next, captured.sections do item.syntax = nil end
+        return captured
     end
     data = clone(data, "CONF_PARSE")
     required_fields(data, options, filename)
@@ -513,8 +544,7 @@ end
 local yaml_tags = {str = true, int = true, float = true, bool = true, null = true, map = true, seq = true}
 
 local function yaml_environment(options)
-    local environment = native.environment()
-    for key, value in next, options.env do environment[key] = value end
+    local environment = config_environment(options)
     local bytes = 0
     local function expand(value, location)
         local chunks, start = {}, 1
@@ -542,10 +572,7 @@ local function yaml_environment(options)
     return environment, expand
 end
 
-local function parse_yaml_impl(text, options, filename)
-    if #text > options.max_bytes or #text > MAX_BYTES then fail("CONF_LIMIT", "configuration text exceeds max_bytes", filename) end
-    if find(text, "\0", 1, true) then fail("CONF_PARSE", "configuration text contains NUL", filename) end
-    local ast = native.yaml(text)
+local function parse_yaml_ast(ast, options, filename)
     if ast.kind ~= "map" then fail("CONF_PARSE", "YAML root must be a mapping", filename) end
     local environment, expand = yaml_environment(options)
     local anchors, active, construction = {}, {}, {nodes = 0, bytes = 0}
@@ -734,11 +761,30 @@ local function parse_yaml_impl(text, options, filename)
             rootitems = root.items
         elseif entry.normalized ~= "ENV" then
             if entry.reserved then sections[#sections + 1] = entry
-            elseif explicit then fail("CONF_SECTION", "unregistered section beside an explicit root section", location(entry.node))
+            elseif explicit then
+                if not options.retain_sections and not options.capture_sections then fail("CONF_SECTION", "unregistered section beside an explicit root section", location(entry.node)) end
+                if dereference(entry.node).kind ~= "map" then fail("CONF_SECTION", "section beside an explicit root must be a mapping", location(entry.node)) end
             else rootitems[#rootitems + 1] = ast.items[i] end
         end
     end
     local rootnode = {kind = "map", items = rootitems, line = ast.line, column = ast.column}
+    if options.cached_section then
+        local selected
+        if options.cached_section == "CONF" then selected = rootnode end
+        for i = 1, #top do
+            local entry = top[i]
+            if entry.normalized == options.cached_section and entry.normalized ~= "ENV" then selected = dereference(entry.node); break end
+        end
+        if not selected or selected.kind ~= "map" then fail("CONF_SECTION_NOT_FOUND", "section is not available", filename) end
+        local result = resolve(selected, options.defaults, "", 0)
+        if options.cached_section == "CONF" then
+            local overrides = {}
+            for key in next, environment do if sub(key, 1, 4) == "CFG_" and #key > 4 then overrides[#overrides + 1] = key end end
+            sort(overrides)
+            for i = 1, #overrides do ini_entry(result, options, "CONF", sub(overrides[i], 5), expand(environment[overrides[i]], "CFG environment"), "CFG environment", construction) end
+        end
+        return clone(result, "CONF_PARSE")
+    end
     local data = resolve(rootnode, options.defaults, "", 0)
     for i = 1, #sections do
         local entry = sections[i]
@@ -757,6 +803,22 @@ local function parse_yaml_impl(text, options, filename)
     for key in next, environment do if sub(key, 1, 4) == "CFG_" and #key > 4 then keys[#keys + 1] = key end end
     sort(keys)
     for i = 1, #keys do ini_entry(data, options, options.section, sub(keys[i], 5), expand(environment[keys[i]], "CFG environment"), "CFG environment", construction) end
+    if options.capture_sections then
+        local sections = {CONF = true}
+        local canonical = {}
+        for i = 1, #top do
+            local entry = top[i]
+            if entry.normalized ~= "ENV" and dereference(entry.node).kind == "map" then
+                if canonical[entry.normalized] then fail("CONF_SECTION", "duplicate case-insensitive section name", location(entry.node)) end
+                canonical[entry.normalized] = true
+                sections[entry.normalized] = true
+                -- Validate even unbound sections before accepting the source.
+                if explicit and entry.normalized ~= "CONF" and entry.normalized ~= "SETTING" then resolve(entry.node, nil, "", 0) end
+            end
+        end
+        return {format = "yaml", sections = sections, ast = ast,
+                environment = clone(options.environment_snapshot), vars = clone(options.vars), filename = filename}
+    end
     data = clone(data, "CONF_PARSE")
     required_fields(data, options, filename)
     if options.validate then
@@ -767,6 +829,12 @@ local function parse_yaml_impl(text, options, filename)
         required_fields(data, options, filename)
     end
     return data
+end
+
+local function parse_yaml_impl(text, options, filename)
+    if #text > options.max_bytes or #text > MAX_BYTES then fail("CONF_LIMIT", "configuration text exceeds max_bytes", filename) end
+    if find(text, "\0", 1, true) then fail("CONF_PARSE", "configuration text contains NUL", filename) end
+    return parse_yaml_ast(native.yaml(text), options, filename)
 end
 
 local function parse_impl(text, options, filename)
@@ -816,6 +884,9 @@ end
 local function read_candidate(path, options)
     local text, read_error = native.read_file(path, options.max_bytes)
     if text == nil then return nil, read_error end
+    options.environment_snapshot = native.environment()
+    for key, value in next, options.env do options.environment_snapshot[key] = value end
+    options.retain_sections = native.registered or false
     local data = parse_impl(text, options, path)
     return data, text
 end
@@ -843,6 +914,7 @@ local function new_file(path, settings, data, text, bindings)
     states[file] = {path = path, options = settings, data = data, text = text,
                     bindings = bindings or false,
                     writer = false, dataset = false, version = false, busy = false,
+                    section_ticket = false, source_version = false, global_version = false,
                     closed = false, watching = false, watch_generation = 0,
                     interval_ms = 1000, task_id = false, on_error = false,
                     last_error = false, last_reported = false, reloads = 0}
@@ -915,15 +987,49 @@ local function binding_patches(bindings, candidate)
     return patches
 end
 
+local function prepare_sections(path, text, settings, expected)
+    return native.prepare_sections and native.prepare_sections(path, text, settings.format,
+        settings.environment_snapshot, settings.vars, expected or nil) or nil
+end
+
+local function check_sections(ticket)
+    if native.check_sections then native.check_sections(ticket) end
+end
+
+local function commit_sections(state, ticket)
+    local source_version, global_version
+    if native.commit_sections then source_version, global_version = native.commit_sections(ticket) end
+    state.section_ticket = ticket or false
+    state.source_version, state.global_version = source_version or false, global_version or false
+end
+
+local function open_impl(path, settings)
+    local data, text = read_candidate(path, settings)
+    if data == nil then return nil, text end
+    local ticket = prepare_sections(path, text, settings)
+    local file = new_file(path, settings, data, text)
+    local state = states[file]
+    native.apply({}, function()
+        check_sections(ticket)
+        commit_sections(state, ticket)
+        return true
+    end)
+    return file
+end
+
+---Read a configuration file and atomically retain its original sections.
+---@param path string Configuration path relative to the runtime configuration directory.
+---@param options? table Existing parser, defaults, validation and resource options.
+---@return table|nil file Accepted VM-local handle; closing it does not remove global sections.
+---@return string|nil error Failure leaves the process cache unchanged.
 function M.open(path, options)
     native.check()
     if type(path) ~= "string" or path == "" or find(path, "\0", 1, true) then argument("path must be a nonempty string without NUL") end
     local settings = normalize_options(options)
     file_format(path, settings)
-    local ok, data, text = pcall(read_candidate, path, settings)
-    if not ok then return nil, message(data) end
-    if data == nil then return nil, text end
-    return new_file(path, settings, data, text)
+    local ok, file, failure = pcall(open_impl, path, settings)
+    if not ok then return nil, message(file) end
+    return file, failure
 end
 
 local function load_impl(path, object, ...)
@@ -960,16 +1066,52 @@ local function load_impl(path, object, ...)
     local data, text = read_candidate(path, settings)
     if data == nil then error(message(text), 0) end
     local patches = binding_patches(bindings, data)
+    local ticket = prepare_sections(path, text, settings)
     local file = new_file(path, settings, data, text, bindings)
-    native.apply(patches)
+    local state = states[file]
+    native.apply(patches, function()
+        check_sections(ticket)
+        commit_sections(state, ticket)
+        return true
+    end)
     return file
 end
 
+---Load defaults-backed objects and publish file sections as one accepted source.
+---@param filename string YAML/INI path; ordinary sections need not be explicitly bound.
+---@param object table Root defaults and update target; failure leaves all targets unchanged.
+---@param ... any Optional section name/object pairs.
+---@return boolean ok Whether objects and process sections were committed.
+---@return string|nil error Failure explanation, including bounded global-cache capacity.
+---@return table|nil file Accepted handle for reload/watch; its close retains process sections.
 function M.load(filename, object, ...)
     native.check()
     local ok, file = pcall(load_impl, filename, object, ...)
     if not ok then return false, message(file) end
     return true, nil, file
+end
+
+---Overlay one retained section onto this VM's own default object without I/O or MQ.
+---@param name string Case-insensitive section name; ENV is private to expansion.
+---@param object table Plain mapping with defaults; nested identity is retained where possible.
+---@return boolean ok False on missing section, invalid data or exhausted resources.
+---@return string|nil error Failure leaves object unchanged.
+---@return integer|nil version Process configuration generation selected by this read.
+function M.load_section(name, object)
+    native.check()
+    local ok, version = pcall(function()
+        if type(name) ~= "string" or name == "" or trim(name) ~= name or find(name, "\0", 1, true) then argument("section name must be nonempty without surrounding whitespace or NUL") end
+        local bindings = {{target = object, key = false, names = {}}}
+        check_bindings(bindings)
+        if not native.section then fail("CONF_SECTION_NOT_FOUND", "no retained configuration section") end
+        local candidate, selected = native.section(upper(name), object)
+        if candidate == nil then error(message(selected), 0) end
+        local patches = binding_patches(bindings, candidate)
+        native.apply(patches)
+        return selected
+    end)
+    if not ok then return false, message(version) end
+    return true, nil, version
 end
 
 function File:get(...)
@@ -1021,19 +1163,28 @@ function File:reload(force)
     native.check()
     if force ~= nil and type(force) ~= "boolean" then argument("force must be a boolean") end
     return operation(self, function(state)
+        check_sections(state.section_ticket or nil)
         local text, read_error = native.read_file(state.path, state.options.max_bytes)
         if text == nil then return nil, read_error end
         if not force and text == state.text then return false, state.version or nil end
+        state.options.environment_snapshot = native.environment()
+        for key, value in next, state.options.env do state.options.environment_snapshot[key] = value end
         local candidate = parse_impl(text, state.options, state.path)
+        local ticket = prepare_sections(state.path, text, state.options, state.source_version)
         local version = state.version
         local reloads = state.reloads < max_integer and state.reloads + 1 or state.reloads
         local patches = state.bindings and binding_patches(state.bindings, candidate) or {}
         local function commit()
+            check_sections(ticket)
             if state.writer then
                 local ok, result = pcall(state.writer.publish, state.writer, candidate, state.version)
                 if not ok then fail("CONF_PUBLISH", message(result)) end
                 version = result
             end
+            -- Keep post-CAS helpers at the call depth already exercised by
+            -- check_sections and pcall(writer.publish); do not add callbacks
+            -- or allocating work between this publication and field commits.
+            commit_sections(state, ticket)
             -- No allocation or user callback follows successful shared CAS.
             -- native.apply keeps GC stopped until these existing state slots
             -- and every object patch have committed together.
@@ -1104,7 +1255,7 @@ function File:watch(options)
     local interval, on_error = watch_options(options)
     return operation(self, function(state)
         if state.watching then return state.task_id end
-        if not state.writer then return nil, "CONF_NOT_PUBLISHED: publish before starting a watcher" end
+        if not state.writer and not state.section_ticket then return nil, "CONF_NOT_PUBLISHED: publish before starting a watcher" end
         local generation = state.watch_generation + 1
         local id = module.spawn_child(function() watch_loop(self, state, generation) end)
         state.watch_generation, state.interval_ms = generation, interval
@@ -1128,7 +1279,7 @@ function File:close()
     if state.busy then return nil, "CONF_BUSY: configuration operation is already active" end
     halt_watch(state)
     state.closed = true
-    state.data, state.text, state.options, state.writer, state.bindings = false, false, false, false, false
+    state.data, state.text, state.options, state.writer, state.bindings, state.section_ticket = false, false, false, false, false, false
     return true
 end
 
@@ -1136,8 +1287,42 @@ function File:status()
     native.check()
     local state = file_state(self)
     return {path = state.path, dataset = state.dataset or nil, version = state.version or nil,
+            source_version = state.source_version or nil, global_version = state.global_version or nil,
             watching = state.watching, interval_ms = state.interval_ms,
             last_error = state.last_error or nil, reloads = state.reloads, closed = state.closed}
 end
 
-return M
+-- This second factory result is C-private. Business bindings request only M;
+-- no AST, frozen environment or control-state reference reaches a module VM.
+local Controls = {}
+
+function Controls.capture(text, format, filename, environment, vars)
+    -- The caller already enforced its input limit. Retention must accept any
+    -- valid public max_bytes value, rather than reapplying the 1 MiB default.
+    local settings = normalize_options({format = format, vars = vars, max_bytes = MAX_BYTES})
+    settings.environment_snapshot = clone(environment, "CONF_ARGUMENT")
+    settings.capture_sections, settings.retain_sections, settings.implicit_root = true, true, true
+    return parse_impl(text, settings, filename)
+end
+
+function Controls.materialize(snapshot, name, defaults)
+    local settings = normalize_options({defaults = defaults, format = snapshot.format, vars = snapshot.vars})
+    settings.auto, settings.retain_sections = true, true
+    if snapshot.format == "yaml" then
+        settings.environment_snapshot = snapshot.environment
+        settings.cached_section = name
+        return parse_yaml_ast(snapshot.ast, settings, snapshot.filename)
+    end
+    settings.section = name
+    local data = clone(defaults, "CONF_BINDING")
+    local construction = {nodes = 0, bytes = 0}
+    local section = snapshot.sections[name]
+    if not section then fail("CONF_SECTION_NOT_FOUND", "no retained configuration section") end
+    for i = 1, #section.entries do
+        local entry = section.entries[i]
+        ini_entry(data, settings, name, entry.key, entry.value, entry.location, construction)
+    end
+    return clone(data, "CONF_PARSE")
+end
+
+return M, Controls

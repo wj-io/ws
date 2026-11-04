@@ -68,8 +68,19 @@ class TelnetDebug(unittest.TestCase):
         self.output = deque(maxlen=1000)
         self.events = queue.Queue()
 
-    def start(self, *, script_root=False, module_path_override=None, options=None):
-        options = {"host": "127.0.0.1", "port": 0, **(options or {})}
+    def start(self, *, script_root=False, module_path_override=None, options=None,
+              conf_text=None, conf_format="yaml", conf_reader="open",
+              include_default_args=True, expect_failure=False):
+        options = {**({"host": "127.0.0.1", "port": 0} if include_default_args else {}), **(options or {})}
+        preload = ""
+        if conf_text is not None:
+            self.conf_path = self.root / ("terminal." + conf_format)
+            self.conf_path.write_text(conf_text)
+            filename = json.dumps(self.conf_path.name)
+            if conf_reader == "open":
+                preload = "settings=assert(conf.open(" + filename + "))"
+            else:
+                preload = "local loaded,problem,handle=conf.load(" + filename + ",{});assert(loaded,problem);settings=assert(handle)"
         modules = self.root / "modules"
         for name in ("app", "other"):
             directory = modules / name
@@ -79,13 +90,17 @@ class TelnetDebug(unittest.TestCase):
         (modules / "other/secret.lua").write_text('return {value="MUST_NOT_LEAK"}')
         (modules / "other/main.lua").write_text("return {dispatch=function() return 1 end}")
         (modules / "app/main.lua").write_text('''local m=require("ws.module")
+local conf=require("ws.conf")
+local settings
 return {init=function()
  local ok,e=pcall(require,"ws.admin");assert(not ok and tostring(e):find("ADMIN_FORBIDDEN"))
+ ''' + preload + '''
  local target=m.load("ws.telnet_debug",{args=''' + self.lua_table(options) + '''})
  local info=m.call(target,"lua","status")
  print("TELNET_PORT="..info.port)
 end,dispatch=function(command)
  if command=="ping" then return "pong" end
+ if command=="reload_conf" then assert(settings,"configuration was not opened");return settings:reload(true) end
  return "unknown"
 end}
 ''')
@@ -105,6 +120,12 @@ end}
         self.addCleanup(self.stop)
         self.reader = threading.Thread(target=self.collect, daemon=True)
         self.reader.start()
+        if expect_failure:
+            code = self.process.wait(timeout=10)
+            self.reader.join(timeout=1)
+            self.assertNotEqual(code, 0, "".join(self.output))
+            self.assertFalse(any(listening_address(line) is not None for line in self.output), "".join(self.output))
+            return
         self.port = None
         logged_address = None
         deadline = time.monotonic() + 10
@@ -152,6 +173,115 @@ end}
         client = Terminal(self.port)
         self.addCleanup(client.close)
         return client
+
+    def terminal_options(self, client):
+        output = client.command('exec app -- local m=require("ws.module"); local s=m.call("ws.telnet_debug","lua","status") as {string:any}; '
+                                'print("TERMINAL_OPTIONS",s.host,s.port,s.max_clients,s.auth_required,s.max_line_bytes,s.max_output_bytes)')
+        self.assertIn("OK incarnation=", output)
+        found = re.search(r"TERMINAL_OPTIONS\t([^\r\n]+)", output)
+        self.assertIsNotNone(found, output)
+        host, port, clients, auth, line, maximum = found.group(1).split("\t")
+        return {"host": host, "port": int(port), "max_clients": int(clients), "auth_required": auth == "true",
+                "max_line_bytes": int(line), "max_output_bytes": int(maximum)}
+
+    @staticmethod
+    def unused_port():
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return probe.getsockname()[1]
+
+    def restart_terminal(self, client):
+        client.socket.sendall(b"restart ws.telnet_debug\r\n")
+        while client.socket.recv(4096):
+            pass
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                line = self.events.get(timeout=.1)
+            except queue.Empty:
+                if self.process.poll() is not None:
+                    self.fail("terminal restart exited: " + "".join(self.output))
+                continue
+            address = listening_address(line)
+            if address is not None:
+                self.port = address[1]
+                return self.connect()
+        self.fail("terminal did not bind after restart: " + "".join(self.output))
+
+    def test_conf_open_section_supplies_default_options_and_new_token(self):
+        self.start(include_default_args=False, conf_text="telnet_debug:\n  port: 0\n  max_clients: 3\n  token: section-only-token\n")
+        client = self.connect()
+        self.assertIn("authentication required", client.banner)
+        self.assertIn("authenticated", client.command("auth section-only-token"))
+        status = self.terminal_options(client)
+        self.assertEqual(status["max_clients"], 3)
+        self.assertEqual(status["host"], "127.0.0.1")
+        self.assertTrue(status["auth_required"])
+        self.assertNotIn("section-only-token", "".join(self.output))
+
+    def test_conf_load_ini_section_overrides_explicit_arguments(self):
+        section_port = self.unused_port()
+        self.start(options={"host": "127.0.0.2", "port": 1, "max_clients": 1, "token": "original-argument-token"},
+                   conf_reader="load", conf_format="ini",
+                   conf_text=f"[telnet_debug]\nhost=127.0.0.1\nport={section_port}\nmax_clients=3\ntoken=section-priority-token\n")
+        self.assertEqual(self.port, section_port)
+        client = self.connect()
+        self.assertIn("authentication failed", client.command("auth original-argument-token"))
+        self.assertIn("authenticated", client.command("auth section-priority-token"))
+        status = self.terminal_options(client)
+        self.assertEqual(status["host"], "127.0.0.1")
+        self.assertEqual(status["max_clients"], 3)
+
+    def test_missing_telnet_section_ignores_http_section_and_keeps_args_and_defaults(self):
+        self.start(options={"max_line_bytes": 4096},
+                   conf_text="http_debug:\n  port: 1\n  token: http-only-token\n")
+        client = self.connect()
+        status = self.terminal_options(client)
+        self.assertEqual(status["max_clients"], 4)
+        self.assertEqual(status["max_line_bytes"], 4096)
+        self.assertEqual(status["max_output_bytes"], 65536)
+        self.assertFalse(status["auth_required"])
+
+    def test_invalid_cached_conf_section_is_not_ignored_as_missing(self):
+        port = self.unused_port()
+        self.start(options={"port": port}, conf_text="telnet_debug:\n  port: not-an-integer\n", expect_failure=True)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=.3)
+        self.assertRegex("".join(self.output), r"CONF_|invalid telnet")
+
+    def test_unknown_section_option_is_rejected_before_binding(self):
+        self.start(conf_text="telnet_debug:\n  port: 0\n  unexpected_option: true\n", expect_failure=True)
+        self.assertIn("unknown telnet option", "".join(self.output))
+
+    def test_conf_reload_applies_only_after_restart_and_preserves_original_load_args(self):
+        self.start(options={"max_clients": 2, "token": "original-argument-token"},
+                   conf_text="telnet_debug:\n  port: 0\n  max_clients: 3\n  token: first-section-token\n")
+        client = self.connect()
+        self.assertIn("authenticated", client.command("auth first-section-token"))
+        original_port = self.port
+        next_port = self.unused_port()
+        self.conf_path.write_text(f"telnet_debug:\n  port: {next_port}\n  max_clients: 5\n  token: next-section-token\n")
+        reloaded = client.command('exec app -- local m=require("ws.module"); return m.call("app","lua","reload_conf")')
+        self.assertIn("OK incarnation=", reloaded)
+        before = self.terminal_options(client)
+        self.assertEqual(before["port"], original_port)
+        self.assertEqual(before["max_clients"], 3)
+        repeated = client.command('exec app -- local m=require("ws.module"); return m.load("ws.telnet_debug")')
+        self.assertIn("OK incarnation=", repeated)
+        self.assertEqual(self.terminal_options(client), before)
+        self.assertEqual(sum(listening_address(line) is not None for line in self.output), 1)
+        client = self.restart_terminal(client)
+        self.assertEqual(self.port, next_port)
+        self.assertIn("authenticated", client.command("auth next-section-token"))
+        self.assertEqual(self.terminal_options(client)["max_clients"], 5)
+        self.conf_path.write_text("other:\n  enabled: true\n")
+        reloaded = client.command('exec app -- local m=require("ws.module"); return m.call("app","lua","reload_conf")')
+        self.assertIn("OK incarnation=", reloaded)
+        client = self.restart_terminal(client)
+        self.assertIn("authenticated", client.command("auth original-argument-token"))
+        restored = self.terminal_options(client)
+        self.assertEqual(restored["max_clients"], 2)
+        self.assertEqual(restored["host"], "127.0.0.1")
 
     def test_default_stats_off_and_explicit_sampling(self):
         self.start()
@@ -240,6 +370,28 @@ end}
         self.assertNotIn("ERROR", client.command("log configure log_patch.yaml"))
         self.assertIn("error", client.command("log config"))
         self.assertIn("READY ws.counter", client.command("load ws.counter"))
+
+        def incarnation(status):
+            match = re.search(r"incarnation=(\d+)", status)
+            self.assertIsNotNone(match, status)
+            return int(match.group(1))
+
+        def await_restart(previous):
+            deadline = time.monotonic() + 10
+            last = ""
+            while time.monotonic() < deadline:
+                last = client.command("status ws.counter")
+                if "state=READY" in last and "restart_pending=false" in last and incarnation(last) != previous:
+                    return
+                if "restart_pending=false" in last and "restart_error=" in last:
+                    self.fail("counter restart preparation failed: " + last)
+                time.sleep(0.01)
+            self.fail("counter restart did not reach a new READY VM: " + last)
+
+        previous = incarnation(client.command("status ws.counter"))
+        self.assertIn("restart accepted", client.command("restart ws.counter"))
+        await_restart(previous)
+        previous = incarnation(client.command("status ws.counter"))
         self.assertIn("stop accepted", client.command("stop ws.counter"))
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -248,7 +400,7 @@ end}
         else:
             self.fail("counter failed to drain")
         self.assertIn("restart accepted", client.command("restart ws.counter"))
-        self.assertIn("READY", client.command("status ws.counter"))
+        await_restart(previous)
         self.assertIn("READY c.counter", client.command("load c.counter"))
         self.assertIn("NATIVE_VM=c.counter", client.command('exec c.counter -- local m=require("ws.module"); print("NATIVE_VM="..m.self())'))
 

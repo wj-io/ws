@@ -105,7 +105,7 @@ static bool capture_directory(Invocation *v,const char *relative,unsigned depth,
         if(!path_join(next,relative,item->d_name)||!path_join(full,v->root,next)){ok=fail(v,"COMPILER_PATH_LIMIT",item->d_name);break;}
         if(lstat(full,&st)){ok=fail(v,"COMPILER_SOURCE_CHANGED",next);break;}
         if(S_ISDIR(st.st_mode)) {
-            if(item->d_name[0]=='.'||!strcmp(item->d_name,"build")||!strcmp(item->d_name,"vendor")||(v->output[0]&&within(v->output,full)))continue;
+            if(item->d_name[0]=='.'||!strcmp(item->d_name,"build")||!strcmp(item->d_name,"vendor")||!strcmp(item->d_name,"node_modules")||(v->output[0]&&within(v->output,full)))continue;
             if(!utf8_path(next)){ok=fail(v,"COMPILER_PATH_ENCODING","captured source paths must be valid UTF-8");break;}
             if(!capture_directory(v,next,depth+1,list,count,bytes)){ok=false;break;}
         } else if(source_name(item->d_name)) {

@@ -99,11 +99,13 @@ local function metric(value: integer | nil): string
 end
 
 local function status(info: T.WsAdminModuleInfo): string
-   return string.format("%s state=%s incarnation=%d active=%d queued=%d sessions=%d mq_charged_bytes=%s desired=%s restart_pending=%s\n",
+   return string.format("%s state=%s incarnation=%d active=%d queued=%d sessions=%d mq_charged_bytes=%s desired=%s restart_pending=%s shutdown_pending=%s\n",
       info.name, info.state, info.incarnation, info.active, info.queued, info.sessions,
-      metric(info.mq_charged_bytes), tostring(info.desired), tostring(info.restart_pending)) ..
+      metric(info.mq_charged_bytes), tostring(info.desired), tostring(info.restart_pending), tostring(info.shutdown_pending)) ..
       "  stats=" .. tostring(info.stats_enabled) .. " lua_heap_bytes=" .. metric(info.lua_heap_bytes) ..
       " buffer_charged_bytes=" .. metric(info.buffer_charged_bytes) .. " task_cpu_ns=" .. metric(info.task_cpu_ns) .. "\n" ..
+      (info.restart_error and ("  restart_error=" .. info.restart_error .. "\n") or "") ..
+      (info.shutdown_error and ("  shutdown_error=" .. info.shutdown_error .. "\n") or "") ..
       (info.failure and ("  failure=" .. info.failure .. "\n") or "")
 end
 
@@ -240,6 +242,153 @@ local function clear_multiline(session: P.Session)
    session.multiline_bytes = 0
 end
 
+local record HelpTopic
+   name: string
+   syntax: string
+   summary: string
+   details: string
+   public: boolean
+end
+
+local help_topics: {HelpTopic} = {
+   {name="help",syntax="help [COMMAND]",summary="列出命令，或查看指定命令的详细用法。",public=true,
+      details=[[COMMAND 可省略，默认显示命令总览；指定时只显示该命令的参数、默认值和示例。
+命令名区分大小写，使用小写。未认证时只开放 help、auth、quit 的帮助。
+示例：help；help log；help exec；help help。
+帮助只查询说明，不执行被查询的命令，也不会开启统计或改变会话认证。]]},
+   {name="auth",syntax="auth TOKEN",summary="使用启动时配置的 token 认证当前连接。",public=true,
+      details=[[TOKEN 为必填字符串，与首次加载 telnet_debug 时配置的 1..4096 字节 token 精确匹配；带空格时须引用。
+连续 3 次认证失败会关闭连接；成功只作用于当前会话。已认证时返回 already authenticated。
+默认未配置 token 的 loopback 终端已认证；非 loopback 启动要求至少 16 字节 token。
+示例：auth YOUR_TOKEN。
+不会在帮助、日志或命令响应中显示真实 token；Telnet 本身是明文协议。]]},
+   {name="quit",syntax="quit",summary="断开当前终端连接，保留框架和其他会话。",public=true,
+      details=[[无需参数，也无需认证。返回 bye 后关闭本连接，不停止进程或业务 module。
+示例：quit。
+多行 exec 收集期间输入的 quit 是源码；先单独输入 .abort 返回命令提示符。]]},
+   {name="list",syntax="list [DEFINITION]",summary="查看全部实例，或按定义名称筛选实例。",public=false,
+      details=[[DEFINITION 可省略，默认列出当前进程全部已登记实例；指定时精确匹配定义名。
+定义名如 room，实例名如 room#7；按实例查询请用 status。
+包含 READY、启动/关闭中和保留的 CLOSED/FAILED 记录；没有匹配时返回 no matching instances。
+示例：list；list room；list ws.counter。
+即时状态快照，不等待实例状态变化；附加 CPU/内存指标需要先 stats on。]]},
+   {name="status",syntax="status INSTANCE",summary="查询精确实例状态、世代和生命周期诊断。",public=false,
+      details=[[INSTANCE 必填，为精确实例名，如 app 或 room#7；不存在时返回 NO_INSTANCE。
+显示 state、incarnation、活跃任务、MQ、等待会话、desired、restart_pending 和 shutdown_pending。
+restart_error 是准备/启动诊断；shutdown_error 独立保留最近关闭错误，新 READY 不会清除它。
+示例：status room#7；status ws.counter。
+返回即时快照；restart accepted 不代表完成，继续查询 pending、state 和 incarnation。]]},
+   {name="stats",syntax="stats [on|off|status]",summary="开启、关闭或查询进程资源统计。",public=false,
+      details=[[子命令可省略，默认 status；on 开启、off 关闭。布尔参数同时接受 true / false。
+统计默认关闭，不随终端加载自动开启；开关作用于整个进程，而非当前会话。
+返回 enabled、generation 等当前状态；关闭后 memory/cpu 提示 stats disabled。
+示例：stats；stats on；stats off。
+开启会增加采集成本；重新开启建立新统计代，不能把不同统计代的 CPU 差值相减。]]},
+   {name="memory",syntax="memory [INSTANCE]",summary="查看 Lua 堆、ByteBuf、MQ 和网络资源。",public=false,
+      details=[[INSTANCE 可省略，默认列出全部实例；指定时精确匹配实例名，没有匹配时返回 NO_INSTANCE。
+前提：stats on；统计关闭时只提示启用操作，不自动开启。
+字节指标单位为 bytes，连接、视图、pin、待处理操作是数量；不代表进程全部 RSS。
+示例：memory；memory room#7。
+即时读取统计快照；输出受终端 max_output_bytes 限制。]]},
+   {name="cpu",syntax="cpu [INTERVAL_MS]",summary="等待一段采样间隔，计算各实例任务 CPU 占比。",public=false,
+      details=[[INTERVAL_MS 可省略，默认 1000 毫秒；必须为 1..10000 的整数。
+前提：stats on；等待时仅挂起本会话任务，同一 worker 继续运行其他任务。
+一个核心为 100%，只计 WS 任务执行时间，不计全部进程/内核时间；不重置累计计数。
+统计代改变显示 STATS_RESET；实例世代变化显示 INCARNATION_CHANGED；不可用显示 n/a。
+示例：cpu；cpu 200。]]},
+   {name="log",syntax="log [SUBCOMMAND ...]",summary="管理进程日志等级、开关、配置和临时屏蔽。",public=false,
+      details=[[省略子命令默认 status。以下操作复用原生日志配置与控制协议：
+  log status             查询计数、覆盖和屏蔽状态。
+  log config             查询当前有效配置。
+  log level LEVEL [NAME] 设置总等级，或指定日志名等级；LEVEL=debug|info|warn|error。
+  log enable on|off [NAME] 设置总开关，或指定日志名开关；也接受 true|false。
+  log configure FILE     读取 .yaml/.yml/.ini，最多 64 KiB，验证成功后提交配置。
+  log mute MS [NAME]     立即屏蔽 1..86400000 毫秒，到期自动恢复；省略 NAME 匹配全部日志。
+  log unmute ID          解除 mutes 返回的正整数规则 ID。
+  log mutes              查看尚未过期的屏蔽规则和剩余时间。
+  log reset              清除运行时配置覆盖，恢复文件基线。
+  log reload             重新加载已登记的日志配置文件。
+  log file_status        查看日志配置文件状态。
+  log flush              检查并刷新日志输出，不等同于 fsync。
+level/enable 省略 NAME 控制全局；NAME 为引号空串时只控制默认日志 default。
+FILE 相对可信运行配置目录解析，也允许绝对路径；与 execfile 的脚本根不同，不执行配置代码。
+示例：log level warn；log level debug "audit"；log level warn ""；log mute 60000 "audit"；log configure conf/log.yaml。
+操作作用于整个进程；失败保留原有效配置，不会因为查询帮助执行任何日志操作。]]},
+   {name="load",syntax="load NAME [ID]",summary="加载目录中的 C/WS 具名 module，并等待 READY。",public=false,
+      details=[[NAME 必填，如 c.counter、ws.counter 或 ws.http_server；不是任意文件路径。
+ID 可省略，遵循已登记的实例模式；多例省略 ID 自动编号。指定 ID 必须是正整数并使用 multiple 模式。
+本命令不提供启动参数或其它 load 选项；初始化沿用定义和首次配置的默认参数。
+成功返回 READY 加精确实例名；可 yield 等待初始化。默认等待预算为运行配置 call_timeout_ms。
+超时结束等待，不保证取消已开始初始化；不会重放。同名单例重复加载复用；CLOSED/FAILED 记录请用 restart。
+示例：load ws.counter；load ws.counter 7；load c.counter。]]},
+   {name="start",syntax="start NAME",summary="请求启动已定义的单例。",public=false,
+      details=[[NAME 必填，为已定义的单例名称；不接受多例组来自动创建新编号。
+返回 start accepted 只表示接纳，不等待 init 完成；已保留的 CLOSED/FAILED 实例请用 restart。
+使用原定义参数，不接受新源码路径、编号或启动参数；需要创建目录 module 时使用 load。
+示例：start config；status config。
+启动失败需从后续 state/failure 观察，不能把 accepted 当作 READY。]]},
+   {name="stop",syntax="stop INSTANCE",summary="请求停止精确实例，取消尚未提交的重启准备。",public=false,
+      details=[[INSTANCE 必填，如 room#7。返回 stop accepted 只表示接纳，不代表已排空或关闭。
+存在 shutdown 回调时按预算执行关闭；无回调的普通 stop 保留排空语义。
+停止会清除自动重启意图；未提交准备被取消后可见 RESTART_CANCELLED。
+示例：stop room#7；status room#7。
+查询 shutdown_pending、state、shutdown_error 确认结果。停止本 telnet module 会断开当前连接。]]},
+   {name="restart",syntax="restart INSTANCE",summary="保留编号和原参数，异步准备新代码并重建 VM。",public=false,
+      details=[[INSTANCE 必填，为 READY/STARTING/QUIESCING/CLOSED/FAILED 的精确实例名；pending 时拒绝重复请求。
+返回 restart accepted 只表示接纳。准备时旧 READY 继续服务；准备失败旧 VM 不变，记录 restart_error。
+来源由可信 restart_sources 或已发布 current 决定；本命令不接收源码根或输出路径。
+保留实例名称、编号和最初启动参数；旧 shutdown/VM 完整退出后才运行新 init，旧状态和协程不保留。
+关闭回调失败/超时强制旧关后继续，shutdown_error 独立保留；新 init 失败会进入 FAILED。
+示例：restart room#7；status room#7。
+以 restart_pending/state/incarnation 和诊断判定完成，不把重启当作保留状态的热更新；重启本终端会断线。]]},
+   {name="exec",syntax="exec INSTANCE [-- WS_SOURCE]",summary="直接在目标 VM 执行单行或多行 WS 代码。",public=false,
+      details=[[INSTANCE 必填，为精确 READY 实例。带 -- 加空白时，其后源码原样执行，不再按终端参数分词。
+省略 -- 和源码进入多行收集：单独一行 .end 执行，.abort 放弃；期间其他命令文本也当源码。
+源码最多 64 KiB，单行还受 max_line_bytes 限制。默认超时 1000ms、指令上限 1000000、活动 Lua 分配预算 8MiB。
+打印和返回值共享当前 max_output_bytes；本命令不接受预算开关，print 默认仅捕获到终端响应。
+示例：exec room#7 -- local m=require("ws.module"); print(m.self()); return 6*7
+多行示例：exec room#7，然后输入 return 42，最后单独输入 .end。
+等待时可 yield；显示输出、返回值、OK incarnation 或 ERROR。错误/超时不回滚状态或外部副作用。
+执行保留目标自身权限，不转交管理权限；不能直接读取业务函数既有 local/upvalue。]]},
+   {name="execfile",syntax="execfile INSTANCE RELATIVE_PATH",summary="读取受控脚本文件，在指定目标 VM 中执行。",public=false,
+      details=[[INSTANCE 和 RELATIVE_PATH 必填。读取 admin_script_root 内普通 .ws 文件，最多 64 KiB，不执行测试/生成脚本。
+admin_script_root 默认可信配置目录；无配置启动时为调用 cwd。不是终端所在源码目录，拒绝越界/逃逸路径。
+执行环境、默认 1000ms / 1000000 指令 / 8MiB 活动分配预算、输出限制及错误语义同 exec。
+示例：execfile room#7 tools/inspect.ws；execfile app "tools/inspect state.ws"。
+可 yield 等待结果，失败不回滚既有副作用。直接输入 exec 不需要预先准备文件或脚本目录。]]},
+}
+
+---Render discoverable command help without executing an administrative action.
+---@param arguments string[] Parsed help plus zero or one command name.
+---@param authenticated boolean Whether this terminal session has authenticated.
+---@param options P.Options Current terminal limits; never print its token.
+---@return string text Plain text bounded by the terminal output encoder.
+local function help_text(arguments: {string}, authenticated: boolean, options: P.Options): string
+   arity(arguments, 1, 2, "help [COMMAND]")
+   local name = arguments[2]
+   if name == nil then
+      local lines: {string} = {"命令总览（help COMMAND 查看详细用法）\n"}
+      for _, topic in ipairs(help_topics) do
+         if authenticated or topic.public then lines[#lines + 1] = "  " .. topic.syntax .. "\n    " .. topic.summary .. "\n" end
+      end
+      if not authenticated then lines[#lines + 1] = "AUTH_REQUIRED：认证后可查看和使用管理命令；输入 help auth。\n" end
+      return table.concat(lines)
+   end
+   for _, topic in ipairs(help_topics) do
+      if topic.name == name then
+         if not authenticated and not topic.public then return "AUTH_REQUIRED; use auth TOKEN (help auth)\n" end
+         local text = topic.syntax .. "\n" .. topic.summary .. "\n\n" .. topic.details .. "\n"
+         text = text .. (topic.public and "权限：无需认证即可查询此命令帮助。\n" or "权限：需认证的管理会话；操作仍遵守目标 VM 和运行时权限。\n")
+         if name == "load" then text = text .. "ID 范围：1.." .. tostring(math.maxinteger) .. "。\n" end
+         if name == "exec" or name == "execfile" then
+            text = text .. "当前终端 max_output_bytes=" .. tostring(options.max_output_bytes) .. " bytes，max_line_bytes=" .. tostring(options.max_line_bytes) .. " bytes。\n"
+         end
+         return text .. "普通参数支持单/双引号和反斜杠转义，不做 shell 或变量展开；更多命令输入 help。\n"
+      end
+   end
+   return "unknown help topic: " .. name .. "; use help to list supported commands\n"
+end
+
 local function handle(session: P.Session, line: string, options: P.Options): string, boolean
    if session.multiline_target then
       if line == ".abort" then clear_multiline(session); return "aborted\n", false end
@@ -262,13 +411,7 @@ local function handle(session: P.Session, line: string, options: P.Options): str
    if not verb or verb == "" then return "", false end
    if verb == "quit" then return "bye\n", true end
    if verb == "help" then
-      if not session.authenticated then return "auth TOKEN | help | quit\n", false end
-      return "help | quit | list [DEFINITION] | status INSTANCE | stats on|off|status\n" ..
-         "memory [INSTANCE] | cpu [INTERVAL_MS, 1..10000]\n" ..
-         "log status|config|configure FILE|level LEVEL [NAME]|enable on|off [NAME]|mute MS [NAME]|unmute ID|mutes|reset|reload|file_status|flush\n" ..
-         "load NAME [ID] | start NAME | stop INSTANCE | restart INSTANCE\n" ..
-         "exec INSTANCE -- WS_SOURCE | exec INSTANCE (finish with .end; cancel .abort)\n" ..
-         "execfile INSTANCE RELATIVE_PATH\n", false
+      return help_text(words(line), session.authenticated, options), false
    end
    if verb == "auth" then
       if session.authenticated then return "already authenticated\n", false end

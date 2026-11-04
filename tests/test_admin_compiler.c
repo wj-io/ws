@@ -90,6 +90,13 @@ int main(void) {
     compile_error("return require('helper.test')","TEST_SOURCE_FORBIDDEN");
     compile_error("return require('helper.gen')","GEN_SOURCE_FORBIDDEN");
     compile_error("local x = `unsafe`","MACRO_FORBIDDEN");
+    compile_error("if true then\n--#pragma arity off\nlocal m=require('ws.module'); m.call()\nend", "ADMIN_ARITY_REQUIRED");
+    compile_error("if false then return 1 elseif true then\nif true then\n--#pragma arity off\nend\nend", "ADMIN_ARITY_REQUIRED");
+    const char branches[]="local n:integer=2; local selected:integer=0; if n==1 then selected=10 elseif n==2 then if n>0 then selected=42 else selected=-1 end else selected=20 end; return selected";
+    assert(ws_compiler_compile_admin("77/8/console.ws",branches,sizeof branches-1,&compiled,error,sizeof error)==0);
+    assert(luaL_loadbufferx(L,(const char *)compiled.code,compiled.code_size,"=admin-branches","t")==LUA_OK);
+    assert(lua_pcall(L,0,1,0)==LUA_OK&&lua_tointeger(L,-1)==42);lua_settop(L,0);
+    ws_compiler_admin_clear(&compiled);
     assert(ws_compiler_compile_admin("bad.test.ws","",0,&compiled,error,sizeof error)==2);ws_compiler_admin_clear(&compiled);
     assert(ws_compiler_compile_admin("bad.gen.ws","",0,&compiled,error,sizeof error)==2);ws_compiler_admin_clear(&compiled);
     char *oversized=malloc(65537);assert(oversized);memset(oversized,' ',65537);

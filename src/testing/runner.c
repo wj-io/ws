@@ -353,7 +353,7 @@ static bool discover_directory(Discovery *d, const Options *o, const char *relat
         if(!discovery_join(d,next,relative,item->d_name)||!discovery_join(d,full,d->root,next)){ok=false;break;}
         if(lstat(full,&st)){ok=discovery_error(d,"TEST_DISCOVERY_IO",next);break;}
         if(S_ISDIR(st.st_mode)){
-            if(item->d_name[0]=='.'||!strcmp(item->d_name,"build")||!strcmp(item->d_name,"vendor"))continue;
+            if(item->d_name[0]=='.'||!strcmp(item->d_name,"build")||!strcmp(item->d_name,"vendor")||!strcmp(item->d_name,"node_modules"))continue;
             if(!discover_directory(d,o,next,depth+1)){ok=false;break;}
         } else {
             size_t n=strlen(next);if(n<8||strcmp(next+n-8,".test.ws"))continue;

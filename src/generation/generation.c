@@ -302,7 +302,7 @@ static bool discover(Run *r, const char *relative, unsigned depth) {
         errno = 0; struct dirent *e = readdir(d);
         if (!e) { if (errno) ok = failed(r, "GEN_SOURCE_IO: directory changed or unreadable"); break; }
         if (++r->directory_entries > 65536) { ok = failed(r, "GEN_SOURCE_LIMIT: at most 65536 directory entries"); break; }
-        if (e->d_name[0] == '.' || !strcmp(e->d_name, "build") || !strcmp(e->d_name, "vendor")) continue;
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "build") || !strcmp(e->d_name, "vendor") || !strcmp(e->d_name, "node_modules")) continue;
         char path[PATH_MAX], full[PATH_MAX];
         int n = snprintf(path, sizeof path, "%s%s%s", relative, *relative ? "/" : "", e->d_name);
         struct stat st;

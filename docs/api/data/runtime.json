@@ -189,9 +189,9 @@
       "description": [
         "make install先完成当前平台的native构建，再调用安装工具。默认前缀为$(HOME)/.local，安装命令入口为PREFIX/bin/ws，运行时存放在PREFIX/share/ws。默认make和make build只生成开发产物，不执行安装。",
         "部署内容为ws可执行文件、lib/libwsio动态库及modules/c、modules/ws中的具名module，保留原有bin/lib/modules相对布局。编译器和框架SDK已嵌入ws；外置SDK、stubs、HTML及VSIX不属于运行时安装内容。",
-        "安装根使用.ws-install-root.json登记管理身份；每个发布槽使用.install-manifest.json记录ws_version及内容身份。槽名为<VERSION>-<platform>-<包摘要前16位>，源VERSION与二进制/构建信息不一致时拒绝安装，不把另一版本或平台的旧产物包装成当前发布。",
-        "PREFIX/share/ws/releases/<slot>保存独立副本；current为指向releases/<slot>的相对链接。PREFIX/bin/ws相对链接到../share/ws/launcher；POSIX launcher先在子shell中取得current的稳定物理绝对路径，再exec该发布槽的bin/ws，保留参数、调用cwd和PID/信号，避免运行中跨发布槽定位依赖。",
-        "升级在完整发布槽准备并校验后原子切换current，保留旧发布槽。只更新安装器登记管理的入口和链接，遇到未知内容或不安全目标时拒绝覆盖；不把构建目录或源码目录作为安装后的运行依赖。",
+        "安装根使用.ws-install-root.json登记管理身份；快照使用.install-manifest.json记录ws_version、平台及内容身份。对外版本入口统一为releases/<VERSION>，不追加平台或哈希，安装输出也显示该版本路径。源VERSION与二进制/构建信息不一致时拒绝安装，不把另一版本或平台的旧产物包装成当前发布。",
+        "PREFIX/share/ws/.builds/<digest>保存按内容摘要区分的隐藏不可变快照；releases/<VERSION>相对链接到../.builds/<digest>，current相对链接到releases/<VERSION>。PREFIX/bin/ws相对链接到../share/ws/launcher；POSIX launcher先取得current的稳定物理快照绝对路径，再exec其中的bin/ws，保留参数、调用cwd和PID/信号，避免运行中跨快照定位依赖。",
+        "同版本重装也可更新安装内容：完整快照准备并校验后，原子更新releases/<VERSION>并切换current，旧快照继续保留，不覆盖已有进程正在使用的文件。只更新安装器登记管理的入口和链接，遇到未知内容或不安全目标时拒绝覆盖；不把构建目录或源码目录作为安装后的运行依赖。",
         "安装器不修改shell配置。PREFIX/bin不在PATH时提示需要加入的路径；默认前缀通常使用export PATH=\"$HOME/.local/bin:$PATH\"。业务配置、源码项目及执行cwd仍由应用选择。"
       ],
       "params": [
@@ -233,12 +233,17 @@
         {
           "name": "PREFIX/share/ws/current",
           "type": "relative symbolic link",
-          "description": "指向完整releases/<slot>的当前安装版本；升级通过原子替换该链接生效。"
+          "description": "指向releases/<VERSION>的当前安装版本；版本入口再指向完整隐藏快照，更新通过原子替换链接生效。"
         },
         {
-          "name": "release/.install-manifest.json.ws_version",
+          "name": "PREFIX/share/ws/releases/<VERSION>",
+          "type": "relative symbolic link",
+          "description": "面向用户的版本路径，不拼接平台或哈希；相对指向../.builds/<digest>中的不可变快照，同版本重装可原子更新此链接。"
+        },
+        {
+          "name": "releases/<VERSION>/.install-manifest.json.ws_version",
           "type": "string",
-          "description": "发布槽中的WS版本，与安装时根VERSION、二进制和构建信息一致。"
+          "description": "版本入口所指快照的WS版本，与安装时根VERSION、二进制和构建信息一致；同一清单保留平台及内容身份。"
         },
         {
           "name": "exit_code",
@@ -253,7 +258,7 @@
         },
         {
           "code": "安装路径冲突",
-          "description": "现有入口、安装根、发布槽或链接不属于可安全更新的受管理安装；拒绝覆盖未知内容。"
+          "description": "现有入口、安装根、版本链接或快照不属于可安全更新的受管理安装；拒绝覆盖未知内容。"
         },
         {
           "code": "文件系统错误",
@@ -262,7 +267,7 @@
       ],
       "notes": [
         "默认安装目录独立于项目源码/build，后续make clean不删除默认安装；自定义PREFIX的存放位置由调用方选择。",
-        "升级不会自动重启已有业务进程，也不是运行中代码热更新；旧发布槽保留，不在本接口中自动回收。",
+        "升级不会自动重启已有业务进程，也不是运行中代码热更新；旧快照继续保留。此前受管理的长目录名安装保持兼容，不在本接口中自动删除。",
         "本接口不安装或发布VSCode插件，也不修改PATH或用户的shell启动文件。"
       ],
       "examples": [
@@ -453,9 +458,9 @@
       "description": [
         "默认make clean在没有显式BUILD覆盖时执行全项目清理；命令行或环境显式设置BUILD时，只清理项目ROOT/build树内的精确目录，不追加平台。make clean-current只清当前选中的BUILD，默认本机平台目录。make clean-all忽略BUILD选择，总是执行全项目清理。",
         "全项目清理删除完整ROOT/build，包含旧未分平台布局、所有平台、sanitizer、共享WS/Lua examples、其中的报告、VSIX和原生发布包；还删除clib/<library>/build和clib/<library>/build-*独立库构建目录。",
-        "仓库内.ws-build/.ws-test/.ws-gen/.ws-run缓存只有具备与对应项目根匹配的正规.ws-build-root标记时才删除。同名无标记、无效标记或不匹配目录保留；不会仅凭目录名推断所有内容都是缓存。",
+        "仓库内.ws-build/.ws-test/.ws-gen/.ws-run缓存只有具备与对应项目根匹配的正规.ws-build-root标记时才删除。默认重启缓存project/.ws-restart/<definition>逐叶检查同样标记且必须精确匹配project；未知/错误marker和符号链接保留。只有曾清除登记叶缓存且最终为空的.ws-restart父目录才被移除，不凭父目录名称删除未知内容。",
         "Python __pycache__只删除该目录直接包含的.pyc文件，并在目录为空时删除。未知文件和子目录保留，不泛化为删除全部ignored文件。",
-        "language/sdk、stubs、docs/api与docs/language的HTML/data/assets及所有源码保留，包括ws gen生成的业务源码和未跟踪的新扩展源文件。任意用户--out/--report-dir目录和临时文件不会被猜测扫描删除；已位于上述明确生成目录内的内容仍随目录清理。",
+        "language/sdk、stubs、docs/api与docs/language的HTML/data/assets及所有源码保留，包括ws gen生成的业务源码和未跟踪的新扩展源文件。任意用户--out/--report-dir目录和临时文件不会被猜测扫描删除；已位于上述明确生成目录内的内容仍随目录清理。 自定义restart_sources.build_root也不自动扫描清除，除非它位于上述ROOT/build标准生成树中。",
         "符号链接目标不被递归跟随删除。真实文件系统删除错误报告并返回非零，不静默ignore_errors；清理不是跨目录事务，已经删除的生成物不会自动恢复。"
       ],
       "params": [
@@ -505,13 +510,14 @@
       "notes": [
         "这是有明确目录和缓存所有权边界的生成物清理，不是git clean；.gitignore本身不授予删除未知文件的权限。",
         "ROOT/build是标准生成目录，全项目清理会移除其中的所有平台和共享文本产物；需要保留的报告应另行保存。",
-        "容器镜像、VM及容器引擎缓存属于用户环境，不在项目clean范围内。"
+        "容器镜像、VM及容器引擎缓存属于用户环境，不在项目clean范围内。",
+        "重启默认缓存的标记必须为WS-BUILD-ROOT 1加真实project_root，与其项目目录精确匹配；清理生成缓存不会撤销进程已经捕获的loader版本，但在运行中清理与后台重新构建同时发生不构成事务。"
       ]
     },
     {
       "id": "cli-run",
       "name": "ws",
-      "signature": "ws [--mod SYSTEM_MODULE ...] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
+      "signature": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
       "category": "命令行",
       "summary": "运行单worker、多独立VM的框架进程，可按需启动内置系统module。",
       "description": [
@@ -520,10 +526,12 @@
         "生产配置文件自身的文件名或 realpath 后的真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
         "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 .test.ws/.test.lua 及旧 _test.ws/_test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。",
         "配置路径也拒绝.gen.ws/.gen.lua，require以.test或.gen结尾的保留角色名在查询缓存/preload前拒绝。生成工具只通过ws gen运行。",
-        "--mod只选择内置系统catalog中的module，不是任意源码路径、require名或目录module别名；首版仅telnet_debug（等价ws.telnet_debug）。默认不启动，显式请求后使用该系统module默认启动参数。",
-        "启动前先验证全部--mod名称，别名及重复项按同一单例处理，只执行一次init。系统module来自当前二进制旁../modules/ws/telnet_debug/current的真实部署代，与业务module_paths.ws覆盖隔离，不是嵌入二进制的WS源码。",
+        "--mod只选择内置系统catalog中的module，不是任意源码路径、require名或目录module别名；接受telnet_debug、http_debug、http_server及对应ws.全名。默认不启动，显式请求后使用该系统module默认启动参数。",
+        "启动前先验证全部--mod名称，别名及重复项去重，只为每个请求名称启动一次；http_server为多例定义，此处仍只启动一个实例。系统module来自当前二进制旁../modules/ws/<系统目录>/current的真实部署代，与业务module_paths.ws覆盖隔离，不是嵌入二进制的WS源码。",
         "无CONFIG时使用内存中的空业务定义和启动列表；配置基目录为调用cwd，不捕获cwd为业务源码根。日志配置等相对配置路径与默认execfile根据此定位，系统module单独捕获自己的真实构建代。",
-        "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。"
+        "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。",
+        "CONFIG.conf_files先于CLI --conf预载，所有接受在module VM创建前完成；后接受的文件同名段整段优先。预载即注册open/close，不保留业务File或启动watch；需要持续更新时由业务File:reload/watch重新管理。",
+        "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -547,7 +555,14 @@
           "type": "string（可重复）",
           "required": false,
           "default": "不加载系统module",
-          "description": "启动内置系统module，首版只接受telnet_debug或ws.telnet_debug。总计最多128项；用于默认参数启动，定制终端args请在应用managed任务内module.load。"
+          "description": "启动内置系统module，接受telnet_debug、http_debug、http_server或对应ws.全名。总计最多128项；只使用默认参数。定制参数请在managed任务内module.load；HTTP基础组件ws.http无需--mod。"
+        },
+        {
+          "name": "--conf FILE",
+          "type": "string（可重复）",
+          "required": false,
+          "default": "不追加预载文件",
+          "description": "最多128个配置数据路径，在CONFIG.conf_files之后按CLI出现顺序接受至全局缓存，模块创建前完成。相对CONFIG真实目录；无CONFIG时cwd。扩展名选择YAML/INI，失败启动非零，不自动watch；仍需CONFIG或至少一个--mod。"
         }
       ],
       "returns": [
@@ -592,11 +607,15 @@
         },
         {
           "code": "SYSTEM_MODULE_NOT_BUILT",
-          "description": "二进制相邻的真实系统module构建代缺失或无效；部署需保留modules/ws/telnet_debug/current及其代目录。"
+          "description": "二进制相邻的真实系统module构建代缺失或无效；部署需保留对应modules/ws/<系统目录>/current及其代目录。"
         },
         {
           "code": "SYSTEM_MODULE_NAME_RESERVED",
           "description": "运行配置modules试图声明telnet_debug或ws.telnet_debug等保留系统名称，拒绝业务冒名。"
+        },
+        {
+          "code": "--conf参数错误 / INVALID_CONFIG / CONF_*",
+          "description": "缺少参数或CLI超过128项为参数错误2；根列表不为plain稠密数组、无效路径或读取/解析/缓存失败使运行启动失败（1），不启动module。"
         }
       ],
       "notes": [
@@ -614,7 +633,17 @@
         {
           "title": "独立管理终端或随应用启动",
           "language": "sh",
-          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 或随应用配置启动：\n\"$WS\" --mod telnet_debug examples/demo/runtime.ws"
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --mod telnet_debug\n# 无覆盖时，另一终端连接：telnet 127.0.0.1 32323\n# 或随应用配置启动：\n\"$WS\" --mod telnet_debug examples/demo/runtime.ws"
+        },
+        {
+          "title": "独立Web调试后台",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --mod http_debug\n# 默认浏览器地址 http://127.0.0.1:32324；统计默认关闭。"
+        },
+        {
+          "title": "先预载全局段再启动Telnet（可重复--conf）",
+          "language": "sh",
+          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --conf app.ini --conf local.yaml --mod telnet_debug\n# 有CONFIG时：先CONFIG.conf_files，再按--conf顺序覆盖整段。"
         }
       ],
       "source": "src/main.c"
@@ -713,16 +742,18 @@
     {
       "id": "config-root",
       "name": "runtime 配置",
-      "signature": "return { source_root, modules, start, shared?, call_timeout_ms?, max_instances? }",
+      "signature": "return {source_root,modules,start,shared?,restart_sources?,conf_files?,call_timeout_ms?,max_instances?}",
       "category": "启动配置",
       "summary": "定义源码根、模块集合、启动列表和进程级共享数据。",
       "description": [
         "配置文件必须返回table，运行于受信任控制state；.ws由隔离编译器的ws-config-0.1单文件profile编译，.lua为文本兼容。编译期不执行导入，标准库和宽松Lua类型边界保留，宏禁用。业务 VM 中没有原版 io、os、package、debug、load、loadfile、dofile 等装载入口。",
-        "source_root 相对配置文件真实路径所在目录解释；最终使用 realpath。配置只在本次进程启动时解析，没有动态重读或覆盖所有实例的配置 API。",
+        "source_root相对配置文件真实目录解释；保存受信的原选择路径以便重启刷新，每次实例loader固定实际物理捕获。配置仅在进程启动解析；不因重启重读配置、改写原startup_args或刷新其它实例。",
         "生产配置的 require/loadfile/dofile 正常文件加载入口同样禁止请求路径或真实路径的文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾；配置 require ws.test 在读取 package.loaded/package.preload 前拒绝。",
         "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。",
         "module_paths提供C/WS目录module根；按需使用module.load等待READY。显式定义可native_library替代entry_script，动态库不是普通require共享函数。",
-        "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。"
+        "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。",
+        "restart_sources按定义名显式授权重启时读取/编译原WS项目；缺省只刷新原source_root或目录module的catalog/current中最新已发布代。来源映射和产物manifest中的原始路径只用于显示/身份校验，不授予重新访问源码的权限。",
+        "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -780,6 +811,20 @@
           "required": false,
           "default": "配置文件真实路径所在目录；无配置启动时为调用cwd",
           "description": "仅供可选admin.exec_file读取文件的已有目录；相对配置目录解析，真实文件路径必须留在该根内。单行/多行admin.exec直接提交源码不需要设置此字段，也不需要开启统计。"
+        },
+        {
+          "name": "restart_sources",
+          "type": "table<string,RestartSourceOptions>|nil",
+          "required": false,
+          "default": "{}（不自动编译源码，只刷新已配置发布来源）",
+          "description": "最多128个定义名到可信project_root/build_root的映射；定义名不含#，同定义各实例可用但只重启指定目标。仅普通WS entry_script（包括module.load目录WS的main.ws）适用；拒系统catalog保留名、c.前缀及已知native_library定义。不能通过HTTP/load选项变更，详见RestartSourceOptions。"
+        },
+        {
+          "name": "conf_files",
+          "type": "string[]|nil",
+          "required": false,
+          "default": "{}",
+          "description": "plain稠密文件路径数组，最多128项，非空无NUL且小于平台PATH_MAX。任何module VM创建前按顺序使用注册conf.open/close预载全局段；随后处理CLI --conf。相对CONFIG真实目录，无CONFIG时cwd。失败使启动失败，不自动watch，版本/段优先级遵守全局缓存规则。"
         }
       ],
       "returns": [
@@ -838,7 +883,8 @@
       "summary": "定义一个 module 的入口、实例模式、预算和路由。",
       "description": [
         "单例直接使用定义名，多例使用 definition#正整数。每个具名实例拥有独立 Lua state、对象和 MQ；同定义实例不共享 Lua 表或闭包。",
-        "定义描述一次解析；新实例捕获当时的源码。已有实例停止/监督重建时使用自身封存的源码和启动参数，不读后来未发布的磁盘修改。"
+        "定义仅在进程启动解析，实例保留各自原startup_args。手动/自动重启重新准备新来源：有restart_sources则严格编译原WS入口，无则刷新保存发布选择路径；原READY在后台准备期间继续服务，失败保留旧VM。切换成功新VM重新初始化，不保留旧Lua堆。",
+        "可选shutdown回调在旧VM中执行；新实例init必须等旧回调返回或超时、旧任务取消、Lua VM与原生资源关闭全部完成后才开始。关闭异常有独立shutdown_error并写入框架日志，按强制关闭后继续启动的策略处理，不伪装成保状态热更新。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -875,7 +921,7 @@
           "type": "plain data",
           "required": false,
           "default": "{}",
-          "description": "作为一个参数传给 init。使用跨 VM 数据编码；multi spawn 可用 options.args 覆盖。当前 start 数组项不支持 args 覆盖。"
+          "description": "作为一个参数传给 init。使用跨 VM 数据编码；multi spawn 可用 options.args 覆盖。当前 start 数组项不支持 args 覆盖。 框架保存每个实例实际使用的编码快照，手动/自动重启复用，不读取业务后来对Lua参数表的修改。"
         },
         {
           "name": "mq_capacity",
@@ -917,7 +963,7 @@
           "type": "boolean",
           "required": false,
           "default": "false",
-          "description": "首轮只允许单例启用；启动任务/显式 module.fail 等致命失败后监督重建 VM。普通处理器错误默认只使该任务失败。"
+          "description": "首轮只允许单例启用；启动任务/显式 module.fail 等致命失败后监督重建 VM。普通处理器错误默认只使该任务失败。 仍遵守退避/次数，每次恢复准备新来源，与手动重启使用相同候选边界。"
         },
         {
           "name": "restart",
@@ -932,6 +978,20 @@
           "required": false,
           "default": "mode=push, strategy=round_robin",
           "description": "push 策略或 pull 模式；详见 RoutingPolicy。"
+        },
+        {
+          "name": "shutdown_export",
+          "type": "string",
+          "required": false,
+          "default": "shutdown",
+          "description": "入口plain导出表中可选关闭回调的函数名；存在时必须是函数。正常module.stop/restart在旧VM执行该回调，参数为stop或restart。C module继续使用原生destroy，不增加新的C ABI。"
+        },
+        {
+          "name": "shutdown_timeout_ms",
+          "type": "integer 1..60000",
+          "required": false,
+          "default": "5000",
+          "description": "关闭回调的等待预算，单位毫秒；可yield并调用其它实例。超时记录SHUTDOWN_TIMEOUT并强制关闭旧VM，完成资源释放后仍按原请求停止或启动新VM。该预算不能中断阻塞的原生C调用或Lua finalizer。"
         }
       ],
       "returns": [],
@@ -1027,8 +1087,9 @@
       "category": "启动配置",
       "summary": "为单例 auto_restart 设置指数退避与累计尝试上限。",
       "description": [
-        "监督状态存放在被监督 VM 外。重建保留实例名称、封存源码与启动参数，换新 Incarnation；不恢复旧 Lua 堆、请求栈或私有内存状态。共享数据保留最后成功发布值。",
-        "人工 stop 会取消等待中的自动重启；普通已绑定 RPC 不随重建自动改投新 VM。"
+        "监督状态和原实例startup_args存放在VM外，保留名称/编号并创建新incarnation。每次自动重启同样准备新来源：有restart_sources则编译原WS入口，没有则刷新原source_root/catalog的最新发布代；不再固定使用最初loader源码。Lua堆、请求栈和内存状态不恢复，共享数据保留最后发布值。",
+        "自动准备仍遵守退避与累计尝试上限，每Runtime最多一个后台准备任务；prepare/启动失败写入restart_error，并按既有监督策略继续或达到RESTART_LIMIT。手动restart可在运行时直接接纳并重置累计计数。",
+        "人工stop取消自动退避和未提交准备，立即清除restart_pending并记录RESTART_CANCELLED；正在编译的后台任务只丢弃结果，不能强制终止。旧RPC/MQ不会重放或改投新VM。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1077,6 +1138,66 @@
         }
       ],
       "source": "src/runtime.c"
+    },
+    {
+      "id": "config-restart-sources",
+      "name": "RestartSourceOptions",
+      "signature": "restart_sources[definition_name] = {project_root,build_root?}",
+      "category": "启动配置",
+      "summary": "显式授权指定WS定义在手动/自动重启时严格编译原始项目。",
+      "status": "implemented",
+      "language": "WS",
+      "source": "src/runtime.c",
+      "description": [
+        "仅由可信启动配置登记，最多128项；key是定义名而不是具体#id，字段只接受project_root/build_root。既可对应modules中声明的普通WS定义，也可预登记module.load创建的普通WS目录定义；系统catalog保留module、c.前缀和已知native入口拒绝，避免借源码配置替换可信角色或C动态库。",
+        "entry沿用已登记entry_script，必须为普通.ws（目录WS module为main.ws）；不接受声明、测试、生成或任意浏览器提供的入口。编译采用server生产profile与原package.wd/module/public边界，不执行源码入口或生成指令，不读取其它VM状态，不继承管理调用方权限。",
+        "路径在启动时相对配置文件真实目录固定为绝对选择路径，重启后台准备时才解析project_root真实目录并检查存在；来源不可用通过restart_error报告。build_root是独立重启缓存，不能覆盖共享生产output或与项目输入冲突。缺省project_root/.ws-restart/<definition_name>；编译器按正规.ws-build-root所有权管理输出，不覆盖未知非空目录。",
+        "后台严格检查/编译及捕获成功后，按编译报告的build_id固定.ws-generations/<id>，而非再跟随可能变化的current。候选准备失败保留仍在运行的旧VM；成功才在安全边界切换。配置不表示完整状态保持热更新，也不使源码修改后自动无请求更新。",
+        "manifest/wsmap中的source_root、显示路径、源文本和哈希只用于来源/完整性，不自动授予文件访问或写入权限。HTTP及Telnet重启命令只能指定已有精确实例，不能传project_root/build_root扩大范围。",
+        "后台按真实路径检查缓存冲突：不同定义不得共用同一真实build_root；build_root不得等于或包含本Runtime初始source_root及各Definition.source_root，避免把已有发布current/代目录置于编译输出根内，缓存也不能位于内置系统catalog内部或包含该目录，尚未加载的系统包同样受保护。上述冲突以RESTART_CACHE_CONFLICT写入restart_error并保留旧VM；不可解析的缓存路径或末级符号链接以RESTART_CACHE_PATH报告。项目输入/输出所有权冲突另由编译器检查，不修改配置或发布来源。"
+      ],
+      "params": [
+        {
+          "name": "project_root",
+          "type": "string",
+          "required": true,
+          "description": "原WS项目根的非空路径，绝对或相对配置目录；配置时保存绝对选择路径，后台重启时realpath并要求现存目录。原entry保持项目相对身份，编译器继续限制文件数、字节和归属。"
+        },
+        {
+          "name": "build_root",
+          "type": "string|nil",
+          "required": false,
+          "default": "project_root/.ws-restart/<definition_name>",
+          "description": "独立编译输出根，绝对路径或相对配置目录。不同定义不能共用同一真实根；不能等于/包含进程初始source_root或Definition.source_root，不能位于内置系统catalog内部或包含其目录；项目输入/输出冲突仍受编译器检查。路径不可解析/末级符号链接写RESTART_CACHE_PATH，隔离冲突写RESTART_CACHE_CONFLICT，不覆盖共享发布output；候选按报告ID固定代，自定义路径不因此取得删除授权。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "INVALID_RESTART_SOURCE / Lua参数错误",
+          "description": "超过128项、非法定义名/类型、未知字段、空/缺少project_root、空build_root、路径过长或系统/C/native目标配置拒绝启动；运行时目录不存在在后台prepare失败后报告。"
+        },
+        {
+          "code": "restart_error / COMPILER_* / SOURCE_* / IMPORT_NOT_ALLOWED",
+          "description": "运行中的准备失败以module.status/admin.status的有界restart_error报告；严格类型/归属、源文件变化、编译资源或输出所有权失败不会先关闭旧READY实例。"
+        },
+        {
+          "code": "restart_error / RESTART_CACHE_CONFLICT / RESTART_CACHE_PATH",
+          "description": "后台发现缓存真实根与其它定义、初始发布来源或可信系统catalog冲突，以RESTART_CACHE_CONFLICT报告；不可解析或末级符号链接以RESTART_CACHE_PATH报告。准备失败保留旧VM；项目输入/输出冲突继续由编译器检查。"
+        }
+      ],
+      "notes": [
+        "项目编译的现有预算包括最多1024个输入、每文件4MiB、总源32MiB、编译器Lua堆128MiB与Lua阶段10s期限；这不是文件I/O或原生分配的完整进程级资源沙箱。",
+        "没有映射时仍支持重启刷新最新已发布Lua/WS代；C动态库保持进程驻留，只重建原生实例，不重载.so/.dylib。",
+        "全项目make clean只清仓库内默认.ws-restart/<definition>中marker精确匹配项目根的已登记缓存；未知/错误marker/符号链接保留。自定义build_root不自动扫描删除，除非本来位于项目ROOT/build标准生成树。"
+      ],
+      "examples": [
+        {
+          "title": "可信WS运行配置：业务先显式构建，后续重启重新编译原源码",
+          "language": "ws",
+          "code": "return {\n source_root=\"../../build/examples/demo/current\",\n restart_sources={room={project_root=\"modules\",build_root=\"../../build/restart/room\"}},\n modules={room={entry_script=\"room/main.ws\",instance_mode=\"multiple\",startup_args={region=\"east\"}}},\n start={{name=\"room\",id=17}},\n}\n-- 路径相对本runtime.ws；module.restart(\"room#17\")只更新该实例，复用其原args。"
+        }
+      ]
     },
     {
       "id": "config-shared",

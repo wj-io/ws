@@ -90,10 +90,13 @@ static void native_resolve_config_library(lua_State *L, Runtime *rt,
 typedef struct SystemBuiltin {
     const char *alias, *name, *directory;
     enum SystemRole role;
+    bool multiple;
 } SystemBuiltin;
 
 static const SystemBuiltin system_builtins[] = {
-    {"telnet_debug", "ws.telnet_debug", "telnet_debug", SYSTEM_TELNET_DEBUG}
+    {"telnet_debug", "ws.telnet_debug", "telnet_debug", SYSTEM_TELNET_DEBUG, false},
+    {"http_server", "ws.http_server", "http_server", SYSTEM_HTTP_SERVER, true},
+    {"http_debug", "ws.http_debug", "http_debug", SYSTEM_HTTP_DEBUG, false}
 };
 
 static const SystemBuiltin *system_builtin(const char *name) {
@@ -120,7 +123,7 @@ static void system_validate_startup(lua_State *L, Runtime *rt) {
  * is linked only after every allocation succeeds, so its role cannot survive
  * a rejected or incomplete trusted-origin resolution. */
 static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
-                                     const WsPayload *arguments, bool restart,
+                                     const WsPayload *arguments, bool restart, const char *shutdown_export, uint64_t shutdown_timeout,
                                      char *error, size_t error_cap) {
     Definition *existing = find_definition(rt, builtin->name);
     if (existing) {
@@ -135,12 +138,12 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
         length >= (int)sizeof folder || !realpath(folder, resolved) || !native_below(root, resolved) ||
         (length = snprintf(folder, sizeof folder, "%s/current", resolved)) < 0 ||
         length >= (int)sizeof folder || !realpath(folder, entry) || !native_below(resolved, entry)) {
-        copy_error(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: ws.telnet_debug");
+        snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s", builtin->name);
         return NULL;
     }
     struct stat status;
     if (stat(entry, &status) || !S_ISDIR(status.st_mode)) {
-        copy_error(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: ws.telnet_debug");
+        snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s", builtin->name);
         return NULL;
     }
     Definition *d = calloc(1, sizeof *d);
@@ -148,14 +151,17 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
         d->name = strdup(builtin->name);
         d->startup = strdup("init");
         d->dispatch = strdup("dispatch");
+        d->shutdown = strdup(shutdown_export);
         d->source_root = strdup(entry);
+        d->source_locator = strdup(builtin->directory);
+        d->source_boundary = strdup(rt->system_ws_root);
         d->entry = strdup("main.ws");
     }
-    if (!d || !d->name || !d->startup || !d->dispatch || !d->source_root || !d->entry ||
+    if (!d || !d->name || !d->startup || !d->dispatch || !d->shutdown || !d->source_root || !d->source_locator || !d->source_boundary || !d->entry ||
         !payload_copy(&d->startup_args, arguments)) {
         if (d) {
-            free(d->name); free(d->startup); free(d->dispatch);
-            free(d->source_root); free(d->entry);
+            free(d->name); free(d->startup); free(d->dispatch); free(d->shutdown);
+            free(d->source_root); free(d->entry); free(d->source_locator); free(d->source_boundary);
             ws_payload_clear(&d->startup_args);
             free(d);
         }
@@ -164,12 +170,19 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
     }
     d->extension = true;
     d->system_role = builtin->role;
+    d->shutdown_timeout=shutdown_timeout;
+    d->multiple = builtin->multiple;
     d->auto_restart = restart;
     d->mq_capacity = 128;
     d->mq_bytes = 1024 * 1024;
     d->max_active = 64;
     d->max_sessions = 128;
     d->max_payload = 65536;
+    if (builtin->role == SYSTEM_HTTP_SERVER || builtin->role == SYSTEM_HTTP_DEBUG) {
+        d->mq_bytes = 16 * 1024 * 1024;
+        d->max_active = 128;
+        d->max_payload = 2 * 1024 * 1024;
+    }
     d->next_number = 1;
     d->restart_delay = 20;
     d->restart_max_delay = 1000;
@@ -190,7 +203,7 @@ static void system_prepare_startup(lua_State *L, Runtime *rt) {
             int encoded = ws_payload_encode(L, -1, 1, 65536, &arguments, error, sizeof error);
             lua_pop(L, 1);
             if (!encoded) luaL_error(L, "%s", error);
-            d = system_definition(rt, builtin, &arguments, false, error, sizeof error);
+            d = system_definition(rt, builtin, &arguments, false, "shutdown", 5000, error, sizeof error);
             ws_payload_clear(&arguments);
             if (!d) luaL_error(L, "%s", error);
         }
@@ -202,6 +215,10 @@ static void system_prepare_startup(lua_State *L, Runtime *rt) {
 static void system_start_modules(lua_State *L, Runtime *rt) {
     for (size_t i = 0; i < rt->options.startup_module_count; ++i) {
         const SystemBuiltin *builtin = system_builtin(rt->options.startup_modules[i]);
+        bool duplicate = false;
+        for (size_t j = 0; j < i; ++j)
+            if (system_builtin(rt->options.startup_modules[j]) == builtin) duplicate = true;
+        if (duplicate) continue;
         Definition *d = find_definition(rt, builtin->name);
         char error[512];
         /* create_instance reuses the canonical singleton, including aliases
@@ -261,7 +278,7 @@ static int native_load_continue(lua_State *L, int status,
 }
 static void native_load_option_unknown(lua_State *L, int options) {
     static const char *allowed[] = {"instance_mode", "id",         "args",
-                                    "auto_restart",  "timeout_ms", NULL};
+                                    "auto_restart",  "timeout_ms", "shutdown_export", "shutdown_timeout_ms", NULL};
     lua_pushnil(L);
     while (lua_next(L, options)) {
         if (lua_type(L, -2) != LUA_TSTRING)
@@ -278,7 +295,7 @@ static void native_load_option_unknown(lua_State *L, int options) {
         lua_pop(L, 1);
     }
 }
-static int api_load(lua_State *L) {
+static int api_load_impl(lua_State *L) {
     Module *caller = api_module(L);
     test_wait_guard(L, caller);
     Task *task = api_task(L, caller);
@@ -286,7 +303,9 @@ static int api_load(lua_State *L) {
         return luaL_error(L, "NOT_YIELDABLE: module.load");
     if (caller->state == M_QUIESCING || caller->fatal)
         return luaL_error(L, "MODULE_STOPPING");
-    const char *name = checked_name(L, 1);
+    const char *requested = checked_name(L, 1);
+    const SystemBuiltin *builtin = system_builtin(requested);
+    const char *name = builtin ? builtin->name : requested;
     bool is_c = !strncmp(name, "c.", 2), is_ws = !strncmp(name, "ws.", 3);
     const char *base = name + (is_c ? 2 : is_ws ? 3 : 0);
     if ((!is_c && !is_ws) || !*base || *base == '.' ||
@@ -336,10 +355,29 @@ static int api_load(lua_State *L) {
     if (timeout <= 0 || timeout > 3600000)
         return luaL_error(L, "INVALID_LOAD_OPTIONS: timeout_ms");
     lua_pop(L, 1);
+    char shutdown_export[128]="shutdown";
+    bool shutdown_name_given=false,shutdown_timeout_given=false;
+    uint64_t shutdown_timeout=5000;
+    lua_getfield(L,2,"shutdown_export");
+    if (!lua_isnil(L,-1)) {
+        size_t n;luaL_checktype(L,-1,LUA_TSTRING);const char *value=lua_tolstring(L,-1,&n);
+        if (!n||n>=sizeof shutdown_export||memchr(value,0,n)) return luaL_error(L,"INVALID_LOAD_OPTIONS: shutdown_export");
+        memcpy(shutdown_export,value,n+1);shutdown_name_given=true;
+    }
+    lua_pop(L,1);
+    lua_getfield(L,2,"shutdown_timeout_ms");
+    if (!lua_isnil(L,-1)) {
+        lua_Integer n=luaL_checkinteger(L,-1);
+        if (n<1||n>60000) return luaL_error(L,"INVALID_LOAD_OPTIONS: shutdown_timeout_ms");
+        shutdown_timeout=(uint64_t)n;shutdown_timeout_given=true;
+    }
+    lua_pop(L,1);
     Definition *d = find_definition(caller->rt, name);
-    const SystemBuiltin *builtin = system_builtin(name);
-    if (builtin && multiple)
-        return luaL_error(L, "SYSTEM_MODULE_MODE_CONFLICT: singleton required");
+    if (builtin) {
+        if (mode_given && multiple != builtin->multiple)
+            return luaL_error(L, "SYSTEM_MODULE_MODE_CONFLICT");
+        multiple = builtin->multiple;
+    }
     if (d) {
         if (builtin && d->system_role != builtin->role)
             return luaL_error(L, "MODULE_NAME_CONFLICT");
@@ -350,6 +388,9 @@ static int api_load(lua_State *L) {
         multiple = d->multiple;
         if (restart_given && restart != d->auto_restart)
             return luaL_error(L, "MODULE_MODE_CONFLICT");
+        if ((shutdown_name_given && strcmp(shutdown_export,d->shutdown?d->shutdown:"shutdown")) ||
+            (shutdown_timeout_given && shutdown_timeout!=(d->shutdown_timeout?d->shutdown_timeout:5000)))
+            return luaL_error(L,"MODULE_MODE_CONFLICT: shutdown options");
     }
     if (id && !multiple)
         return luaL_error(L, "SINGLETON_INSTANCE_NUMBER");
@@ -381,7 +422,7 @@ static int api_load(lua_State *L) {
         return luaL_error(L, "MODULE_STOPPING");
     }
     if (!d && builtin) {
-        d = system_definition(caller->rt, builtin, &arguments, restart, error, sizeof error);
+        d = system_definition(caller->rt, builtin, &arguments, restart, shutdown_export, shutdown_timeout, error, sizeof error);
         if (!d) {
             ws_payload_clear(&arguments);
             return luaL_error(L, "%s", error);
@@ -428,6 +469,8 @@ static int api_load(lua_State *L) {
         d->name = strdup(name);
         d->startup = strdup("init");
         d->dispatch = strdup("dispatch");
+        d->shutdown = strdup(shutdown_export);
+        d->shutdown_timeout=shutdown_timeout;
         if (is_c) {
             d->native_library = strdup(entry);
             /* A system-only Runtime has no business capture. Native catalog
@@ -436,18 +479,23 @@ static int api_load(lua_State *L) {
             if (!caller->rt->source_root[0]) d->source_root = strdup(resolved);
         } else {
             d->source_root = strdup(entry);
+            d->source_locator = strdup(base);
+            d->source_boundary = strdup(configured);
             d->entry = strdup("main.ws");
         }
-        if (!d->name || !d->startup || !d->dispatch ||
+        if (!d->name || !d->startup || !d->dispatch || !d->shutdown ||
             (is_c ? (!d->native_library || (!caller->rt->source_root[0] && !d->source_root)) :
-                    (!d->source_root || !d->entry)) ||
+                    (!d->source_root || !d->source_locator || !d->source_boundary || !d->entry)) ||
             !payload_copy(&d->startup_args, &arguments)) {
             free(d->name);
             free(d->startup);
             free(d->dispatch);
+            free(d->shutdown);
             free(d->native_library);
             free(d->entry);
             free(d->source_root);
+            free(d->source_locator);
+            free(d->source_boundary);
             free(d);
             ws_payload_clear(&arguments);
             return luaL_error(L, "OUT_OF_MEMORY");
@@ -501,4 +549,55 @@ static int api_load(lua_State *L) {
     task->state = T_LOAD;
     lua_settop(L, 0);
     return lua_yieldk(L, 0, 0, native_load_continue);
+}
+
+/* Only stable error categories are logged: diagnostics may contain caller
+ * option keys, source text or secrets. The original Lua error is preserved. */
+static const char *load_error_code(lua_State *L, int status) {
+    if (status == LUA_ERRMEM) return "OUT_OF_MEMORY";
+    if (lua_type(L,-1) != LUA_TSTRING) return "MODULE_LOAD_FAILED";
+    const char *error = lua_tostring(L,-1);
+    static const char *codes[] = {
+        "INVALID_EXTENSION_NAME", "INVALID_LOAD_OPTIONS", "INVALID_MODULE_NAME",
+        "INVALID_INSTANCE_NUMBER", "SYSTEM_MODULE_MODE_CONFLICT", "MODULE_NAME_CONFLICT",
+        "MODULE_MODE_CONFLICT", "SINGLETON_INSTANCE_NUMBER", "SYSTEM_MODULE_NOT_BUILT",
+        "EXTENSION_NOT_FOUND", "EXTENSION_NOT_BUILT", "INSTANCE_RESERVED",
+        "MODULE_DEPENDENCY_CYCLE", "MODULE_START_FAILED", "MODULE_STOPPING",
+        "PREPARE_EFFECT_FORBIDDEN", "NOT_YIELDABLE", "NO_MANAGED_TASK",
+        "TEST_MICRO_ASYNC", "TEST_PREDICATE_YIELD", "OUT_OF_MEMORY", "TIMEOUT", NULL
+    };
+    for (const char **code=codes; *code; ++code)
+        if (strstr(error,*code)) return *code;
+    return "MODULE_LOAD_FAILED";
+}
+
+static int load_logged_result(lua_State *L, int status, lua_KContext context) {
+    (void)context;
+    if (status == LUA_OK || status == LUA_YIELD) return 1;
+    Module *caller = lua_touserdata(L,lua_upvalueindex(1));
+    if (caller) {
+        const char *target = "<invalid>";
+        if (lua_type(L,1) == LUA_TSTRING) {
+            size_t length;
+            const char *requested = lua_tolstring(L,1,&length);
+            if (length && length <= 80 && !memchr(requested,0,length) && valid_definition_name(requested)) {
+                const SystemBuiltin *builtin = system_builtin(requested);
+                target = builtin ? builtin->name : requested;
+            }
+        }
+        Task *task = *(Task **)lua_getextraspace(L);
+        load_request_error(caller,target,load_error_code(L,status),
+                           task && task->module == caller ? task->id : 0);
+    }
+    return lua_error(L);
+}
+
+static int api_load(lua_State *L) {
+    /* Keep the two original arguments rooted across the yieldable protected
+     * call. Its single result/error is the only value returned to business. */
+    lua_settop(L,2);
+    lua_pushvalue(L,lua_upvalueindex(2));
+    lua_pushvalue(L,1); lua_pushvalue(L,2);
+    int status = lua_pcallk(L,2,1,0,0,load_logged_result);
+    return load_logged_result(L,status,0);
 }
