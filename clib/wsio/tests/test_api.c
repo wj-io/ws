@@ -23,6 +23,8 @@ int main(int argc, char **argv) {
     assert(api->net_limits_size == sizeof(WsNetLimits) && api->net_address_size == sizeof(WsNetAddress));
     assert(api->net_error_size == sizeof(WsNetError) && api->net_stats_size == sizeof(WsNetStats));
     assert(api->reactor_event_size == sizeof(WsReactorEvent));
+    assert(api->ws_wcp_layout(sizeof(WsWcpConfig),sizeof(WsWcpStats),sizeof(WsWcpFailure)));
+    assert(!api->ws_wcp_layout(sizeof(WsWcpConfig)-1,sizeof(WsWcpStats),sizeof(WsWcpFailure)));
 #define WSIO_FUNCTION(result, name, arguments, call) assert(api->name);
 #define WSIO_VOID(name, arguments, call) assert(api->name);
 #include "wsio/api.def"

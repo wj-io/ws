@@ -7,7 +7,8 @@
     "test": "WsTestApi",
     "net": "WsNetApi",
     "bytebuf": "WsByteBufApi",
-    "admin": "WsAdminApi"
+    "admin": "WsAdminApi",
+    "wcp": "WsWcpApi"
   },
   "owners": {
     "SharedHandle": "WsSharedHandle",
@@ -18,7 +19,9 @@
     "ByteBuf": "WsByteBuf",
     "TcpListener": "WsTcpListener",
     "TcpStream": "WsTcpStream",
-    "UdpSocket": "WsUdpSocket"
+    "UdpSocket": "WsUdpSocket",
+    "WcpListener": "WsWcpListener",
+    "WcpSession": "WsWcpSession"
   },
   "aliases": {
     "WsPlainDataValue": "nil|boolean|number|string|table",
@@ -679,6 +682,64 @@
       "entry": "config-restart-sources",
       "prefix": "",
       "rows": "params"
+    },
+    "WsWcpListener": {
+      "description": "当前VM拥有的WCP监听器。",
+      "fields": {}
+    },
+    "WsWcpSession": {
+      "description": "当前VM拥有的WCP会话。",
+      "fields": {}
+    },
+    "WsWcpOptions": {
+      "entry": "wcp-options",
+      "prefix": "",
+      "rows": "params",
+      "fields": {
+        "mtu": "integer|nil",
+        "max_sessions": "integer|nil",
+        "max_links": "integer|nil",
+        "max_message_bytes": "integer|nil",
+        "send_queue_bytes": "integer|nil",
+        "receive_bytes": "integer|nil",
+        "queue_packets": "integer|nil",
+        "handshake_ms": "integer|nil",
+        "idle_ms": "integer|nil",
+        "keepalive_ms": "integer|nil",
+        "pacing": "boolean|nil",
+        "links": "WsWcpLinkOptions[]|nil"
+      }
+    },
+    "WsWcpLinkOptions": {
+      "entry": "wcp-link-options",
+      "prefix": "",
+      "rows": "params",
+      "fields": {
+        "id": "integer",
+        "policy": "string|nil",
+        "priority": "integer|nil"
+      }
+    },
+    "WsWcpStats": {
+      "entry": "wcp-stats-fields",
+      "prefix": "statistics.",
+      "rows": "returns",
+      "fields": {
+        "state": "string",
+        "sessions": "integer",
+        "links": "integer",
+        "send_bytes": "integer",
+        "receive_bytes": "integer",
+        "pending_accept": "integer",
+        "ready_messages": "integer",
+        "sent_packets": "integer",
+        "retransmits": "integer",
+        "received_packets": "integer",
+        "dropped_packets": "integer",
+        "rto_ms": "integer",
+        "srtt_ms": "integer",
+        "cwnd_bytes": "integer"
+      }
     }
   },
   "functions": {
@@ -3105,6 +3166,264 @@
         ]
       ],
       "documented_signature": "conf.load_section(name, obj) -> true, nil, version | false, error"
+    },
+    "wcp.listen": {
+      "module": "wcp",
+      "entry": "wcp-listen",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ],
+        [
+          "options",
+          "WsWcpOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsWcpListener|nil",
+          "listener"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "wcp.listen(host, port[, options]) -> listener|nil, error"
+    },
+    "wcp.connect": {
+      "module": "wcp",
+      "entry": "wcp-connect",
+      "params": [
+        [
+          "host",
+          "string"
+        ],
+        [
+          "port",
+          "integer"
+        ],
+        [
+          "options",
+          "WsWcpOptions|nil"
+        ],
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsWcpSession|nil",
+          "session"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "wcp.connect(host, port[, options[, timeout_ms]]) -> session|nil, error"
+    },
+    "WcpListener:accept": {
+      "module": "wcp",
+      "entry": "wcp-accept",
+      "params": [
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsWcpSession|nil",
+          "session"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpListener:accept([timeout_ms]) -> session|nil, error"
+    },
+    "WcpSession:send": {
+      "module": "wcp",
+      "entry": "wcp-send",
+      "params": [
+        [
+          "buffer",
+          "WsByteBuf"
+        ],
+        [
+          "link_id",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "accepted"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpSession:send(buffer[, link_id]) -> true|nil, error"
+    },
+    "WcpSession:recv": {
+      "module": "wcp",
+      "entry": "wcp-recv",
+      "params": [
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsByteBuf|nil",
+          "buffer"
+        ],
+        [
+          "string|nil",
+          "error"
+        ],
+        [
+          "integer|nil",
+          "link_id"
+        ]
+      ],
+      "documented_signature": "WcpSession:recv([timeout_ms]) -> buffer|nil, error, link_id|nil"
+    },
+    "WcpSession:reconnect": {
+      "module": "wcp",
+      "entry": "wcp-reconnect",
+      "params": [
+        [
+          "timeout_ms",
+          "integer|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean|nil",
+          "ready"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpSession:reconnect([timeout_ms]) -> true|nil, error"
+    },
+    "WcpListener:local_address": {
+      "module": "wcp",
+      "entry": "wcp-wcplistener-local-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpListener:local_address() -> address|nil, error"
+    },
+    "WcpListener:close": {
+      "module": "wcp",
+      "entry": "wcp-wcplistener-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "closed"
+        ]
+      ],
+      "documented_signature": "WcpListener:close() -> true"
+    },
+    "WcpListener:stats": {
+      "module": "wcp",
+      "entry": "wcp-wcplistener-stats",
+      "params": [],
+      "returns": [
+        [
+          "WsWcpStats|nil",
+          "statistics"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpListener:stats() -> statistics|nil, error"
+    },
+    "WcpSession:local_address": {
+      "module": "wcp",
+      "entry": "wcp-wcpsession-local-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpSession:local_address() -> address|nil, error"
+    },
+    "WcpSession:close": {
+      "module": "wcp",
+      "entry": "wcp-wcpsession-close",
+      "params": [],
+      "returns": [
+        [
+          "boolean",
+          "closed"
+        ]
+      ],
+      "documented_signature": "WcpSession:close() -> true"
+    },
+    "WcpSession:stats": {
+      "module": "wcp",
+      "entry": "wcp-wcpsession-stats",
+      "params": [],
+      "returns": [
+        [
+          "WsWcpStats|nil",
+          "statistics"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpSession:stats() -> statistics|nil, error"
+    },
+    "WcpSession:peer_address": {
+      "module": "wcp",
+      "entry": "wcp-wcpsession-peer-address",
+      "params": [],
+      "returns": [
+        [
+          "WsNetAddress|nil",
+          "address"
+        ],
+        [
+          "string|nil",
+          "error"
+        ]
+      ],
+      "documented_signature": "WcpSession:peer_address() -> address|nil, error"
     }
   }
 }

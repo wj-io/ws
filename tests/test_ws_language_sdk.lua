@@ -12,7 +12,7 @@ local core = require("ws.compiler.core")
 local input = require("ws.compiler.core.input")
 
 local sdk = {}
-local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test", "ws.net", "ws.bytebuf", "ws.admin"}
+local names = {"ws.types", "ws.module", "ws.log", "ws.conf", "ws.shared", "ws.test", "ws.net", "ws.bytebuf", "ws.wcp", "ws.admin"}
 for _, name in ipairs(names) do
    local file = assert(io.open(sdk_root .. "/" .. name:gsub("%.", "/") .. ".wd", "rb"))
    sdk[name] = assert(file:read("*a"))
@@ -55,6 +55,7 @@ local log = require("ws.log")
 local conf = require("ws.conf")
 local shared = require("ws.shared")
 local test = require("ws.test")
+local wcp = require("ws.wcp")
 local net = require("ws.net")
 local bytebuf = require("ws.bytebuf")
 local admin = require("ws.admin")
@@ -68,6 +69,8 @@ function App.init(_: T.WsCodecValue)
    local execution = admin.exec("echo", "return 42", {timeout_ms=1000, memory_limit_bytes=8388608})
    print(execution.ok, execution.output, execution.values)
    admin.log({op="status"})
+   local listener = assert(wcp.listen("127.0.0.1", 0, {mtu=1200, links={{id=1, policy="control"}}})) as T.WsWcpListener
+   listener:close()
    module.sleep(0)
    local native_target = module.load("c.counter", {instance_mode="singleton", args={initial=1}, timeout_ms=1000})
    module.call(native_target, "lua", "get")

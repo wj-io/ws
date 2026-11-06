@@ -4,9 +4,10 @@
 #include "wsio/bytebuf.h"
 #include "wsio/net.h"
 #include "wsio/reactor.h"
+#include "wsio/wcp.h"
 
 #define WS_IO_ABI_V1 1u
-#define WS_IO_VERSION "1.0.0"
+#define WS_IO_VERSION "1.1.0"
 #define WS_IO_CAPABILITY "wsio.core"
 #if defined(_WIN32)
 #define WS_IO_EXPORT __declspec(dllexport)

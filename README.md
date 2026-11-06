@@ -194,6 +194,7 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | 主动消费 | 定义级组 MQ、消费者 credits、暂停/恢复；精确实例 MQ 单独归属，使用本实例 consumer 处理 |
 | 框架扩展 | `modules/c/` 与 `modules/ws/` 分开维护；`module.load` 按需加载并等待初始化；C 动态库使用 WS SDK v1，每实例独立状态，元数据导出 `.wd` 与类型化 RPC 代理 |
 | 静态类库 | `lualib/**/library.json` 显式登记C/WS/Lua实现，编译进单一`ws`，当前VM直接`require`；声明自动进入SDK和VSIX，按VM缓存和按profile装载 |
+| WCP | `ws.wcp` 在当前VM中提供可靠UDP消息、多link及显式重连，使用 `ws.bytebuf`；可丢策略仅单包，示例见 `examples/wcp` |
 | HTTP | `ws.http` 在当前 VM 内提供 HTTP/1.1 服务与函数 handler；`ws.http_server` 是可选的具名 MQ 适配器，需要跨 module 路由时再加载 |
 | 管理后台 | `ws.telnet_debug` 提供 Telnet；`ws.http_debug` 直接使用 `ws.http` 提供离线 React 后台。两者支持 module/log 管理及指定 VM 的 WS 代码执行，资源统计默认关闭 |
 | 网络与缓冲 | macOS kqueue / Linux epoll、TCP/UDP server/client、协程等待；池化 ByteBuf、切片/拼接/MQ 零拷贝、COW 与内存/发送预算 |

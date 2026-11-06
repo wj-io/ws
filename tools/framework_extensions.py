@@ -2,7 +2,7 @@
 
 This namespace is separate from lualib: a pure C capability and a declaration
 alone cannot grant a Lua require factory. Stage one has one implemented host
-adapter, wsio-v1, for ws.net and ws.bytebuf only.
+adapter, wsio-v1, for ws.net, ws.bytebuf and ws.wcp.
 """
 import hashlib
 import json
@@ -11,7 +11,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {"server": 1, "test": 2, "run": 4, "gen": 8, "config": 16}
-HOST_BINDINGS = {"ws.net": ("wsio", "wsio-v1"), "ws.bytebuf": ("wsio", "wsio-v1")}
+HOST_BINDINGS = {"ws.wcp": ("wsio", "wsio-v1"), "ws.net": ("wsio", "wsio-v1"), "ws.bytebuf": ("wsio", "wsio-v1")}
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
 
 
@@ -130,7 +130,7 @@ def discover(root=ROOT):
             row["profile_bits"] = sum(PROFILES[profile] for profile in row["profiles"])
             exports.append(row); provider_exports.append(row)
         if provider_exports and (capabilities != [{"id": "wsio.core", "abi_major": 1, "abi_minor": 0}] or {row["name"] for row in provider_exports} != set(HOST_BINDINGS)):
-            fail("wsio-v1 requires its exact wsio.core ABI 1.0 and both host bindings")
+            fail("wsio-v1 requires its exact wsio.core ABI 1.0 and all three host bindings")
         providers.append({"id": identifier, "version": version, "descriptor_abi": 1, "host_abi": 1,
                           "binary": binary, "capabilities": capabilities, "features": features,
                           "exports": provider_exports, "sdk_dependencies": dependencies,

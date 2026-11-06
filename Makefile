@@ -162,7 +162,7 @@ test-restart: $(BUILD)/bin/ws framework-modules
 
 # Framework capability providers are deliberately not linked into ws. The host
 # loads an executable-relative provider only when starting a service Runtime.
-WSIO_NAMES = bytebuf net reactor api extension
+WSIO_NAMES = bytebuf net reactor wcp api extension
 WSIO_OBJS = $(addprefix $(BUILD)/obj/wsio/,$(addsuffix .o,$(WSIO_NAMES)))
 WSIO_LIBRARY = $(BUILD)/lib/libwsio.$(NATIVE_SUFFIX)
 IO_HOST_OBJS = $(BUILD)/obj/extension/loader.o $(BUILD)/obj/extension/io_dispatch.o
@@ -202,7 +202,7 @@ $(BUILD)/tests/test_extension: tests/test_extension.c $(IO_HOST_OBJS) $(WSIO_LIB
 
 # Descriptor validation fixtures never use Lua or private runtime headers.
 define EXTENSION_FIXTURE
-$(BUILD)/tests/extension_$(1).$(NATIVE_SUFFIX): tests/fixture_extension.c src/extension/ws_extension.h Makefile | check-build-platform
+$(BUILD)/tests/extension_$(1).$(NATIVE_SUFFIX): tests/fixture_extension.c src/extension/ws_extension.h $(wildcard clib/wsio/include/wsio/*.h) clib/wsio/include/wsio/api.def Makefile | check-build-platform
 	@mkdir -p $$(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) -Isrc -Iclib/wsio/include -fPIC $(NATIVE_SHARED) $(LDFLAGS) $(2) $$< -o $$@
 endef
@@ -481,7 +481,11 @@ test-ide: $(BUILD)/bin/ws
 	node --test tests/test_ws_language_html.js
 	node --test tests/test_ws_symbols.js tests/test_ws_emmy.js tests/test_ws_navigation.js
 
-test: test-install test-version test-build-all test-clean test-build-paths test-wsio test-framework-extensions verify-vendor verify-compiler-core check-docs check-stubs test-unit test-runtime test-compiler test-lualib test-admin test-http test-web-debug test-restart
+test-wcp: $(BUILD)/bin/ws
+	$(PYTHON) tests/test_wcp.py --binary $(BUILD)/bin/ws
+
+.PHONY: test-wcp
+test: test-wcp test-install test-version test-build-all test-clean test-build-paths test-wsio test-framework-extensions verify-vendor verify-compiler-core check-docs check-stubs test-unit test-runtime test-compiler test-lualib test-admin test-http test-web-debug test-restart
 ifneq ($(TEST_IDE),0)
 	$(MAKE) --no-print-directory test-ide
 endif

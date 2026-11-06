@@ -1,8 +1,10 @@
 # wsio C 核心
 
-`wsio` 提供 ByteBuf、非阻塞 TCP/UDP 和 reactor。核心不依赖 Lua、WS VM、业务 module 或调度器；macOS 使用 kqueue，Linux 使用 epoll。
+`wsio` 提供 ByteBuf、非阻塞 TCP/UDP、WCP消息协议和 reactor。核心不依赖 Lua、WS VM、业务 module 或调度器；macOS 使用 kqueue，Linux 使用 epoll。
 
-源码与公开接口分别位于 `src/` 和 `include/wsio/`。WS 的 Lua 绑定在主工程 `src/buffer/`，协程调度桥在 `src/net/runtime_adapter.inc`。业务继续使用 `ws.bytebuf`、`ws.net`。
+源码与公开接口分别位于 `src/` 和 `include/wsio/`。WS 的 Lua 绑定在主工程 `src/buffer/`，协程调度桥在 `src/net/runtime_adapter.inc`。WCP桥位于 `src/wcp/runtime_adapter.inc`。业务使用 `ws.bytebuf`、`ws.net`、`ws.wcp`。
+
+WCP核心使用同一WsNet/reactor与ByteBuf pool，通过末尾追加的版本化函数表接入；新增结构布局在接入前校验。`test`包含独立WCP握手、分片、COW、多link和重连回归。来源记录见 `src/wcp/ORIGIN.json`。
 
 ## 独立构建
 
@@ -66,7 +68,7 @@ make -C clib/wsio clean-all                      # 无论 BUILD 设置如何，�
 动态库只导出两个入口：
 
 - `ws_io_get_api_v1()`：返回只读的 `WsIoApiV1` 函数表。
-- `ws_extension_entry_v1()`：返回 provider `wsio`、版本 `1.0.0`、capability `wsio.core` ABI `1.0` 的只读描述符。
+- `ws_extension_entry_v1()`：返回 provider `wsio`、版本 `1.1.0`、capability `wsio.core` ABI `1.0` 的只读描述符。
 
 动态 C 调用者通过 `wsio/api.h` 的版本表调用函数。完整可运行示例见 [tests/test_api.c](tests/test_api.c)：它使用 `dlopen`，校验 ABI、指针位数、公开结构体大小和全部函数指针，并在销毁所有对象后关闭库。
 

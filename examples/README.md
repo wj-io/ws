@@ -31,6 +31,7 @@ python3 tests/test_examples.py
 | `testing` | 单元测试、mock、真实RPC和benchmark | `ws test/bench --project examples/testing/modules --config examples/testing/ws.tests.ws` |
 | `generation` | 显式发现生成脚本与文件输出 | `ws gen --project examples/generation/modules` |
 | `test_loading` | 编译、生产和测试环境的加载隔离 | `python3 examples/test_loading/run.py` |
+| `wcp` | 原生可靠UDP、分片消息与ByteBuf回显 | `examples/wcp/runtime.ws` |
 | `http_server` | 业务 VM 内的 `ws.http` 组件、普通回调与协程等待 | `examples/http_server/runtime.ws` |
 | `http_debug` | React 调试后台、module/日志管理和业务 VM 内 WS 执行 | `examples/http_debug/runtime.ws` |
 

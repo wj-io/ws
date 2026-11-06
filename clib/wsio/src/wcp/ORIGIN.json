@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/wj-io/wtools",
+  "commit": "860747030ce306b724f3a97b95e57b0b6889ac9e",
+  "source_directory": "net/wcp",
+  "source_sha256": {
+    "udp_client.go": "c8fad0f9e2c1637926bedd8b494d9e85585041e1cff2f2be580fa5579bbdd6f7",
+    "path_controller.go": "e6a2a92fa5a859bea722bdad707034cae6a12d68d897ba0fb6e82901092926b3",
+    "handshake.go": "eed95fd1870297a09ea87fd03557b08d24b8a379f1019366f438fb8653ee4e3d",
+    "link.go": "202a0e4838855416550075f8241479c08dd9dc929969c3836d9086d787beb286",
+    "setting.go": "5a6e76791b40661ad2cb1066fa571408875557df6d66fb394c99a6ba2bcc2aa6",
+    "udp_server.go": "30641555904635a0744a259a60f927875248ffd095795c3023c8ee0f86191838",
+    "adapter.go": "32b2d8f3c3bdbfd930d6aab0be80ea23b5417dd1a4e6a8f81c953b84f347bacf",
+    "packet.go": "7bf8efb52e9d2b5a10115ff99d3d7640a87586a2fbb6dea70016a6c217a7afbb",
+    "buffer.go": "a23b7e1101606695e2e8ffa9a2adeec20677a93358b288f00fe500798deebd32",
+    "doc.go": "1dfc987852e16e0fdf2e9b629bf70e39731c181d250dc4ba06e89f66e7cf06ec",
+    "udp_session.go": "839d8c1f3f936c14cc84944d2e84af6d1ee421203c1e230cd000f9c8413e55e9",
+    "errors.go": "399139e2dcba18aaff8c140e27edb240d4b7913c6fedc3050db2a05109c684a7"
+  },
+  "port": "C17 state machine and wire compatibility; no Go runtime or wnetobj dependency. Source files were read from the local checkout.",
+  "scope": "Reliable/control fragmentation; latest/lossy single datagram; explicit reconnect; bounded host-owned transport."
+}

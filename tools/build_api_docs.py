@@ -95,6 +95,9 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     expected.update("log." + n for n in registered_names(logger, "methods"))
     network = (ROOT / "src/net/runtime_adapter.inc").read_text()
     expected.update("net." + n for n in registered_names(network, "net_methods"))
+    wcp = (ROOT / "src/wcp/runtime_adapter.inc").read_text()
+    for table, prefix in (("wcp_methods", "wcp."), ("wcp_listener_methods", "WcpListener:"), ("wcp_session_methods", "WcpSession:")):
+        expected.update(prefix + n for n in registered_names(wcp, table))
     admin = (ROOT / "src/admin/runtime_adapter.inc").read_text()
     expected.update("admin." + n for n in registered_names(admin, "admin_methods"))
     socket_exports = set(registered_names(network, "socket_methods"))

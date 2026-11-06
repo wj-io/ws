@@ -43,7 +43,11 @@ static const WsExtensionV1 descriptor={
 #else
     .id="fixture",
 #endif
+#ifdef WS_FIXTURE_WSIO
+    .version=WS_IO_VERSION,
+#else
     .version="1.0.0",
+#endif
 #ifdef WS_FIXTURE_BAD_HOST
     .host_abi=999,
 #else

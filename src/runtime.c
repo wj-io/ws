@@ -55,7 +55,7 @@ typedef struct TestContext TestContext;
 #endif
 
 enum ModuleState { M_CREATED, M_LOADING, M_STARTING, M_READY, M_QUIESCING, M_CLOSED, M_FAILED };
-enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_NET, T_LOAD, T_DONE };
+enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_NET, T_WCP, T_LOAD, T_DONE };
 enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD, K_ADMIN, K_SHUTDOWN
 #ifdef WS_RUNTIME_TESTING
     , K_TEST
@@ -172,6 +172,9 @@ struct Task {
     WsPayload args;
     Call *reply, *waiting, *completed;
     WsNetOp *net_op;
+    WsWcpHandle wcp_handle;
+    unsigned wcp_wait;
+    WsByteBuf *wcp_result;
     Module *load_target;
     uint64_t load_incarnation;
     char load_error[128];
@@ -197,6 +200,9 @@ struct Runtime {
     WsBufPool *buffers;
     WsBufLimits buffer_limits;
     WsNet *net;
+    WsWcp *wcp;
+    uint64_t wcp_log_at, wcp_sync_next, wcp_sync_suppressed;
+    unsigned wcp_sync_emitted;
     WsNetLimits net_limits;
     WsLogger *logger;
     WsLogFile *log_file;
@@ -746,8 +752,10 @@ static void close_task_thread(Task *task) {
     task->rt->shutdown_running=previous_shutdown;
 }
 
+static void wcp_task_clear(Task *task);
 static void native_task_cleanup(Task *task);
 static void task_free(Task *task, bool close_thread) {
+    wcp_task_clear(task);
     admin_task_abandon(task);
     native_task_cleanup(task);
     Module *m = task->module;
@@ -1174,6 +1182,7 @@ static int push_module_api(lua_State *L, Module *m) {
 #endif
 
 #include "net/runtime_adapter.inc"
+#include "wcp/runtime_adapter.inc"
 
 static int native_require(lua_State *L, const char *name, void *context);
 #include "native/runtime_adapter.inc"
@@ -1189,6 +1198,7 @@ static int native_require(lua_State *L, const char *name, void *context) {
 #endif
     if (!strcmp(name, "ws.module")) return push_module_api(L, m);
     if (!strcmp(name, "ws.bytebuf")) return ws_bytebuf_open(L);
+    if (!strcmp(name, "ws.wcp")) return push_wcp_api(L, m);
     if (!strcmp(name, "ws.net")) return push_net_api(L, m);
     if (!strcmp(name, "ws.shared")) return ws_shared_push_api(L, m->rt->shared, m->name, m->incarnation);
     if (!strcmp(name, "ws.log"))
@@ -1403,6 +1413,7 @@ failed:
     m->loading = false;
     m->closing = true;
     ws_shared_revoke(rt->shared, m->name, m->incarnation);
+    ws_wcp_close_owner(rt->wcp, m->incarnation);
     if (rt->net) ws_net_close_owner(rt->net, m->incarnation);
     ws_buf_owner_close(m->buffers);
     if (m->L) {
@@ -1585,11 +1596,13 @@ static bool dispatch_one(Module *m, Queue *q, bool group) {
 
 static void close_module(Module *m, const char *reason) {
     Runtime *rt = m->rt;
+    runtime_wcp_log(rt);
     m->closing = true;
     if (m->shutdown_pending && !m->shutdown_complete && !m->shutdown_error[0]) {
         copy_error(m->shutdown_error,sizeof m->shutdown_error,"SHUTDOWN_INTERRUPTED: module failed during shutdown");
         lifecycle_error(m,"shutdown",m->shutdown_error,m->incarnation,0);
     }
+    ws_wcp_close_owner(rt->wcp, m->incarnation);
     if (rt->net) ws_net_close_owner(rt->net, m->incarnation);
     ws_buf_owner_close(m->buffers);
     ws_shared_revoke(rt->shared, m->name, m->incarnation);
@@ -1659,6 +1672,7 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
     rt->now = runtime_clock_ms(rt);
     progressed |= runtime_net_poll(rt, 0);
     *next_deadline = UINT64_MAX;
+    progressed |= runtime_wcp_poll(rt, next_deadline);
     for (Task *t = rt->tasks; t; t = t->next) {
         admin_cancel_poll(t);
         if (t->kind == K_ADMIN && t->state != T_DONE && t->reply->admin->deadline < *next_deadline)
@@ -2149,6 +2163,7 @@ static void runtime_destroy(Runtime *rt) {
         admin_call_release(call);
         free(call);
     }
+    runtime_wcp_log(rt);
     while (rt->modules) {
         Module *m = rt->modules;
         rt->modules = m->next;
@@ -2174,6 +2189,7 @@ static void runtime_destroy(Runtime *rt) {
     ws_log_file_destroy(rt->log_file);
     ws_log_tick(rt->logger, 0, 1);
     ws_log_destroy(rt->logger);
+    ws_wcp_destroy(rt->wcp);
     if (rt->net) ws_net_destroy(rt->net);
     rt->net = NULL;
     if (rt->buffers) ws_buf_pool_release(rt->buffers);

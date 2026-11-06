@@ -447,6 +447,7 @@ static bool runtime_net_poll(Runtime *rt, int wait_ms) {
   bool progressed = false;
   WsNetOp *op;
   while ((op = ws_net_take_completion(rt->net))) {
+    if (ws_wcp_complete(rt->wcp, op, runtime_clock_ms(rt))) { progressed = true; continue; }
     Task *task = ws_net_op_context(op);
     if (task && task->net_op == op && task->state == T_NET &&
         task->module->incarnation == ws_net_op_owner(op)) {

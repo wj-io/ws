@@ -6,9 +6,9 @@
 
 `.ws` 保存实现代码，`.wd` 仅描述接口与类型，不生成可执行实现；两者使用相同的 WS 语法与编辑器语言标识。`WS: Check Current File` 可以检查纯 `.wd` 声明，`WS: Build Project` 编译项目中的实现。原生 module 使用版本化WS host函数表，由`native_library`或`module.load("c.counter")`在运行时装载；显式`ws native export`生成声明、typed RPC client和schema。跨module仍走MQ，普通检查/构建不会加载动态库。静态类库则在构建时链接或嵌入实现，业务可直接 `require` 登记名称；声明本身不提供任意C ABI FFI、任意动态外库装载或动态卸载。见[原生module示例](../../examples/native_module/README.md)和[静态类库约定](../../lualib/README.md)。
 
-`ws.net`、`ws.bytebuf` 的原生核心来自独立框架扩展 `wsio`。可信目录 `clib/wsio/extension.json` 标明提供者版本、描述符 ABI、`wsio.core` 能力及已实现的 `wsio-v1` 宿主适配；SDK 索引将这些现有接口标为 `origin: "framework"`，不会重复生成声明或增加 API 数量。通用原生能力描述符不等于 Lua 模块工厂，新增 `.wd` 或填写任意 `ws.*` 名称不能自动创建可值导入的接口。这也不通过 `module.load` 创建 actor module，普通 `lualib` 继续禁止占用 `ws.*`。
+`ws.net`、`ws.bytebuf`、`ws.wcp` 的原生核心来自独立框架扩展 `wsio`。可信目录 `clib/wsio/extension.json` 标明提供者版本、描述符 ABI、`wsio.core` 能力及已实现的 `wsio-v1` 宿主适配；SDK 索引将这些现有接口标为 `origin: "framework"`，不会重复生成声明或增加 API 数量。通用原生能力描述符不等于 Lua 模块工厂，新增 `.wd` 或填写任意 `ws.*` 名称不能自动创建可值导入的接口。这也不通过 `module.load` 创建 actor module，普通 `lualib` 继续禁止占用 `ws.*`。
 
-发布工具 `python3 tools/build_framework_extensions.py` 默认使用本机平台目录，也可传入 `--build "$(make -s print-build-dir)"`，将已构建的 `build/<platform>/lib/libwsio.so` 或 `.dylib` 与匹配的公开头、API 数据和 `ws.net`、`ws.bytebuf`、`ws.types` 声明组成 `build/<platform>/extensions/native/wsio`。发布清单锁定各文件 SHA256，并记录共享库格式中的平台和架构。它不会执行或加载原生库；真实描述符和 ABI 兼容性由运行时校验。`ws check/build`、SDK 生成和 VSIX 打包均不加载扩展。VSIX 只包含相同 SDK 声明和提供者来源信息，不含 `.so`、`.dylib`、头文件或 C 源码。
+发布工具 `python3 tools/build_framework_extensions.py` 默认使用本机平台目录，也可传入 `--build "$(make -s print-build-dir)"`，将已构建的 `build/<platform>/lib/libwsio.so` 或 `.dylib` 与匹配的公开头、API 数据和 `ws.net`、`ws.bytebuf`、`ws.wcp`、`ws.types` 声明组成 `build/<platform>/extensions/native/wsio`。发布清单锁定各文件 SHA256，并记录共享库格式中的平台和架构。它不会执行或加载原生库；真实描述符和 ABI 兼容性由运行时校验。`ws check/build`、SDK 生成和 VSIX 打包均不加载扩展。VSIX 只包含相同 SDK 声明和提供者来源信息，不含 `.so`、`.dylib`、头文件或 C 源码。
 
 ## 安装与配置
 

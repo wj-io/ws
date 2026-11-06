@@ -63,6 +63,8 @@ def exported_names():
     names |= registry("src/buffer/bytebuf.c", "bytebuf_functions", "bytebuf.")
     names |= registry("src/buffer/bytebuf.c", "bytebuf_methods", "ByteBuf:")
     names |= registry("src/net/runtime_adapter.inc", "net_methods", "net.")
+    for table, prefix in (("wcp_methods", "wcp."), ("wcp_listener_methods", "WcpListener:"), ("wcp_session_methods", "WcpSession:")):
+        names |= registry("src/wcp/runtime_adapter.inc", table, prefix)
     names |= registry("src/admin/runtime_adapter.inc", "admin_methods", "admin.")
     socket_exports = registry("src/net/runtime_adapter.inc", "socket_methods", "")
     socket_types = {

@@ -20,6 +20,7 @@ static void shutdown_request(Module *m, const char *reason) {
         /* Existing stop without a hook keeps its historical drain behavior.
          * A restart without a hook retains immediate cancellation semantics. */
         if (!strcmp(reason,"stop")) {
+            ws_wcp_close_owner(m->rt->wcp,m->incarnation);
             if (m->rt->net) ws_net_close_owner(m->rt->net,m->incarnation);
             ws_shared_revoke(m->rt->shared,m->name,m->incarnation);
         } else m->shutdown_complete=true;

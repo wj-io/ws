@@ -392,7 +392,7 @@ function M.compile(input)
       end
    end
    local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true,
-      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.admin"] = true, ["ws.test"] = mode == "test" }
+      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.wcp"] = true, ["ws.admin"] = true, ["ws.test"] = mode == "test" }
    -- Only the immutable build catalog can grant SDK declarations value-import
    -- authority. A project .wd remains type-only even with a matching name.
    local library_profiles = {}
@@ -408,14 +408,14 @@ function M.compile(input)
    if input.framework ~= nil then
       -- Metadata only identifies factories already implemented in the host.
       -- New pure-C capabilities or WD files do not create Lua require APIs.
-      native["ws.net"], native["ws.bytebuf"] = nil, nil
+      native["ws.net"], native["ws.bytebuf"], native["ws.wcp"] = nil, nil, nil
       if type(input.framework) ~= "table" or input.framework.schema_version ~= 1 or type(input.framework.exports) ~= "table" then
          diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","trusted framework catalog requires schema_version 1 and exports")
          return finish()
       end
       local count = 0
       for _, binding in ipairs(input.framework.exports) do
-         if type(binding) ~= "table" or (binding.name ~= "ws.net" and binding.name ~= "ws.bytebuf") or
+         if type(binding) ~= "table" or (binding.name ~= "ws.net" and binding.name ~= "ws.bytebuf" and binding.name ~= "ws.wcp") or
             binding.provider_id ~= "wsio" or binding.adapter ~= "wsio-v1" or binding.kind ~= "host-adapter" or
             binding.descriptor_abi ~= 1 or binding.host_abi ~= 1 or type(binding.profiles) ~= "table" or
             framework_profiles[binding.name] ~= nil then
@@ -432,7 +432,7 @@ function M.compile(input)
             if not input.sdk[binding.name] then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","framework binding has no captured declaration: " .. binding.name) end
          end
       end
-      if count ~= 0 and count ~= 2 then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","wsio-v1 requires both host bindings") end
+      if count ~= 0 and count ~= 3 then diagnostic(nil,nil,"INVALID_FRAMEWORK_CATALOG","wsio-v1 requires all three host bindings") end
       if has_errors(output) then return finish() end
    end
    if input.libraries ~= nil then

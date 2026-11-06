@@ -40,7 +40,7 @@ WARN = -Wall -Wextra -Wpedantic -Werror
 COMMON = -std=c17 -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700
 INCLUDES = -Iinclude
 LIBS = -lm -pthread
-CORE_NAMES = bytebuf net reactor api
+CORE_NAMES = bytebuf net reactor wcp api
 CORE_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(CORE_NAMES)))
 ifeq ($(WSIO_OS),macos)
 COMMON += -D_DARWIN_C_SOURCE
@@ -134,8 +134,9 @@ test-unit: $(BUILD)/tests/test_bytebuf $(BUILD)/tests/test_reactor $(BUILD)/test
 	$(BUILD)/tests/test_reactor
 	$(BUILD)/tests/test_api $(BUILD)/lib/libwsio.$(SUFFIX)
 
-test-net: $(BUILD)/tests/test_net_native
+test-net: $(BUILD)/tests/test_net_native $(BUILD)/tests/test_wcp
 	$(BUILD)/tests/test_net_native
+	$(BUILD)/tests/test_wcp
 
 test: test-unit test-net
 

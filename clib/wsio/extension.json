@@ -1,27 +1,100 @@
 {
   "format_version": 1,
   "id": "wsio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "descriptor_abi": 1,
   "host_abi": 1,
   "binary": "libwsio",
-  "capabilities": [{"id": "wsio.core", "abi_major": 1, "abi_minor": 0}],
-  "features": ["bytebuf", "net", "reactor"],
-  "exports": [
-    {"name": "ws.bytebuf", "kind": "host-adapter", "adapter": "wsio-v1", "sdk_path": "ws/bytebuf.wd", "profiles": ["server", "test"]},
-    {"name": "ws.net", "kind": "host-adapter", "adapter": "wsio-v1", "sdk_path": "ws/net.wd", "profiles": ["server", "test"]}
+  "capabilities": [
+    {
+      "id": "wsio.core",
+      "abi_major": 1,
+      "abi_minor": 0
+    }
   ],
-  "sdk_dependencies": ["ws.types"],
+  "features": [
+    "bytebuf",
+    "net",
+    "reactor",
+    "wcp"
+  ],
+  "exports": [
+    {
+      "name": "ws.bytebuf",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/bytebuf.wd",
+      "profiles": [
+        "server",
+        "test"
+      ]
+    },
+    {
+      "name": "ws.net",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/net.wd",
+      "profiles": [
+        "server",
+        "test"
+      ]
+    },
+    {
+      "name": "ws.wcp",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/wcp.wd",
+      "profiles": [
+        "server",
+        "test"
+      ]
+    }
+  ],
+  "sdk_dependencies": [
+    "ws.types"
+  ],
   "headers": [
-    {"source": "src/extension/ws_extension.h", "path": "extension/ws_extension.h"},
-    {"source": "clib/wsio/include/wsio/api.h", "path": "wsio/api.h"},
-    {"source": "clib/wsio/include/wsio/api.def", "path": "wsio/api.def"},
-    {"source": "clib/wsio/include/wsio/bytebuf.h", "path": "wsio/bytebuf.h"},
-    {"source": "clib/wsio/include/wsio/net.h", "path": "wsio/net.h"},
-    {"source": "clib/wsio/include/wsio/reactor.h", "path": "wsio/reactor.h"}
+    {
+      "source": "src/extension/ws_extension.h",
+      "path": "extension/ws_extension.h"
+    },
+    {
+      "source": "clib/wsio/include/wsio/api.h",
+      "path": "wsio/api.h"
+    },
+    {
+      "source": "clib/wsio/include/wsio/api.def",
+      "path": "wsio/api.def"
+    },
+    {
+      "source": "clib/wsio/include/wsio/bytebuf.h",
+      "path": "wsio/bytebuf.h"
+    },
+    {
+      "source": "clib/wsio/include/wsio/net.h",
+      "path": "wsio/net.h"
+    },
+    {
+      "source": "clib/wsio/include/wsio/reactor.h",
+      "path": "wsio/reactor.h"
+    },
+    {
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "path": "wsio/wcp.h"
+    }
   ],
   "api": [
-    {"source": "docs/api/data/bytebuf.json", "path": "bytebuf.json"},
-    {"source": "docs/api/data/net.json", "path": "net.json"}
+    {
+      "source": "docs/api/data/bytebuf.json",
+      "path": "bytebuf.json"
+    },
+    {
+      "source": "docs/api/data/net.json",
+      "path": "net.json"
+    },
+    {
+      "source": "docs/api/data/wcp.json",
+      "path": "wcp.json"
+    }
   ]
 }

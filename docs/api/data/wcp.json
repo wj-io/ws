@@ -1,0 +1,2571 @@
+{
+  "system": "网络通信",
+  "module": "wcp",
+  "description": "当前VM原生WCP可靠UDP消息组件，复用ws.bytebuf与ws.net调度。",
+  "entries": [
+    {
+      "id": "wcp-listen",
+      "name": "wcp.listen",
+      "signature": "wcp.listen(host, port[, options]) -> listener|nil, error",
+      "category": "WCP",
+      "summary": "创建WCP监听器。",
+      "description": [
+        "不yield；立即bind UDP，不等待客户端。后台协议进度由Runtime驱动。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 zone使用数字scope。",
+          "required": true
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "description": "端口0..65535；listen的0由系统分配；连接目标应使用已知非零端口。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "WcpOptions|nil",
+          "description": "创建时完整验证并复制，后续修改原table不影响组件。详见wcp.options。",
+          "required": false,
+          "default": "框架默认配置"
+        }
+      ],
+      "returns": [
+        {
+          "name": "listener",
+          "type": "WcpListener|nil",
+          "description": "当前VM拥有；调用者close，关闭时一并关闭其会话。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-connect",
+      "name": "wcp.connect",
+      "signature": "wcp.connect(host, port[, options[, timeout_ms]]) -> session|nil, error",
+      "category": "WCP",
+      "summary": "连接并等待WCP握手。",
+      "description": [
+        "可yield；成功表示本端收到服务器分配ID/token并完成握手，不表示业务处理完成。",
+        "connect超时关闭本地候选，不保证服务器没有临时会话；服务器没有强认证握手。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "host",
+          "type": "string",
+          "description": "数字IPv4/IPv6地址，不执行DNS；IPv6 zone使用数字scope。",
+          "required": true
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "description": "目的UDP端口1..65535；0拒绝。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "WcpOptions|nil",
+          "description": "创建时完整验证并复制，后续修改原table不影响组件。详见wcp.options。",
+          "required": false,
+          "default": "框架默认配置"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "description": "毫秒，0..3600000；0与省略采用本接口默认值。",
+          "required": false,
+          "default": "accept/recv/reconnect=30000；connect=handshake_ms+100"
+        }
+      ],
+      "returns": [
+        {
+          "name": "session",
+          "type": "WcpSession|nil",
+          "description": "当前VM会话；调用者close。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-accept",
+      "name": "WcpListener:accept",
+      "signature": "WcpListener:accept([timeout_ms]) -> session|nil, error",
+      "category": "WCP",
+      "summary": "等待一个完成服务器握手的会话。",
+      "description": [
+        "可yield；每个监听器只允许一个accept等待。TIMEOUT是正常轮询，监听器继续工作。",
+        "Go兼容握手不要求CONNECT_ACK；pending accept与全部session共享max_sessions上限，重复CONNECT在同地址活会话存在时幂等。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "description": "毫秒，0..3600000；0与省略采用本接口默认值。",
+          "required": false,
+          "default": "accept/recv/reconnect=30000；connect=handshake_ms+100"
+        }
+      ],
+      "returns": [
+        {
+          "name": "session",
+          "type": "WcpSession|nil",
+          "description": "服务器会话，精确归属创建监听器的VM。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-send",
+      "name": "WcpSession:send",
+      "signature": "WcpSession:send(buffer[, link_id]) -> true|nil, error",
+      "category": "WCP",
+      "summary": "将完整消息接纳到有界发送队列。",
+      "description": [
+        "不yield；true只表示本地接纳，不表示UDP已提交、对端ACK或业务完成。接纳后最终失败可能异步发生并写日志。",
+        "读取调用时buffer可读区间，保存不可变原生快照，不推进原reader_index；原包装可立即close/修改，写时COW。",
+        "reliable/control支持分片，按link独立有序；latest/lossy仅支持单包(max=mtu-47)，允许丢失。latest只替换尚未分配SN的待发消息；拒绝时保留旧队列。",
+        "接纳发送不随Task结束或其它等待超时撤销。关闭组件会释放未完成数据，不提供flush/receipt承诺。",
+        "大消息切片如会放大实际保留存储，datagram采用预算内复制；不承诺每个包都零复制。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf",
+          "description": "当前VM打开的ByteBuf，空消息允许。",
+          "required": true
+        },
+        {
+          "name": "link_id",
+          "type": "integer|nil",
+          "description": "0..255；按需创建，含link0在内最多max_links。",
+          "required": false,
+          "default": "0"
+        }
+      ],
+      "returns": [
+        {
+          "name": "accepted",
+          "type": "boolean|nil",
+          "description": "成功true；失败nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-recv",
+      "name": "WcpSession:recv",
+      "signature": "WcpSession:recv([timeout_ms]) -> buffer|nil, error, link_id|nil",
+      "category": "WCP",
+      "summary": "等待并取出一条完整消息。",
+      "description": [
+        "可yield；每session一个recv等待。每link有序，不保证跨link顺序。",
+        "完整消息是只读ByteBuf，调用者close；可推进自身reader_index。单片共享存储，多片优先compose；超段数时预算内复制，非任意大包全程零复制。",
+        "ByteBuf可经现有MQ快照规则转交其它VM。慢消费者、重组和乱序缓存共同计receive_bytes并影响通告窗口。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "description": "毫秒，0..3600000；0与省略采用本接口默认值。",
+          "required": false,
+          "default": "accept/recv/reconnect=30000；connect=handshake_ms+100"
+        }
+      ],
+      "returns": [
+        {
+          "name": "buffer",
+          "type": "ByteBuf|nil",
+          "description": "拥有的新只读引用；空消息仍返回ByteBuf。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        },
+        {
+          "name": "link_id",
+          "type": "integer|nil",
+          "description": "成功0..255，失败nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-reconnect",
+      "name": "WcpSession:reconnect",
+      "signature": "WcpSession:reconnect([timeout_ms]) -> true|nil, error",
+      "category": "WCP",
+      "summary": "显式发起客户端原会话重连。",
+      "description": [
+        "仅客户端READY会话可调用，可yield；保留原UDP socket和窗口，按token+各link窗口摘要与服务器核对，不重新创建业务session或重放消息。",
+        "无自动重连，不承诺NAT迁移工具接口或进程/VM重启后续接。窗口不一致、对端已丢会话或超时会关闭本地session。",
+        "重连请求若因过多link/较小MTU不能装入单包，以WCP_RECONNECT_TOO_LARGE失败。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "timeout_ms",
+          "type": "integer|nil",
+          "description": "毫秒，0..3600000；0与省略采用本接口默认值。",
+          "required": false,
+          "default": "accept/recv/reconnect=30000；connect=handshake_ms+100"
+        }
+      ],
+      "returns": [
+        {
+          "name": "ready",
+          "type": "boolean|nil",
+          "description": "收到重连成功响应为true；不代表旧业务副作用可撤销。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcplistener-local-address",
+      "name": "WcpListener:local_address",
+      "signature": "WcpListener:local_address() -> address|nil, error",
+      "category": "WCP",
+      "summary": "查询本地UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "host、port、family及可选scope_id；不暴露fd/token。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcplistener-close",
+      "name": "WcpListener:close",
+      "signature": "WcpListener:close() -> true",
+      "category": "WCP",
+      "summary": "幂等关闭本地资源。",
+      "description": [
+        "不yield；可用于<close>。listener关闭其全部会话；session关闭自身。",
+        "当前close不发送远端CLOSE包；远端通过空闲超时发现。资源释放不等待ACK，不能视作已排空发送队列。",
+        "GC兜底，module停止/重启/OOM原生清理，不依赖finalizer；在途UDP/已接纳业务副作用不能撤销。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "closed",
+          "type": "boolean",
+          "description": "成功总为true。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcplistener-stats",
+      "name": "WcpListener:stats",
+      "signature": "WcpListener:stats() -> statistics|nil, error",
+      "category": "WCP",
+      "summary": "读取对象的有界协议统计。",
+      "description": [
+        "不yield；字段详见wcp.statistics。关闭/失败对象返回nil,code；不是业务送达确认。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics",
+          "type": "WcpStats|nil",
+          "description": "当前快照，未采样RTT时srtt_ms=0。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcpsession-local-address",
+      "name": "WcpSession:local_address",
+      "signature": "WcpSession:local_address() -> address|nil, error",
+      "category": "WCP",
+      "summary": "查询本地UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "host、port、family及可选scope_id；不暴露fd/token。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcpsession-close",
+      "name": "WcpSession:close",
+      "signature": "WcpSession:close() -> true",
+      "category": "WCP",
+      "summary": "幂等关闭本地资源。",
+      "description": [
+        "不yield；可用于<close>。listener关闭其全部会话；session关闭自身。",
+        "当前close不发送远端CLOSE包；远端通过空闲超时发现。资源释放不等待ACK，不能视作已排空发送队列。",
+        "GC兜底，module停止/重启/OOM原生清理，不依赖finalizer；在途UDP/已接纳业务副作用不能撤销。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "closed",
+          "type": "boolean",
+          "description": "成功总为true。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcpsession-stats",
+      "name": "WcpSession:stats",
+      "signature": "WcpSession:stats() -> statistics|nil, error",
+      "category": "WCP",
+      "summary": "读取对象的有界协议统计。",
+      "description": [
+        "不yield；字段详见wcp.statistics。关闭/失败对象返回nil,code；不是业务送达确认。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics",
+          "type": "WcpStats|nil",
+          "description": "当前快照，未采样RTT时srtt_ms=0。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-wcpsession-peer-address",
+      "name": "WcpSession:peer_address",
+      "signature": "WcpSession:peer_address() -> address|nil, error",
+      "category": "WCP",
+      "summary": "查询远端UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "address",
+          "type": "NetAddress|nil",
+          "description": "host、port、family及可选scope_id；不暴露fd/token。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "成功nil；失败为稳定错误码。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-options",
+      "name": "wcp.options",
+      "signature": "options: WcpOptions",
+      "category": "WCP",
+      "summary": "创建选项与默认值。",
+      "description": [
+        "配置只在listen/connect时验证复制；不在线修改，不读取全局配置段。",
+        "自适应RTO默认200ms，范围50..8000ms；窗口64包；session共享最大在途262144字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "mtu",
+          "type": "integer",
+          "description": "本机输出UDP数据报总长度256..32767，头预留47字节；单片payload=mtu-47。输入硬上限32767字节，超长报文拒绝。",
+          "required": false,
+          "default": "1200"
+        },
+        {
+          "name": "max_sessions",
+          "type": "integer",
+          "description": "每端点1..128，包括待accept/已关闭但未close的用户session。",
+          "required": false,
+          "default": "128"
+        },
+        {
+          "name": "max_links",
+          "type": "integer",
+          "description": "每session1..16，包含隐式link0。",
+          "required": false,
+          "default": "16"
+        },
+        {
+          "name": "max_message_bytes",
+          "type": "integer",
+          "description": "1..16777216字节；另受queue_packets/ByteBuf限制。",
+          "required": false,
+          "default": "1048576"
+        },
+        {
+          "name": "send_queue_bytes",
+          "type": "integer",
+          "description": "max_message_bytes..16777216字节；session全部link待发与未ACK payload总计。",
+          "required": false,
+          "default": "4194304"
+        },
+        {
+          "name": "receive_bytes",
+          "type": "integer",
+          "description": "max_message_bytes..16777216字节；session乱序、重组、未取走消息总计。",
+          "required": false,
+          "default": "2097152"
+        },
+        {
+          "name": "queue_packets",
+          "type": "integer",
+          "description": "1..4096；每link待发片段上限，也限制session待交付消息数。",
+          "required": false,
+          "default": "2048"
+        },
+        {
+          "name": "handshake_ms",
+          "type": "integer",
+          "description": "50..60000毫秒，握手/重连协议期限。",
+          "required": false,
+          "default": "2000"
+        },
+        {
+          "name": "idle_ms",
+          "type": "integer",
+          "description": "1000..3600000毫秒，未收到有效会话包则失败。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "keepalive_ms",
+          "type": "integer",
+          "description": "50..idle_ms-1毫秒，空闲窗口探测/保活间隔。",
+          "required": false,
+          "default": "1000"
+        },
+        {
+          "name": "pacing",
+          "type": "boolean",
+          "description": "是否启用session共享的令牌桶发送节奏。",
+          "required": false,
+          "default": "true"
+        },
+        {
+          "name": "links",
+          "type": "WcpLinkOptions[]",
+          "description": "最多16项稠密数组，id唯一；未列出link默认为reliable/priority0；配置不预建link。",
+          "required": false,
+          "default": "[]"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-link-options",
+      "name": "wcp.link_options",
+      "signature": "options.links[]: WcpLinkOptions",
+      "category": "WCP",
+      "summary": "每link策略选项。",
+      "description": [
+        "两端应配置一致；独立序号/队列，共享session RTT/cwnd/pacing。",
+        "control和reliable均使用快速重传；priority显式控制顺序，单link每轮最多4新包；不提供严格带宽比例保证。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "id",
+          "type": "integer",
+          "description": "0..255且不重复。",
+          "required": true
+        },
+        {
+          "name": "policy",
+          "type": "string",
+          "description": "reliable/control/latest/lossy；后两者仅单片。",
+          "required": false,
+          "default": "reliable"
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "description": "-100..100；越大越先调度，同优先级轮转。",
+          "required": false,
+          "default": "0"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-stats-fields",
+      "name": "wcp.statistics",
+      "signature": "statistics: WcpStats",
+      "category": "WCP",
+      "summary": "统计字段。",
+      "description": [
+        "整数计数不代表业务完成；listener仅sessions/pending_accept/state有意义，其余为0。"
+      ],
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/wcp/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "statistics.state",
+          "type": "string",
+          "description": "CONNECTING/READY/RECONNECTING；失败对象返回nil,code。"
+        },
+        {
+          "name": "statistics.sessions",
+          "type": "integer",
+          "description": "listener保留的session数；session对象为0。"
+        },
+        {
+          "name": "statistics.links",
+          "type": "integer",
+          "description": "session已创建link数；listener为0。"
+        },
+        {
+          "name": "statistics.send_bytes",
+          "type": "integer",
+          "description": "session尚未完成的payload逻辑字节。"
+        },
+        {
+          "name": "statistics.receive_bytes",
+          "type": "integer",
+          "description": "session仍保留的接收payload总字节。"
+        },
+        {
+          "name": "statistics.pending_accept",
+          "type": "integer",
+          "description": "listener可accept的会话数；session为0。"
+        },
+        {
+          "name": "statistics.ready_messages",
+          "type": "integer",
+          "description": "session可recv的完整消息数；listener为0。"
+        },
+        {
+          "name": "statistics.sent_packets",
+          "type": "integer",
+          "description": "已排入本地UDP待发队列的数据包次数，含重传。"
+        },
+        {
+          "name": "statistics.retransmits",
+          "type": "integer",
+          "description": "数据重传次数。"
+        },
+        {
+          "name": "statistics.received_packets",
+          "type": "integer",
+          "description": "校验通过且匹配会话的协议包数。"
+        },
+        {
+          "name": "statistics.dropped_packets",
+          "type": "integer",
+          "description": "重复、越窗、接收背压或latest替换的包/片段数。"
+        },
+        {
+          "name": "statistics.rto_ms",
+          "type": "integer",
+          "description": "当前RTO毫秒；session初始200。"
+        },
+        {
+          "name": "statistics.srtt_ms",
+          "type": "integer",
+          "description": "平滑RTT毫秒；尚无有效样本为0。"
+        },
+        {
+          "name": "statistics.cwnd_bytes",
+          "type": "integer",
+          "description": "session拥塞窗口字节；初始max(14600,mtu)。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。",
+        "同步错误最多每Runtime每秒直接记录32次，其余保留有界抑制计数并汇总；异步摘要在关闭/销毁前尽力排出。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-config-default",
+      "name": "ws_wcp_config_default",
+      "signature": "void ws_wcp_config_default(WsWcpConfig *config);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_config_default",
+      "description": [
+        "写入全部默认字段，调用方提供有效输出指针。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "config",
+          "type": "WsWcpConfig *",
+          "required": true,
+          "description": "必填WsWcpConfig*输出，写入全部默认值和256个link策略/优先级。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-layout",
+      "name": "ws_wcp_layout",
+      "signature": "int ws_wcp_layout(size_t config_size, size_t stats_size, size_t failure_size);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_layout",
+      "description": [
+        "比较三个公开结构sizeof，1匹配/0不匹配；不分配、不加载动态库。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "config_size",
+          "type": "size_t",
+          "required": true,
+          "description": "调用方sizeof(WsWcpConfig)，单位字节，须与provider一致。"
+        },
+        {
+          "name": "stats_size",
+          "type": "size_t",
+          "required": true,
+          "description": "调用方sizeof(WsWcpStats)，单位字节，须与provider一致。"
+        },
+        {
+          "name": "failure_size",
+          "type": "size_t",
+          "required": true,
+          "description": "调用方sizeof(WsWcpFailure)，单位字节，须与provider一致。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "比较三个公开结构sizeof，1匹配/0不匹配；不分配、不加载动态库。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-config-validate",
+      "name": "ws_wcp_config_validate",
+      "signature": "int ws_wcp_config_validate(const WsWcpConfig *config);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_config_validate",
+      "description": [
+        "验证全部字段，1有效/0无效，不改变输入。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "config",
+          "type": "const WsWcpConfig *",
+          "required": true,
+          "description": "完整配置结构；default写入输出，其它函数只借用/复制。字段类型、单位、范围见wcp.options和原生类型定义。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "验证全部字段，1有效/0无效，不改变输入。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-create",
+      "name": "ws_wcp_create",
+      "signature": "WsWcp * ws_wcp_create(WsNet *net);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_create",
+      "description": [
+        "借用存活的WsNet，分配引擎；成功拥有指针，失败NULL。net必须比引擎长寿。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "net",
+          "type": "WsNet *",
+          "required": true,
+          "description": "同一provider的有效WsNet，借用，必须比引擎及全部内部net op长寿。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "WsWcp *",
+          "description": "借用存活的WsNet，分配引擎；成功拥有指针，失败NULL。net必须比引擎长寿。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-destroy",
+      "name": "ws_wcp_destroy",
+      "signature": "void ws_wcp_destroy(WsWcp *engine);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_destroy",
+      "description": [
+        "NULL安全；关闭全部对象与net op，释放ByteBuf引用；之后不能再complete旧op。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-open",
+      "name": "ws_wcp_open",
+      "signature": "int ws_wcp_open(WsWcp *engine, uint64_t owner, WsBufOwner *buffers, const WsNetAddress *address, const WsWcpConfig *config, bool listener, uint64_t now_ms, WsWcpHandle *out, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_open",
+      "description": [
+        "复制配置，保留buffer owner；返回listener或CONNECTING session token；1成功/0失败，out先清0。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "buffers",
+          "type": "WsBufOwner *",
+          "required": true,
+          "description": "同一provider、当前VM的有效WsBufOwner；open保留引用，关闭端点时释放；必须先关闭WCP再close此owner。"
+        },
+        {
+          "name": "address",
+          "type": "const WsNetAddress *",
+          "required": true,
+          "description": "数字IP的WsNetAddress值，family4/6、host-order port；listener端口0允许，client目的端口必须1..65535；只复制不保留指针。"
+        },
+        {
+          "name": "config",
+          "type": "const WsWcpConfig *",
+          "required": true,
+          "description": "完整配置结构；default写入输出，其它函数只借用/复制。字段类型、单位、范围见wcp.options和原生类型定义。"
+        },
+        {
+          "name": "listener",
+          "type": "bool",
+          "required": true,
+          "description": "open中的bool：true创建UDP监听器，false创建客户端候选；accept中的WsWcpHandle：本owner精确监听器token。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "与WsNet一致的逻辑单调毫秒，不能倒退；由宿主传入，不使用wall clock。"
+        },
+        {
+          "name": "out",
+          "type": "WsWcpHandle *",
+          "required": true,
+          "description": "必填调用方输出指针，按签名提供正确布局；具体成功所有权、失败初值见函数说明。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "复制配置，保留buffer owner；返回listener或CONNECTING session token；1成功/0失败，out先清0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-accept",
+      "name": "ws_wcp_accept",
+      "signature": "int ws_wcp_accept(WsWcp *engine, uint64_t owner, WsWcpHandle listener, WsWcpHandle *out, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_accept",
+      "description": [
+        "非阻塞取一个READY未接收会话，1成功/0失败；WCP_EMPTY为正常无结果。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "listener",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "open中的bool：true创建UDP监听器，false创建客户端候选；accept中的WsWcpHandle：本owner精确监听器token。"
+        },
+        {
+          "name": "out",
+          "type": "WsWcpHandle *",
+          "required": true,
+          "description": "必填调用方输出指针，按签名提供正确布局；具体成功所有权、失败初值见函数说明。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "非阻塞取一个READY未接收会话，1成功/0失败；WCP_EMPTY为正常无结果。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-send",
+      "name": "ws_wcp_send",
+      "signature": "int ws_wcp_send(WsWcp *engine, uint64_t owner, WsWcpHandle session, WsByteBuf *buffer, unsigned link_id, uint64_t now_ms, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_send",
+      "description": [
+        "保存ByteBuf可读区不可变快照；1仅接纳/0失败不改变原buffer或旧待发消息。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "session",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner、本引擎创建的精确session token，不能用listener token代替。"
+        },
+        {
+          "name": "buffer",
+          "type": "WsByteBuf *",
+          "required": true,
+          "description": "本buffers owner的打开ByteBuf，借用可读区；成功保存不可变快照，不消费索引，不转移调用者引用；原包装可立即修改或关闭。"
+        },
+        {
+          "name": "link_id",
+          "type": "unsigned",
+          "required": true,
+          "description": "发送时unsigned 0..255；receive时必填输出unsigned*，成功写入消息link，失败不读取旧值。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "与WsNet一致的逻辑单调毫秒，不能倒退；由宿主传入，不使用wall clock。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "保存ByteBuf可读区不可变快照；1仅接纳/0失败不改变原buffer或旧待发消息。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-receive",
+      "name": "ws_wcp_receive",
+      "signature": "int ws_wcp_receive(WsWcp *engine, uint64_t owner, WsWcpHandle session, WsByteBuf **out, unsigned *link_id, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_receive",
+      "description": [
+        "非阻塞取完整消息，1成功转移一个ByteBuf引用，调用方release；0失败且out=NULL。WCP_EMPTY正常。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "session",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner、本引擎创建的精确session token，不能用listener token代替。"
+        },
+        {
+          "name": "out",
+          "type": "WsByteBuf **",
+          "required": true,
+          "description": "必填WsByteBuf**，进入时置NULL；成功转移一个完整只读ByteBuf引用，调用方必须ws_buf_release；失败不消费消息。"
+        },
+        {
+          "name": "link_id",
+          "type": "unsigned *",
+          "required": true,
+          "description": "发送时unsigned 0..255；receive时必填输出unsigned*，成功写入消息link，失败不读取旧值。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "非阻塞取完整消息，1成功转移一个ByteBuf引用，调用方release；0失败且out=NULL。WCP_EMPTY正常。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-status",
+      "name": "ws_wcp_status",
+      "signature": "int ws_wcp_status(WsWcp *engine, uint64_t owner, WsWcpHandle handle, WsWcpStats *out, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_status",
+      "description": [
+        "写入统计快照；1活动/0不存在或已失败，失败仍填写可获得状态。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "handle",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner创建的listener或session token；close幂等，其它接口遇到失效token返回WCP_CLOSED。"
+        },
+        {
+          "name": "out",
+          "type": "WsWcpStats *",
+          "required": true,
+          "description": "必填WsWcpStats*输出，先清零；存在的对象即使失败也尽可能写入状态。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "写入统计快照；1活动/0不存在或已失败，失败仍填写可获得状态。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-address",
+      "name": "ws_wcp_address",
+      "signature": "int ws_wcp_address(WsWcp *engine, uint64_t owner, WsWcpHandle handle, bool peer, WsNetAddress *out, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_address",
+      "description": [
+        "写入独立地址值；1成功/0错误，无fd转交。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "handle",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner创建的listener或session token；close幂等，其它接口遇到失效token返回WCP_CLOSED。"
+        },
+        {
+          "name": "peer",
+          "type": "bool",
+          "required": true,
+          "description": "true查询session远端，false查询底层UDP本地地址；listener不支持peer查询。"
+        },
+        {
+          "name": "out",
+          "type": "WsNetAddress *",
+          "required": true,
+          "description": "必填调用方输出指针，按签名提供正确布局；具体成功所有权、失败初值见函数说明。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "写入独立地址值；1成功/0错误，无fd转交。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-reconnect",
+      "name": "ws_wcp_reconnect",
+      "signature": "int ws_wcp_reconnect(WsWcp *engine, uint64_t owner, WsWcpHandle session, uint64_t now_ms, const char **error);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_reconnect",
+      "description": [
+        "客户端READY会话转RECONNECTING；1仅接纳/0失败；不自动重连。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "session",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner、本引擎创建的精确session token，不能用listener token代替。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "与WsNet一致的逻辑单调毫秒，不能倒退；由宿主传入，不使用wall clock。"
+        },
+        {
+          "name": "error",
+          "type": "const char **",
+          "required": false,
+          "description": "可选const char**输出，失败写入借用常量code；成功不依赖旧值。正常EMPTY与失败分类见函数返回约定。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "int",
+          "description": "客户端READY会话转RECONNECTING；1仅接纳/0失败；不自动重连。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-close",
+      "name": "ws_wcp_close",
+      "signature": "void ws_wcp_close(WsWcp *engine, uint64_t owner, WsWcpHandle handle);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_close",
+      "description": [
+        "幂等按owner+token关闭；listener级联，session独立关闭。不等待排空、不发远端通知。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        },
+        {
+          "name": "handle",
+          "type": "WsWcpHandle",
+          "required": true,
+          "description": "本owner创建的listener或session token；close幂等，其它接口遇到失效token返回WCP_CLOSED。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-close-owner",
+      "name": "ws_wcp_close_owner",
+      "signature": "void ws_wcp_close_owner(WsWcp *engine, uint64_t owner);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_close_owner",
+      "description": [
+        "NULL安全，销毁指定owner全部WCP对象；须先于该ByteBuf owner关闭。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "owner",
+          "type": "uint64_t",
+          "required": true,
+          "description": "非零module incarnation/原生所有者ID。句柄只能由创建时owner操作。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-step",
+      "name": "ws_wcp_step",
+      "signature": "void ws_wcp_step(WsWcp *engine, uint64_t now_ms);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_step",
+      "description": [
+        "仅驱动有界状态机与提交net op，不poll、不调用Lua；与net使用同一单调毫秒时钟。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "与WsNet一致的逻辑单调毫秒，不能倒退；由宿主传入，不使用wall clock。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-complete",
+      "name": "ws_wcp_complete",
+      "signature": "bool ws_wcp_complete(WsWcp *engine, WsNetOp *operation, uint64_t now_ms);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_complete",
+      "description": [
+        "仅通过op指针身份认领内部op；true时已处理/释放op，false时调用方继续普通net完成分派。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "operation",
+          "type": "WsNetOp *",
+          "required": true,
+          "description": "由共享WsNet take_completion得到的完成op。引擎仅通过指针身份认领；true后已释放不得再次访问，false不转移引用。"
+        },
+        {
+          "name": "now_ms",
+          "type": "uint64_t",
+          "required": true,
+          "description": "与WsNet一致的逻辑单调毫秒，不能倒退；由宿主传入，不使用wall clock。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "bool",
+          "description": "仅通过op指针身份认领内部op；true时已处理/释放op，false时调用方继续普通net完成分派。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-next-deadline",
+      "name": "ws_wcp_next_deadline",
+      "signature": "uint64_t ws_wcp_next_deadline(const WsWcp *engine);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_next_deadline",
+      "description": [
+        "返回下一协议驱动毫秒期限；无活动端点返回UINT64_MAX。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "const WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "uint64_t",
+          "description": "返回下一协议驱动毫秒期限；无活动端点返回UINT64_MAX。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "ws-wcp-take-failure",
+      "name": "ws_wcp_take_failure",
+      "signature": "bool ws_wcp_take_failure(WsWcp *engine, WsWcpFailure *out);",
+      "category": "内部C接口",
+      "summary": "内部原生接口：ws_wcp_take_failure",
+      "description": [
+        "true时复制并消费一个有界合并失败摘要；false无结果。code为常量，不含token/payload。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [
+        {
+          "name": "engine",
+          "type": "WsWcp *",
+          "required": true,
+          "description": "当前provider创建的引擎，所属worker调用；除destroy/close_owner/step/complete/next_deadline/take_failure明确允许NULL外须有效。不得跨provider释放。"
+        },
+        {
+          "name": "out",
+          "type": "WsWcpFailure *",
+          "required": true,
+          "description": "必填WsWcpFailure*输出；true写入并消费一项合并摘要，code借用常量；false不读取旧内容。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "bool",
+          "description": "true时复制并消费一个有界合并失败摘要；false无结果。code为常量，不含token/payload。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "失败状态",
+          "description": "默认1成功/0失败（error常量code）；create失败NULL；complete/take_failure为是否认领/取出；void清理幂等。调用者按本文约定处理正常EMPTY与实际失败，宿主记录失败日志。"
+        }
+      ],
+      "notes": [
+        "仅内部C/宿主使用；归属worker线程调用，无Lua回调或yield。",
+        "动态调用经已验证WsIoApiV1函数表，同进程同provider，net/owner须覆盖所持资源生命周期。",
+        "error输出为借用常量code；失败摘要由宿主负责日志，同一失败避免逐层重复。"
+      ],
+      "examples": [
+        {
+          "title": "原生有界默认配置",
+          "language": "c",
+          "code": "WsWcpConfig config;\napi->ws_wcp_config_default(&config);\nint valid=api->ws_wcp_config_validate(&config);\n/* api为已验证函数表；valid为1后将config传给ws_wcp_open。 */"
+        }
+      ],
+      "aliases": []
+    },
+    {
+      "id": "wcp-native-types",
+      "name": "原生WCP类型",
+      "signature": "typedef struct WsWcp WsWcp;\ntypedef uint64_t WsWcpHandle;\ntypedef struct WsWcpConfig {\n    unsigned mtu, max_sessions, max_links, max_message_bytes;\n    unsigned send_queue_bytes, receive_bytes, queue_packets;\n    unsigned handshake_ms, idle_ms, keepalive_ms;\n    bool pacing;\n    /* Unlisted links use reliable policy/priority0. At most max_links live. */\n    unsigned char policy[256];\n    int priority[256];\n} WsWcpConfig;\ntypedef struct WsWcpStats {\n    unsigned state;\n    size_t sessions, links, send_bytes, receive_bytes, pending_accept, ready_messages;\n    uint64_t sent_packets, retransmits, received_packets, dropped_packets;\n    unsigned rto_ms, srtt_ms, cwnd_bytes;\n} WsWcpStats;\n/* Async failures are bounded/coalesced by owner+code, never contain payload,\n * token or untrusted text. The host drains and logs count at its boundary. */\ntypedef struct WsWcpFailure {\n    uint64_t owner, handle, count;\n    const char *code;\n} WsWcpFailure;",
+      "category": "内部C接口",
+      "summary": "原生WCP句柄与公开结构。",
+      "description": [
+        "完整定义见wcp.h；WsWcp为opaque engine，WsWcpHandle为引擎内世代token。",
+        "WsWcpConfig字段与wcp.options一致，policy[256]为0..3，priority[256]为-100..100；未配置元素为0。",
+        "WsWcpStats与wcp.statistics对应，state原生枚举为CONNECTING=0/READY=1/RECONNECTING=2/CLOSED=3。",
+        "WsWcpFailure字段为owner、handle、count及借用常量code；最多32项，按owner/code合并；溢出明确WCP_DIAGNOSTIC_OVERFLOW。"
+      ],
+      "status": "implemented",
+      "language": "C",
+      "source": "clib/wsio/include/wsio/wcp.h",
+      "params": [],
+      "returns": [],
+      "errors": [
+        {
+          "code": "WCP_ARGUMENT / 参数错误",
+          "description": "非法字段、类型、范围或错误对象种类抛异常；记录安全错误摘要。"
+        },
+        {
+          "code": "WCP_BUSY",
+          "description": "同一对象已有同类等待，本次未接纳。"
+        },
+        {
+          "code": "WCP_QUEUE_FULL / WCP_LINK_LIMIT / WCP_LIMIT / WCP_MEMORY",
+          "description": "队列、link、会话、原生元数据或ByteBuf预算不足；send拒绝保留旧队列和原buffer。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "等待超时；accept/recv保留对象，connect/reconnect关闭本地候选；已接纳发送/对端状态不保证撤销。"
+        },
+        {
+          "code": "WCP_CLOSED / WCP_PEER_CLOSED / MODULE_STOPPING",
+          "description": "对象、对端或所属module关闭；等待唤醒，资源由原生边界回收。"
+        },
+        {
+          "code": "WCP_HANDSHAKE_TIMEOUT / WCP_RECONNECT_TIMEOUT / WCP_TIMEOUT / WCP_SEND_IO / WCP_RECEIVE_IO",
+          "description": "握手/重连/空闲期限或异步网络失败；会话/端点停止，宿主ws.wcp ERROR有界汇总。"
+        },
+        {
+          "code": "WCP_MESSAGE_TOO_LARGE / WCP_FRAGMENT_POLICY / WCP_POLICY_MISMATCH / WCP_RESET_UNSUPPORTED / WCP_REASSEMBLY",
+          "description": "消息过大或两端策略不兼容；首版拒绝reset flags，可丢策略不允许多片；严重协议错误关闭会话。"
+        }
+      ],
+      "notes": [
+        "require(\"ws.wcp\")为当前VM原生组件，server/test profile可用；不需要具名module、MQ或管理权限。",
+        "除close外均要求managed Task；prepare禁副作用，遵守测试wait guard。对象绑定精确incarnation，不能经MQ共享句柄。",
+        "无加密或数据包认证；随机会话ID及重连token不是安全传输保证。跨语言必须配置相同link策略。",
+        "兼容wtools/net/wcp当前自定义变长包头；当前不支持ClearSend/ClearRecv控制标记、不提供自动重连或任意业务Lua datagram layer。",
+        "协议每10ms有界驱动；每轮输出最多128包/1MiB，端点待发最多64包。全Runtime最多128端点、1024会话、32MiB协议元数据，另受ByteBuf与net限制。",
+        "实际失败记录ws.wcp ERROR；异步按owner/code有界合并，最多32项、每秒汇总。正常重复/乱序/重传及accept/recv轮询超时不记错误。"
+      ],
+      "examples": [
+        {
+          "title": "Lua兼容片段：在启动任务中握手与回显",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nlocal wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nreturn {init=function()\n local listener=assert(wcp.listen(\"127.0.0.1\",0))\n local port=listener:local_address().port\n module.spawn_child(function()\n  local peer=assert(listener:accept(2000))\n  local input,e,link=peer:recv(2000);assert(input,e)\n  assert(peer:send(input,link));input:close()\n end)\n local client=assert(wcp.connect(\"127.0.0.1\",port))\n local output=bytebuf.from(\"hello\")\n assert(client:send(output));output:close()\n local reply,e=client:recv(2000);assert(reply,e)\n assert(reply:to_string()==\"hello\");reply:close()\n client:close();listener:close()\nend}"
+        }
+      ],
+      "aliases": [
+        "WsWcp",
+        "WsWcpHandle",
+        "WsWcpConfig",
+        "WsWcpStats",
+        "WsWcpFailure"
+      ]
+    }
+  ]
+}

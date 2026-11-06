@@ -70,7 +70,7 @@ class FrameworkExtensionTests(unittest.TestCase):
 
     def test_only_implemented_host_adapters_grant_ws_value_bindings(self):
         found = catalog.discover(self.root)
-        self.assertEqual({row["name"] for row in found["exports"]}, {"ws.net", "ws.bytebuf"})
+        self.assertEqual({row["name"] for row in found["exports"]}, {"ws.net", "ws.bytebuf", "ws.wcp"})
         self.assertEqual(found["providers"][0]["capabilities"], [{"id": "wsio.core", "abi_major": 1, "abi_minor": 0}])
         self.assertTrue(all(row["adapter"] == "wsio-v1" for row in found["exports"]))
         for key, value in (("name", "ws.fake"), ("adapter", "future-factory"), ("kind", "c"), ("name", {})):
@@ -106,9 +106,9 @@ class FrameworkExtensionTests(unittest.TestCase):
         self.assertEqual(index["ws_version"], (ROOT / "VERSION").read_text().strip())
         self.assertEqual(index["framework_catalog_digest"], found["digest"])
         self.assertEqual(len({row["path"] for row in index["modules"]}), len(index["modules"]))
-        rows = [row for row in index["apis"] if row["module"] in ("ws.net", "ws.bytebuf")]
+        rows = [row for row in index["apis"] if row["module"] in ("ws.net", "ws.bytebuf", "ws.wcp")]
         self.assertTrue(rows)
-        self.assertTrue(all(row["origin"] == "framework" and row["provider_id"] == "wsio" and row["provider_version"] == "1.0.0" for row in rows))
+        self.assertTrue(all(row["origin"] == "framework" and row["provider_id"] == "wsio" and row["provider_version"] == "1.1.0" for row in rows))
         self.assertTrue(all(row["kind"] in ("function", "method") for row in rows))
         for row in rows:
             self.assertLessEqual(row["line"], rendered[row["path"]].count("\n") + 1)
@@ -123,17 +123,17 @@ class FrameworkExtensionTests(unittest.TestCase):
         self.assertEqual(manifest["sdk_digest"], json.loads(rendered["index.json"])["digest"])
         self.assertEqual(manifest["ws_version"], (ROOT / "VERSION").read_text().strip())
         self.assertEqual((target / "VERSION").read_bytes(), (ROOT / "VERSION").read_bytes())
-        self.assertEqual({path.name for path in (target / "sdk/ws").glob("*.wd")}, {"types.wd", "net.wd", "bytebuf.wd"})
+        self.assertEqual({path.name for path in (target / "sdk/ws").glob("*.wd")}, {"types.wd", "net.wd", "bytebuf.wd", "wcp.wd"})
         for name, identity in manifest["files"].items():
             content = (target / name).read_bytes()
             self.assertEqual(identity, {"sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)})
-        for name in ("ws/types.wd", "ws/net.wd", "ws/bytebuf.wd"):
+        for name in ("ws/types.wd", "ws/net.wd", "ws/bytebuf.wd", "ws/wcp.wd"):
             self.assertEqual((target / "sdk" / name).read_bytes(), (self.sdk_root / name).read_bytes())
         subset = json.loads((target / "sdk/index.json").read_text())
         self.assertTrue(subset["subset"])
         self.assertEqual(subset["ws_version"], manifest["ws_version"])
-        self.assertEqual({row["name"] for row in subset["modules"]}, {"ws.types", "ws.net", "ws.bytebuf"})
-        self.assertTrue(all(row["module"] in ("ws.net", "ws.bytebuf") for row in subset["apis"]))
+        self.assertEqual({row["name"] for row in subset["modules"]}, {"ws.types", "ws.net", "ws.bytebuf", "ws.wcp"})
+        self.assertTrue(all(row["module"] in ("ws.net", "ws.bytebuf", "ws.wcp") for row in subset["apis"]))
         release.build(self.build, root=self.root, sdk_root=self.sdk_root, check=True)
 
     def test_stale_sdk_or_modified_release_is_preserved(self):

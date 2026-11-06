@@ -281,7 +281,7 @@
       "category": "框架扩展 / C SDK",
       "summary": "设置宿主装载校验，不提供Lua绑定权限。",
       "description": [
-        "未指定expected id/version时接受任意合法provider；wsio宿主明确要求id=wsio、version=1.0.0。校验回调在common metadata验证之后、canonical注册之前执行；失败不会占据该provider id。",
+        "未指定expected id/version时接受任意合法provider；wsio宿主明确要求id=wsio、version=1.1.0。校验回调在common metadata验证之后、canonical注册之前执行；失败不会占据该provider id。",
         "validate只能读取/query候选表，不得执行能力、初始化资源或递归加载provider。context仅在此次load期间借用，不被provider保留。"
       ],
       "status": "implemented",
@@ -625,7 +625,7 @@
       "summary": "按可执行文件位置初始化必需的wsio provider。",
       "description": [
         "生产/测试Runtime必须在任何buf/net/reactor core调用前完成。Linux通过/proc/self/exe、macOS通过_NSGetExecutablePath取得实际可执行文件，再定位../lib/libwsio.so或libwsio.dylib；不依赖cwd或环境变量。",
-        "要求provider wsio、版本1.0.0、capability wsio.core ABI1，校验完整WsIoApiV1尺寸、各公开C结构布局、指针宽度及全部函数非NULL。失败没有静态回退。",
+        "要求provider wsio、版本1.1.0、capability wsio.core ABI1，校验完整WsIoApiV1尺寸、各公开C结构布局、指针宽度及全部函数非NULL。失败没有静态回退。",
         "初始化成功后线程安全地发布同一只读API；后续Runtime复用。check/build与ws --version不必加载库。默认位置当前仅实现Linux/macOS。"
       ],
       "status": "implemented",

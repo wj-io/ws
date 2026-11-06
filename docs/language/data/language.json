@@ -1052,9 +1052,9 @@
       "title": "独立C能力库与声明发布",
       "section": "框架规则",
       "status": "implemented",
-      "summary": "ws.net/ws.bytebuf使用独立wsio动态库，编译器与编辑器读取同一可信catalog。",
+      "summary": "ws.net/ws.bytebuf/ws.wcp使用独立wsio动态库，编译器与编辑器读取同一可信catalog。",
       "description": [
-        "ws.net和ws.bytebuf的声明由clib/wsio/extension.json登记的wsio-v1宿主适配器授权，仅server/test环境可执行导入；仅类型声明不会装载或初始化原生库。SDK索引记录provider、版本、ABI和能力身份，VSIX只含声明与索引。",
+        "ws.net、ws.bytebuf和ws.wcp的声明由clib/wsio/extension.json登记的wsio-v1宿主适配器授权，仅server/test环境可执行导入；仅类型声明不会装载或初始化原生库。SDK索引记录provider、版本、ABI和能力身份，VSIX只含声明与索引。",
         "check/build、SDK生成及编辑器不dlopen原生库。服务启动时加载bin/ws相邻lib/libwsio.so（Linux）或libwsio.dylib（macOS），校验描述符、精确版本、能力表尺寸、公开结构布局与函数指针；缺失或不兼容会失败。",
         "框架能力库、VM内lualib静态类库与具有MQ身份的C/WS module分别维护。当前通用扩展入口支持版本化纯C能力表；第三方WS API工厂和调度器插件仍待实现，不能只写.wd或manifest伪造运行时实现。"
       ],
@@ -1066,7 +1066,7 @@
         }
       ],
       "notes": [
-        "所有module继续通过现有ws.net/ws.bytebuf API使用；跨VM共享pin与COW规则保留。",
+        "所有module继续通过现有ws.net/ws.bytebuf/ws.wcp API使用；跨VM共享pin与COW规则保留。",
         "已接受的库驻留到进程退出，原生升级需重启；不等于WS业务代码已实现完整热更新。"
       ]
     },
@@ -1392,6 +1392,36 @@
         "../../modules/ws/http_debug/main.ws",
         "../../modules/ws/http_server/main.ws",
         "../../modules/ws/http_debug/web/src/app.jsx"
+      ]
+    },
+    {
+      "id": "framework-wcp",
+      "title": "WCP可靠UDP与ByteBuf",
+      "section": "框架与SDK",
+      "status": "implemented",
+      "summary": "当前VM直接require ws.wcp，使用原生ByteBuf收发完整消息。",
+      "description": [
+        "ws.wcp与ws.net同属wsio原生provider，server/test profile可用，检查/编译不加载动态库。需要运行时部署配套libwsio；.wd本身不创建能力。",
+        "listen不yield，connect/accept/recv/reconnect可yield且需要managed Task；send不yield，只表示本地队列接纳。ByteBuf发送保存可读区快照，不消费原reader；接收为完整只读消息，调用者close。",
+        "reliable/control支持分片，按link独立有序并共享拥塞控制；latest/lossy只支持单datagram，允许丢失。显式重连核对原session token和窗口，不自动新建会话或重放业务。",
+        "未提供加密/消息认证、自动重连、reset flags、任意Lua datagram layer或消息确认receipt。close不等待排空或通知远端；停止/重启原生回收，不能保留Lua状态。",
+        "完整运行例子在examples/wcp；参数、范围、预算、错误与所有权以API手册WCP部分为准。"
+      ],
+      "examples": [
+        {
+          "title": "预期成功：编译期检查WCP与ByteBuf签名，不执行网络操作",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local wcp=require(\"ws.wcp\")\nlocal bytebuf=require(\"ws.bytebuf\")\nlocal type T=require(\"ws.types\")\nlocal function send(peer:T.WsWcpSession): boolean\n local payload=bytebuf.from(\"hello\")\n local accepted=peer:send(payload,1)\n payload:close()\n return accepted==true\nend\nreturn {send=send}"
+        }
+      ],
+      "notes": [
+        "WS编译检查不证明UDP送达或业务完成。",
+        "完整实现通过可信framework catalog授权，不能用同名项目声明冒充。"
+      ],
+      "sources": [
+        "../../examples/wcp/README.md",
+        "../../clib/wsio/src/wcp/ORIGIN.json"
       ]
     }
   ]

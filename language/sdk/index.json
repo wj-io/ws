@@ -1,8 +1,8 @@
 {
   "format_version": 1,
   "ws_version": "0.3.0-dev",
-  "digest": "7a6864b7fa18e8fe97c9377a7dd374faf181983444cfcd8f3fbd157336af3982",
-  "api_count": 139,
+  "digest": "76ee4acf36848e9a815a052637bc8f184bec199d7af6d9899967c9f321204bb9",
+  "api_count": 152,
   "catalog_digest": "10b0fe862659e66e8b2149d22a78531e8357a103e90c83c2f3a67af100f31946",
   "catalog_files": [
     {
@@ -31,11 +31,11 @@
       "library_id": "http"
     }
   ],
-  "framework_catalog_digest": "707510d9e4789cead2c66dfdbe0be7e50d1c2c6582b2df2ce1f80a9238b92e87",
+  "framework_catalog_digest": "d2b7b0061989ebce54cfd75c5517b4416a2fbc794bb9bdddfcda96461f365a05",
   "framework_providers": [
     {
       "id": "wsio",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -48,7 +48,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     }
   ],
@@ -63,7 +64,7 @@
         "test"
       ],
       "provider_id": "wsio",
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -76,7 +77,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ],
       "profile_bits": 3
     },
@@ -90,7 +92,7 @@
         "test"
       ],
       "provider_id": "wsio",
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -103,7 +105,36 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
+      ],
+      "profile_bits": 3
+    },
+    {
+      "name": "ws.wcp",
+      "kind": "host-adapter",
+      "adapter": "wsio-v1",
+      "sdk_path": "ws/wcp.wd",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_id": "wsio",
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
       ],
       "profile_bits": 3
     }
@@ -127,15 +158,15 @@
     },
     {
       "path": "ws/admin.wd",
-      "sha256": "fe4fec0668fcdabed6c99feadaed62c7b17446d16cdc14e8a65bf63a570b4aea"
+      "sha256": "e866afc393c7d8dcf580a6c1a1688be201c951da28e99a5d0baa9015d8181c9b"
     },
     {
       "path": "ws/bytebuf.wd",
-      "sha256": "50c4bf8bab1b79b163748472eba7175840d52b9b007630a7885a2e0a8f6825fc"
+      "sha256": "fd9f0f5d0a47df7919908dbc2ba5e7dcf10919b66d113c48b04f59e34b6826d8"
     },
     {
       "path": "ws/conf.wd",
-      "sha256": "a18faa5c23fad536e67e899fe1e74df85a7bca7a812cfee707f289961cc7722b"
+      "sha256": "bd8a1c3c442ba96dde9ea1ea9da2588794828f48aba90db0f59dd74aa02395fe"
     },
     {
       "path": "ws/http.wd",
@@ -143,27 +174,31 @@
     },
     {
       "path": "ws/log.wd",
-      "sha256": "cab4ce96b9d9867c48806257e6983fcc5448ab08d8576ba37632937385ec5573"
+      "sha256": "e3ae039fdc8377c0d64a84c32a686e8941e69b7a9ca187ffdd8b08e3b0e1f36f"
     },
     {
       "path": "ws/module.wd",
-      "sha256": "14599dfc3af2d1a888898d4164fab07b6d8afee502d937984513bcc103083743"
+      "sha256": "4544ecb3af6be1f20918fa0d283629ccdcc99fb50eac96988fd5f692441168a7"
     },
     {
       "path": "ws/net.wd",
-      "sha256": "82949ea50d0d6e62e215b1c394815a82a10db1a3a8de39d6497029dae1a5ab8a"
+      "sha256": "b4447ee8eb119d749444f70eaa016dfb6b2f56881f27138e8eadf30c1a201ff5"
     },
     {
       "path": "ws/shared.wd",
-      "sha256": "211a32384b6314da43dda69134543e1f8c2b092bfb6de1d3013e3e892631b8dc"
+      "sha256": "78da06517b4aaac4be90d5d0c7a5bcca7336727a8ad6f84016700a9841e1d76e"
     },
     {
       "path": "ws/test.wd",
-      "sha256": "6ef7afa3a7ca6ccfa00e18677bfd44731a760d1c717c67f6e47a5626d4276ccc"
+      "sha256": "4ef38f0f192c098d8392c15baa5891a3b6bd9cbf030fba9d1da2d8cf260413c3"
     },
     {
       "path": "ws/types.wd",
-      "sha256": "c0b936a1cfde3af21780aca5af49cce304aa54a8e4d16030509c0c39b9f17862"
+      "sha256": "cd116c8da33fd8ceacc13fba06f3b1e73b61437b8d70f0b0ad695f2d69d7eab8"
+    },
+    {
+      "path": "ws/wcp.wd",
+      "sha256": "6c08cc3d02086e581dd2077adcc85777d73318e7a12afb2a21add582e9c68e58"
     }
   ],
   "modules": [
@@ -250,7 +285,7 @@
       "adapter": "wsio-v1",
       "implementation_kind": "host-adapter",
       "provider_available": true,
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -263,7 +298,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -281,7 +317,7 @@
       "adapter": "wsio-v1",
       "implementation_kind": "host-adapter",
       "provider_available": true,
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -294,7 +330,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -306,6 +343,38 @@
       "profiles": [
         "server",
         "test"
+      ]
+    },
+    {
+      "name": "ws.wcp",
+      "path": "ws/wcp.wd",
+      "scope": "business",
+      "origin": "framework",
+      "kind": "host-adapter",
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -425,7 +494,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -438,7 +507,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -467,7 +537,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -480,7 +550,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -510,7 +581,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -523,7 +594,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -552,7 +624,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -565,7 +637,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -595,7 +668,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -608,7 +681,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -638,7 +712,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -651,7 +725,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -681,7 +756,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -694,7 +769,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -723,7 +799,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -736,7 +812,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -765,7 +842,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -778,7 +855,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -807,7 +885,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -820,7 +898,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -850,7 +929,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -863,7 +942,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -892,7 +972,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -905,7 +985,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -934,7 +1015,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -947,7 +1028,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -976,7 +1058,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -989,7 +1071,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1019,7 +1102,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1032,7 +1115,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1062,7 +1146,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1075,7 +1159,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1104,7 +1189,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1117,7 +1202,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1418,7 +1504,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1431,7 +1517,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1461,7 +1548,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1474,7 +1561,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1503,7 +1591,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1516,7 +1604,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1546,7 +1635,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1559,7 +1648,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1588,7 +1678,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1601,7 +1691,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1630,7 +1721,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1643,7 +1734,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1673,7 +1765,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1686,7 +1778,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1715,7 +1808,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1728,7 +1821,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1758,7 +1852,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1771,7 +1865,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1801,7 +1896,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1814,7 +1909,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1843,7 +1939,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1856,7 +1952,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1885,7 +1982,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1898,7 +1995,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1928,7 +2026,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1941,7 +2039,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -1971,7 +2070,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -1984,7 +2083,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2014,7 +2114,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2027,7 +2127,494 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpListener:accept",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1722,
+      "signature": "WcpListener:accept([timeout_ms]) -> session|nil, error",
+      "declaration": "function(self: WsWcpListener, timeout_ms?: integer | nil): WsWcpSession | nil, string | nil",
+      "summary": "等待一个完成服务器握手的会话。",
+      "description": [
+        "可yield；每个监听器只允许一个accept等待。TIMEOUT是正常轮询，监听器继续工作。",
+        "Go兼容握手不要求CONNECT_ACK；pending accept与全部session共享max_sessions上限，重复CONNECT在同地址活会话存在时幂等。"
+      ],
+      "entry": "wcp-accept",
+      "member": "accept",
+      "owner": "WcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpListener:close",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1763,
+      "signature": "WcpListener:close() -> true",
+      "declaration": "function(self: WsWcpListener): boolean",
+      "summary": "幂等关闭本地资源。",
+      "description": [
+        "不yield；可用于<close>。listener关闭其全部会话；session关闭自身。",
+        "当前close不发送远端CLOSE包；远端通过空闲超时发现。资源释放不等待ACK，不能视作已排空发送队列。",
+        "GC兜底，module停止/重启/OOM原生清理，不依赖finalizer；在途UDP/已接纳业务副作用不能撤销。"
+      ],
+      "entry": "wcp-wcplistener-close",
+      "member": "close",
+      "owner": "WcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpListener:local_address",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1742,
+      "signature": "WcpListener:local_address() -> address|nil, error",
+      "declaration": "function(self: WsWcpListener): WsNetAddress | nil, string | nil",
+      "summary": "查询本地UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "entry": "wcp-wcplistener-local-address",
+      "member": "local_address",
+      "owner": "WcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpListener:stats",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1783,
+      "signature": "WcpListener:stats() -> statistics|nil, error",
+      "declaration": "function(self: WsWcpListener): WsWcpStats | nil, string | nil",
+      "summary": "读取对象的有界协议统计。",
+      "description": [
+        "不yield；字段详见wcp.statistics。关闭/失败对象返回nil,code；不是业务送达确认。"
+      ],
+      "entry": "wcp-wcplistener-stats",
+      "member": "stats",
+      "owner": "WcpListener",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:close",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1902,
+      "signature": "WcpSession:close() -> true",
+      "declaration": "function(self: WsWcpSession): boolean",
+      "summary": "幂等关闭本地资源。",
+      "description": [
+        "不yield；可用于<close>。listener关闭其全部会话；session关闭自身。",
+        "当前close不发送远端CLOSE包；远端通过空闲超时发现。资源释放不等待ACK，不能视作已排空发送队列。",
+        "GC兜底，module停止/重启/OOM原生清理，不依赖finalizer；在途UDP/已接纳业务副作用不能撤销。"
+      ],
+      "entry": "wcp-wcpsession-close",
+      "member": "close",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:local_address",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1881,
+      "signature": "WcpSession:local_address() -> address|nil, error",
+      "declaration": "function(self: WsWcpSession): WsNetAddress | nil, string | nil",
+      "summary": "查询本地UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "entry": "wcp-wcpsession-local-address",
+      "member": "local_address",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:peer_address",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1942,
+      "signature": "WcpSession:peer_address() -> address|nil, error",
+      "declaration": "function(self: WsWcpSession): WsNetAddress | nil, string | nil",
+      "summary": "查询远端UDP地址。",
+      "description": [
+        "不yield；返回独立普通table，与ws.net address结构一致。"
+      ],
+      "entry": "wcp-wcpsession-peer-address",
+      "member": "peer_address",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:reconnect",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1861,
+      "signature": "WcpSession:reconnect([timeout_ms]) -> true|nil, error",
+      "declaration": "function(self: WsWcpSession, timeout_ms?: integer | nil): boolean | nil, string | nil",
+      "summary": "显式发起客户端原会话重连。",
+      "description": [
+        "仅客户端READY会话可调用，可yield；保留原UDP socket和窗口，按token+各link窗口摘要与服务器核对，不重新创建业务session或重放消息。",
+        "无自动重连，不承诺NAT迁移工具接口或进程/VM重启后续接。窗口不一致、对端已丢会话或超时会关闭本地session。",
+        "重连请求若因过多link/较小MTU不能装入单包，以WCP_RECONNECT_TOO_LARGE失败。"
+      ],
+      "entry": "wcp-reconnect",
+      "member": "reconnect",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:recv",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1838,
+      "signature": "WcpSession:recv([timeout_ms]) -> buffer|nil, error, link_id|nil",
+      "declaration": "function(self: WsWcpSession, timeout_ms?: integer | nil): WsByteBuf | nil, string | nil, integer | nil",
+      "summary": "等待并取出一条完整消息。",
+      "description": [
+        "可yield；每session一个recv等待。每link有序，不保证跨link顺序。",
+        "完整消息是只读ByteBuf，调用者close；可推进自身reader_index。单片共享存储，多片优先compose；超段数时预算内复制，非任意大包全程零复制。",
+        "ByteBuf可经现有MQ快照规则转交其它VM。慢消费者、重组和乱序缓存共同计receive_bytes并影响通告窗口。"
+      ],
+      "entry": "wcp-recv",
+      "member": "recv",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:send",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1814,
+      "signature": "WcpSession:send(buffer[, link_id]) -> true|nil, error",
+      "declaration": "function(self: WsWcpSession, buffer: WsByteBuf, link_id?: integer | nil): boolean | nil, string | nil",
+      "summary": "将完整消息接纳到有界发送队列。",
+      "description": [
+        "不yield；true只表示本地接纳，不表示UDP已提交、对端ACK或业务完成。接纳后最终失败可能异步发生并写日志。",
+        "读取调用时buffer可读区间，保存不可变原生快照，不推进原reader_index；原包装可立即close/修改，写时COW。",
+        "reliable/control支持分片，按link独立有序；latest/lossy仅支持单包(max=mtu-47)，允许丢失。latest只替换尚未分配SN的待发消息；拒绝时保留旧队列。",
+        "接纳发送不随Task结束或其它等待超时撤销。关闭组件会释放未完成数据，不提供flush/receipt承诺。",
+        "大消息切片如会放大实际保留存储，datagram采用预算内复制；不承诺每个包都零复制。"
+      ],
+      "entry": "wcp-send",
+      "member": "send",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "WcpSession:stats",
+      "module": "ws.wcp",
+      "path": "ws/types.wd",
+      "line": 1922,
+      "signature": "WcpSession:stats() -> statistics|nil, error",
+      "declaration": "function(self: WsWcpSession): WsWcpStats | nil, string | nil",
+      "summary": "读取对象的有界协议统计。",
+      "description": [
+        "不yield；字段详见wcp.statistics。关闭/失败对象返回nil,code；不是业务送达确认。"
+      ],
+      "entry": "wcp-wcpsession-stats",
+      "member": "stats",
+      "owner": "WcpSession",
+      "kind": "method",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2268,7 +2855,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2281,7 +2868,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2311,7 +2899,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2324,7 +2912,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2353,7 +2942,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2366,7 +2955,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2396,7 +2986,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2409,7 +2999,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -2439,7 +3030,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -2452,7 +3043,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -3614,7 +4206,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -3627,7 +4219,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -3656,7 +4249,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -3669,7 +4262,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -3698,7 +4292,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -3711,7 +4305,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -3740,7 +4335,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -3753,7 +4348,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -3782,7 +4378,7 @@
         "server",
         "test"
       ],
-      "provider_version": "1.0.0",
+      "provider_version": "1.1.0",
       "descriptor_abi": 1,
       "host_abi": 1,
       "capabilities": [
@@ -3795,7 +4391,8 @@
       "features": [
         "bytebuf",
         "net",
-        "reactor"
+        "reactor",
+        "wcp"
       ]
     },
     {
@@ -4141,6 +4738,93 @@
       "kind": "function",
       "origin": "builtin",
       "scope": "test-only"
+    },
+    {
+      "name": "wcp.connect",
+      "module": "ws.wcp",
+      "path": "ws/wcp.wd",
+      "line": 59,
+      "signature": "wcp.connect(host, port[, options[, timeout_ms]]) -> session|nil, error",
+      "declaration": "function(host: string, port: integer, options?: T.WsWcpOptions | nil, timeout_ms?: integer | nil): T.WsWcpSession | nil, string | nil",
+      "summary": "连接并等待WCP握手。",
+      "description": [
+        "可yield；成功表示本端收到服务器分配ID/token并完成握手，不表示业务处理完成。",
+        "connect超时关闭本地候选，不保证服务器没有临时会话；服务器没有强认证握手。"
+      ],
+      "entry": "wcp-connect",
+      "member": "connect",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
+    },
+    {
+      "name": "wcp.listen",
+      "module": "ws.wcp",
+      "path": "ws/wcp.wd",
+      "line": 34,
+      "signature": "wcp.listen(host, port[, options]) -> listener|nil, error",
+      "declaration": "function(host: string, port: integer, options?: T.WsWcpOptions | nil): T.WsWcpListener | nil, string | nil",
+      "summary": "创建WCP监听器。",
+      "description": [
+        "不yield；立即bind UDP，不等待客户端。后台协议进度由Runtime驱动。"
+      ],
+      "entry": "wcp-listen",
+      "member": "listen",
+      "owner": null,
+      "kind": "function",
+      "origin": "framework",
+      "scope": "business",
+      "provider": "wsio",
+      "provider_id": "wsio",
+      "adapter": "wsio-v1",
+      "implementation_kind": "host-adapter",
+      "provider_available": true,
+      "profiles": [
+        "server",
+        "test"
+      ],
+      "provider_version": "1.1.0",
+      "descriptor_abi": 1,
+      "host_abi": 1,
+      "capabilities": [
+        {
+          "id": "wsio.core",
+          "abi_major": 1,
+          "abi_minor": 0
+        }
+      ],
+      "features": [
+        "bytebuf",
+        "net",
+        "reactor",
+        "wcp"
+      ]
     },
     {
       "origin": "lualib",

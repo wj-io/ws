@@ -53,7 +53,7 @@ def main():
                    cwd=ROOT, check=True, timeout=120)
     for name, marker in (("demo", "DEMO_OK"), ("logging", "LOGGING_DEMO_OK"),
                          ("log_controls", "LOG_CONTROLS_OK"), ("generation", "GENERATED_APP_OK"),
-                         ("ws_language", "WS_LANGUAGE_RPC_OK"), ("network", "NETWORK_EXAMPLE_OK"), ("native_module", "NATIVE_MODULE_EXAMPLE_OK"), ("lualib", "LUALIB_EXAMPLE_OK")):
+                         ("ws_language", "WS_LANGUAGE_RPC_OK"), ("network", "NETWORK_EXAMPLE_OK"), ("wcp", "WCP_EXAMPLE_OK"), ("native_module", "NATIVE_MODULE_EXAMPLE_OK"), ("lualib", "LUALIB_EXAMPLE_OK")):
         run(binary, [f"examples/{name}/runtime.ws"], marker)
     run(binary, ["examples/log_controls/runtime_ini.ws"], "LOG_CONTROLS_OK")
     run(binary, ["run", "examples/scripts/hello.ws", "--", "Alice"], "Hello, Alice")

@@ -38,6 +38,8 @@ static int validate_wsio(const WsExtensionProvider *provider,void *context,char 
 #include "wsio/api.def"
 #undef WSIO_VOID
 #undef WSIO_FUNCTION
+    if(!api->ws_wcp_layout(sizeof(WsWcpConfig),sizeof(WsWcpStats),sizeof(WsWcpFailure)))
+        return io_failure(error,capacity,"EXTENSION_WSIO_LAYOUT","WCP layout mismatch");
     return 1;
 }
 int ws_io_initialize_at(const char *path,char *error,size_t capacity) {
@@ -88,7 +90,7 @@ const WsIoApiV1 *ws_io_api(void) {
 static int null_lifecycle(const char *name) {
     static const char *const names[]={"ws_buf_pool_retain","ws_buf_pool_release","ws_buf_pool_trim",
         "ws_buf_owner_retain","ws_buf_owner_close","ws_buf_owner_release","ws_buf_retain","ws_buf_release",
-        "ws_buf_pin_retain","ws_buf_pin_release","ws_net_destroy","ws_net_op_cancel","ws_net_op_release","ws_reactor_destroy"};
+        "ws_buf_pin_retain","ws_buf_pin_release","ws_net_destroy","ws_net_op_cancel","ws_net_op_release","ws_reactor_destroy","ws_wcp_destroy","ws_wcp_close_owner"};
     for(size_t i=0;i<sizeof names/sizeof names[0];i++)if(!strcmp(name,names[i]))return 1;
     return 0;
 }
