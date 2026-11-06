@@ -2,7 +2,7 @@
   "name": "ws-lua-debug",
   "displayName": "WS Lua Debug",
   "description": "One local VS Code listener for independent Lua debug sessions from multiple ws processes.",
-  "version": "0.2.0-dev",
+  "version": "0.3.0-dev",
   "publisher": "ws-framework",
   "license": "UNLICENSED",
   "private": true,
