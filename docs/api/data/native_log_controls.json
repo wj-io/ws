@@ -2,6 +2,25 @@
   "system": "日志原生控制系统",
   "module": "C 日志控制接口",
   "description": "ws.log的内部配置与调度服务接口，供本进程runtime与受控管理入口使用；不构成稳定HostABI。Lua分配操作必须由owner线程在保护边界执行，logger不能早于绑定state销毁。",
+  "intro": {
+    "entry": "ws_log_apply_config(L, logger, index, baseline)",
+    "when": [
+      "宿主需要应用或查询日志配置",
+      "调度日志 tick 与下一次 deadline",
+      "实现受控日志管理命令"
+    ],
+    "requires": [
+      "由进程 runtime 或受控管理入口调用",
+      "不是稳定 Host ABI",
+      "logger 生命周期必须覆盖绑定 state"
+    ],
+    "related": [
+      "log",
+      "native",
+      "admin_log",
+      "runtime_controls"
+    ]
+  },
   "entries": [
     {
       "id": "c-ws-log-apply-config",

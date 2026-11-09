@@ -2,6 +2,25 @@
   "system": "WS 调试系统",
   "module": "WS源码调试与VSCode",
   "description": "原始WS快照/行映射、只读变量、本机多进程会话及统一WS Language插件；兼容Lua调试。",
+  "intro": {
+    "entry": "ws --debug-connect PATH CONFIG.ws",
+    "when": [
+      "用 VSCode 调试 WS 或兼容 Lua 源码",
+      "连接本机多进程调试会话",
+      "检查原始 WS 行映射与只读变量"
+    ],
+    "requires": [
+      "使用统一 WS Language 扩展",
+      "调试连接路径与运行时一致",
+      "C 调试接口标记 internal"
+    ],
+    "related": [
+      "loader_provenance",
+      "language_compiler",
+      "runtime",
+      "diagnostics"
+    ]
+  },
   "entries": [
     {
       "id": "ws-debug-cli",

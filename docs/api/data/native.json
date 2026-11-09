@@ -2,6 +2,26 @@
   "system": "原生扩展系统",
   "module": "C 内部接口",
   "description": "框架内部C接口及独立wsio核心接口。标记internal的接口尚未承诺稳定宿主ABI；clib/wsio公开接口使用版本化WsIoApiV1。Lua state只能由owner线程访问，所有权/保护边界见各条目。",
+  "intro": {
+    "entry": "#include \"ws_native.h\"",
+    "when": [
+      "实现宿主内部 C 接口或原生 module SDK",
+      "核对 Shared/Loader/Codec/Log 所有权",
+      "使用版本化 wsio C 接口"
+    ],
+    "requires": [
+      "Lua state 只能由 owner 线程访问",
+      "internal 接口不承诺稳定宿主 ABI",
+      "公开 wsio 接口按 WsIoApiV1 版本检查"
+    ],
+    "related": [
+      "native_log_controls",
+      "native_modules",
+      "framework_extensions",
+      "lualib",
+      "loader_provenance"
+    ]
+  },
   "entries": [
     {
       "id": "c-runtime-run",

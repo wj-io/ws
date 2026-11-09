@@ -2,6 +2,24 @@
   "system": "JSON 编解码系统",
   "module": "json（VM 内嵌类库）",
   "description": "由 lualib catalog 登记的有界 JSON 兼容 Lua 实现；WS 通过 require(\"json\") 使用，提供严格解析、明确的空值/数组语义和固定资源限额。",
+  "intro": {
+    "entry": "local json = require \"json\"",
+    "when": [
+      "编码或解码 JSON 文本",
+      "需要区分 null、数组与普通对象",
+      "在固定资源限额内处理不可信输入"
+    ],
+    "requires": [
+      "当前 VM 可直接 require",
+      "输入大小和嵌套深度受库预算限制",
+      "严格解析失败会抛错"
+    ],
+    "related": [
+      "lualib",
+      "shared",
+      "http"
+    ]
+  },
   "entries": [
     {
       "id": "json-encode",

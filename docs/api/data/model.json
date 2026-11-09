@@ -2,6 +2,25 @@
   "system": "热更新实验系统",
   "module": "ws.hot_model（实验）",
   "description": "M0 可执行语义模型，运行在独立测试解释器中，不是 ws 业务运行时的正式热更新 API。使用前在仓库根目录执行 make build/<platform>/tools/lua，示例脚本通过 package.path = \"lualib/?.lua;\" .. package.path 加载。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "package.path = \"lualib/?.lua;\" .. package.path\nlocal hot_model = require \"ws.hot_model\"",
+    "when": [
+      "在内部测试解释器中验证热更新语义",
+      "研究批次发布、回调迁移与诊断模型",
+      "阅读 M0 实验能力边界"
+    ],
+    "requires": [
+      "先用内部测试解释器构建 tools/lua",
+      "不是 ws 业务运行时 API",
+      "生产热更新能力以 runtime_info 为准"
+    ],
+    "related": [
+      "module",
+      "runtime",
+      "native",
+      "loader_provenance"
+    ]
+  },
   "entries": [
     {
       "id": "model-new",
@@ -1161,7 +1180,7 @@
           "type": "\"independent\" | \"fixed\"",
           "required": false,
           "default": "\"independent\"",
-          "description": "回调版本选择策略。"
+          "description": "回调版本选择：independent 每次 fire 从当前目录重新捕获入口依赖；fixed 固定登记时的 Lease，直到 migrate/release。"
         }
       ],
       "returns": [

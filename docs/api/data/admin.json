@@ -2,6 +2,26 @@
   "system": "进程管理系统",
   "module": "ws.admin管理能力与目标VM脚本",
   "description": "由真实内置系统module来源或可信配置的自定义实例名单授权的进程内管理接口；默认不启用额外统计。",
+  "intro": {
+    "entry": "local admin = require \"ws.admin\"",
+    "when": [
+      "查询或管理进程内 module 实例",
+      "在授权目标 VM 中执行受控脚本",
+      "读取运行时版本与统计开关"
+    ],
+    "requires": [
+      "调用方必须是可信内置管理 module 或 admin_modules 授权的实例",
+      "等待型 exec 只能在 managed Task 中调用",
+      "未授权返回 ADMIN_FORBIDDEN"
+    ],
+    "related": [
+      "telnet_debug",
+      "http_debug",
+      "module",
+      "runtime",
+      "admin_log"
+    ]
+  },
   "entries": [
     {
       "id": "admin-modules",
@@ -370,7 +390,7 @@
           "name": "instance_name",
           "type": "string",
           "required": true,
-          "description": "精确目标实例名。"
+          "description": "精确实例名（多例含 #id），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
         },
         {
           "name": "source",
@@ -382,7 +402,7 @@
           "name": "options",
           "type": "table|nil",
           "required": false,
-          "description": "脚本预算；省略采用默认。",
+          "description": "每次执行的预算与回显选项；省略时采用下方 options.* 的默认值，未知字段或非法类型/范围拒绝。",
           "default": "{}"
         },
         {
@@ -512,19 +532,19 @@
           "name": "instance_name",
           "type": "string",
           "required": true,
-          "description": "精确目标实例名。"
+          "description": "精确实例名（多例含 #id），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
         },
         {
           "name": "filename",
           "type": "string",
           "required": true,
-          "description": "脚本根内的.ws路径。"
+          "description": "admin_script_root 允许目录内的 .ws 常规文件路径；拒绝测试/生成文件、package.wd、目录和越界路径。"
         },
         {
           "name": "options",
           "type": "table|nil",
           "required": false,
-          "description": "与admin.exec一致的预算选项。",
+          "description": "与 admin.exec 相同的预算与回显字段；逐项默认值见 admin.exec 的 options.*。",
           "default": "{}"
         }
       ],

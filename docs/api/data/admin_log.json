@@ -2,6 +2,25 @@
   "system": "日志管理系统",
   "module": "ws log 与 admin control",
   "description": "本机日志管理命令与内部短控制接口；与业务 ws.log 使用同一校验和进程级配置，支持采集中并行管理。",
+  "intro": {
+    "entry": "ws log --socket PATH status",
+    "when": [
+      "用 CLI 查询或修改运行中的日志配置",
+      "管理日志文件重载、等级、屏蔽与 flush",
+      "核对进程级日志状态"
+    ],
+    "requires": [
+      "ws 已使用 --admin-socket PATH 启动",
+      "同一进程日志配置由 ws.log 管理",
+      "本机管理 socket 可访问"
+    ],
+    "related": [
+      "log",
+      "runtime_controls",
+      "admin",
+      "telnet_debug"
+    ]
+  },
   "entries": [
     {
       "id": "admin-log-query",
@@ -192,7 +211,7 @@
         {
           "name": "--level LEVEL",
           "type": "debug | info | warn | error",
-          "description": "精确等级。",
+          "description": "只屏蔽该精确等级的日志（debug/info/warn/error）；省略时该位置所有等级都被屏蔽。",
           "required": false,
           "default": "不限等级"
         },
@@ -393,7 +412,7 @@
         {
           "name": "--help / -h",
           "type": "flag",
-          "description": "显示帮助。",
+          "description": "显示当前 ws log 子命令的用法后退出；不连接管理 socket，也不修改日志状态。",
           "required": false,
           "default": "不显示"
         }

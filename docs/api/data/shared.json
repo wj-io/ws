@@ -2,6 +2,25 @@
   "system": "共享数据系统",
   "module": "ws.shared",
   "description": "进程原生不可变数据层：单个精确实例发布，所有 VM 通过只读句柄直接查询；加载/prepare 期间禁止 live 读写。以下 Lua 功能已实现，配置、格式、预算和生命周期均按当前源码说明。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "local shared = require \"ws.shared\"",
+    "when": [
+      "向同进程其它 VM 发布只读数据快照",
+      "按 key 读取最新版本或一致快照",
+      "需要不可变视图和显式资源释放"
+    ],
+    "requires": [
+      "数据名已在启动配置 shared 中定义",
+      "发布者必须持有对应 writer",
+      "加载/prepare 期间禁止 live 读写"
+    ],
+    "related": [
+      "conf",
+      "runtime",
+      "module",
+      "native"
+    ]
+  },
   "entries": [
     {
       "id": "shared-open",
@@ -702,7 +721,7 @@
           "name": "view",
           "type": "SharedView",
           "required": true,
-          "description": "待遍历的固定版本只读视图。"
+          "description": "待遍历的固定版本只读视图；遍历期间使用该快照，不受后续发布影响。"
         }
       ],
       "returns": [
@@ -762,7 +781,7 @@
           "name": "view",
           "type": "SharedView",
           "required": true,
-          "description": "根或子树中的连续数组视图。"
+          "description": "根或子树中的连续数组视图；仅当键恰为 1..n 时返回 n，映射、空洞或非正整数键拒绝 #。"
         }
       ],
       "returns": [

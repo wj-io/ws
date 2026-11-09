@@ -2,6 +2,26 @@
   "system": "框架扩展系统",
   "module": "动态纯C能力与wsio provider",
   "description": "启动装载独立共享引擎；现有WS Lua/Task/MQ绑定保留宿主薄桥，不是actor module或任意Lua插件SPI。",
+  "intro": {
+    "entry": "const WsExtensionV1 *ws_extension_entry_v1(void);",
+    "when": [
+      "发布纯 C 能力库并注册 provider",
+      "实现 wsio 宿主适配器或查询能力表",
+      "核对 descriptor/host ABI 与 struct_size"
+    ],
+    "requires": [
+      "clib/<lib>/extension.json 已登记",
+      "能力库不依赖 Lua 头或 Runtime 私有结构",
+      "动态库驻留至进程退出，不支持热卸载"
+    ],
+    "related": [
+      "native",
+      "native_modules",
+      "lualib",
+      "extension_guide",
+      "module"
+    ]
+  },
   "entries": [
     {
       "id": "extension-descriptor",

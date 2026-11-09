@@ -2,6 +2,25 @@
   "system": "源码与映射系统",
   "module": "WS来源快照与只读查询",
   "description": "WSMP1数据、捕获源码和内部C查询；读取来源不会改变module归属或跨VM权限。",
+  "intro": {
+    "entry": "ws_loader_display_content(loader, path_or_tag, &size)",
+    "when": [
+      "从 VM 捕获版本读取原始 WS 源码与行映射",
+      "调试器、日志或诊断定位生成行",
+      "核对 WSMP1 绑定与来源身份"
+    ],
+    "requires": [
+      "只在拥有该 WsLoader 的 owner 线程调用",
+      "不是业务 Lua API",
+      "未知行映射返回 0，不按当前磁盘替换"
+    ],
+    "related": [
+      "language_compiler",
+      "debugger",
+      "native",
+      "module"
+    ]
+  },
   "entries": [
     {
       "id": "c-ws-loader-executable-path",

@@ -2,6 +2,25 @@
   "system": "类库扩展系统",
   "module": "静态类库、嵌入源码与SDK发布",
   "description": "通过lualib清单在当前VM直接使用的C/WS/Lua扩展；构建、类型声明与编辑器发布共享同一catalog。",
+  "intro": {
+    "entry": "local lib = require(\"example.native\")",
+    "when": [
+      "需要在当前 VM 内直接调用函数库，而不是创建独立实例",
+      "要让扩展获得编译期声明、SDK 与编辑器补全",
+      "需要按 server/test/run/gen/config profile 限制加载环境"
+    ],
+    "requires": [
+      "本机 ws 已按当前平台构建",
+      "lualib/<package>/library.json 已登记导出",
+      "实现、.wd 声明和当前 Lua/WS ABI 一致"
+    ],
+    "related": [
+      "extension_guide",
+      "native",
+      "language_compiler",
+      "runtime"
+    ]
+  },
   "entries": [
     {
       "id": "lualib-manifest",
@@ -22,19 +41,19 @@
           "name": "format_version",
           "type": "integer",
           "required": true,
-          "description": "清单格式版本，固定1。"
+          "description": "清单格式版本；当前只接受整数 1，未知版本直接拒绝，不做向前兼容猜测。"
         },
         {
           "name": "id",
           "type": "string",
           "required": true,
-          "description": "扩展包的唯一标识。"
+          "description": "扩展包唯一标识，非空；同 catalog 内不得大小写冲突，也不得覆盖 ws.* 或保留标准库名。"
         },
         {
           "name": "build",
           "type": "object",
           "required": false,
-          "description": "本包公共C编译/链接设置。",
+          "description": "本包公共 C 编译/链接设置；只作用于该 package 内 exports 的 C 构建，不执行 shell 展开。",
           "default": "{}"
         },
         {
@@ -83,7 +102,7 @@
           "name": "exports",
           "type": "object[]",
           "required": true,
-          "description": "显式导出的类库列表。"
+          "description": "非空导出数组；每项独立选择 c/ws/lua，并声明对应的实现文件和 .wd 声明。"
         },
         {
           "name": "exports[].name",
@@ -95,7 +114,7 @@
           "name": "exports[].kind",
           "type": "string",
           "required": true,
-          "description": "c、ws或lua。"
+          "description": "\"c\" 链接原生 luaopen_*；\"ws\" 嵌入经检查的 WS 源码；\"lua\" 嵌入兼容 Lua 源码；决定 entry/source 哪个必填。"
         },
         {
           "name": "exports[].entry",
@@ -162,14 +181,14 @@
           "name": "BUILD",
           "type": "path",
           "required": false,
-          "description": "构建输出目录。",
+          "description": "构建输出目录；默认 build，实际原生产物位于 build/<platform>/。",
           "default": "build"
         },
         {
           "name": "CC / AR",
           "type": "command",
           "required": false,
-          "description": "目标平台C编译器与归档工具。",
+          "description": "目标平台实际使用的 C 编译器与归档工具；跨平台构建应通过对应前缀变量覆盖。",
           "default": "cc / ar"
         },
         {

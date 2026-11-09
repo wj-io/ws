@@ -2,6 +2,24 @@
   "system": "WS 脚本执行系统",
   "module": "独立脚本命令",
   "description": "显式运行指定WS源码，自动严格检查、隔离编译与进程监管；不按服务配置启动。",
+  "intro": {
+    "entry": "ws run [--project DIR] FILE.ws -- ARGS...",
+    "when": [
+      "运行独立 WS 脚本而不是启动服务",
+      "需要工具标准库和命令行参数",
+      "验证脚本级编译与进程预算"
+    ],
+    "requires": [
+      "目标文件为 .ws 且可被严格检查",
+      "不解释返回 table 为服务配置",
+      "保持调用 cwd，不启动 module"
+    ],
+    "related": [
+      "language_compiler",
+      "testing",
+      "generation"
+    ]
+  },
   "entries": [
     {
       "id": "script-cli-run",

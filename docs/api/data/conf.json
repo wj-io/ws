@@ -2,6 +2,25 @@
   "system": "配置系统",
   "module": "ws.conf",
   "description": "YAML/INI文件、默认对象绑定、Runtime全局section缓存及显式shared发布。业务conf.load/open和已提交reload保留文件各段，其他module用load_section按自己的默认值读取；parse仍纯解析，失败保留旧配置。兼容Lua片段不代表逐条严格WS检查。",
+  "intro": {
+    "entry": "local conf = require \"ws.conf\"",
+    "when": [
+      "加载 YAML/INI 配置并读取 section",
+      "在 module 内按默认值读取已接受的全局段",
+      "发布或监视配置更新"
+    ],
+    "requires": [
+      "配置文件路径与格式由运行时接受",
+      "load_section 只读当前 VM 缓存，不读文件系统",
+      "发布 shared 需要 writer 与 guard 约束"
+    ],
+    "related": [
+      "runtime",
+      "shared",
+      "module",
+      "testing"
+    ]
+  },
   "entries": [
     {
       "id": "conf-format",

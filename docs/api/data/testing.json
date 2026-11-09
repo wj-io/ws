@@ -2,6 +2,25 @@
   "system": "测试与基准系统",
   "module": "ws.test 与 ws test/bench",
   "description": "真实框架中的WS业务测试（保留Lua兼容）、私有owner隔离、自动发现/构建、断言/fixture、基准及可选离线报告。默认终端汇总；--report-dir才生成文件。WS测试统一*.test.ws，普通代码不能导入测试或ws.test；完整可运行WS样例见examples/README.md。",
+  "intro": {
+    "entry": "ws test --project DIR\nws bench --project DIR",
+    "when": [
+      "运行 *.test.ws 业务测试",
+      "声明 suite/case、断言、fixture 和基准",
+      "生成可选离线报告"
+    ],
+    "requires": [
+      "测试源码不能污染生产 module",
+      "普通源码不能导入测试或 ws.test",
+      "测试使用独立构建与 owner 隔离"
+    ],
+    "related": [
+      "runtime",
+      "module",
+      "language_compiler",
+      "diagnostics"
+    ]
+  },
   "entries": [
     {
       "id": "test-cli",
@@ -274,7 +293,7 @@
           "name": "spec",
           "type": "plain table",
           "required": true,
-          "description": "具名suite描述。"
+          "description": "suite 描述表；必须提供 name，且 cases/benchmarks 至少一个非空，未知字段使声明失败。"
         },
         {
           "name": "spec.name",
@@ -286,14 +305,14 @@
           "name": "spec.cases",
           "type": "Case[]",
           "required": false,
-          "description": "正确性case数组。",
+          "description": "正确性 case 数组；与 benchmarks 至少有一个非空，每项由 test.case 构造。",
           "default": "空"
         },
         {
           "name": "spec.benchmarks",
           "type": "Benchmark[]",
           "required": false,
-          "description": "benchmark数组。",
+          "description": "benchmark 数组；与 cases 至少有一个非空，每项由 test.bench 构造。",
           "default": "空"
         },
         {
@@ -358,19 +377,19 @@
           "name": "name",
           "type": "string",
           "required": true,
-          "description": "用例名称。"
+          "description": "非空用例名，≤512 字节且无 NUL；报告和 --filter 使用它组成完整 ID。"
         },
         {
           "name": "fn",
           "type": "function(t)",
           "required": true,
-          "description": "执行体。"
+          "description": "function(t) 执行体；在真实 managed task 中运行，可使用框架 API 与 t:* 断言。"
         },
         {
           "name": "options",
           "type": "plain table",
           "required": false,
-          "description": "只允许timeout_ms和skip。",
+          "description": "只允许 timeout_ms 和 skip 的选项表；出现未知字段时声明失败。",
           "default": "{}"
         },
         {
@@ -544,7 +563,7 @@
           "name": "options",
           "type": "plain table",
           "required": false,
-          "description": "基准参数。",
+          "description": "只允许 kind/warmup_ms/measure_ms/repeats/concurrency/timeout_ms/skip；未知字段使声明失败。",
           "default": "{}"
         },
         {
@@ -593,7 +612,7 @@
           "name": "options.skip",
           "type": "string",
           "required": false,
-          "description": "非空静态跳过原因。",
+          "description": "非空静态跳过原因（≤1024 字节，无 NUL）；提供时不执行该 benchmark。",
           "default": "不跳过"
         }
       ],

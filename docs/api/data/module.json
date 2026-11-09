@@ -2,6 +2,27 @@
   "system": "Module 运行系统",
   "module": "ws.module",
   "description": "当前 C 运行框架实际注册的 Lua API。按实例生命周期、消息与 RPC、协程与调度、队列消费和诊断分类；它们用于 M1 执行框架，不表示完整受管理 VM 热更新已经实现。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "local module = require \"ws.module\"",
+    "when": [
+      "在自己的 module 中读取实例名与调用方",
+      "跨实例 call/send 或调度子任务",
+      "启动、停止、重启实例并观察状态",
+      "消费队列或控制背压"
+    ],
+    "requires": [
+      "代码运行在框架管理的 managed Task 中",
+      "目标实例已 load 且 READY",
+      "跨 VM 值必须属于已登记的 codec 类型"
+    ],
+    "related": [
+      "native_modules",
+      "runtime",
+      "testing",
+      "http_server",
+      "admin"
+    ]
+  },
   "entries": [
     {
       "id": "module-self",
@@ -406,7 +427,7 @@
           "name": "delay_ms",
           "type": "integer",
           "required": true,
-          "description": "非负整数，单位毫秒。"
+          "description": "非负整数，单位毫秒；表示最早可恢复时间，实际恢复受调度和其它任务影响。"
         }
       ],
       "returns": [],
@@ -1159,7 +1180,7 @@
           "name": "options",
           "type": "table",
           "required": true,
-          "description": "消费者登记选项。"
+          "description": "消费者登记选项；必须提供 handler，其余字段见下方 options.*，未知字段拒绝。"
         },
         {
           "name": "options.protocol",

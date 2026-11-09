@@ -2,6 +2,25 @@
   "system": "字节缓冲区系统",
   "module": "ws.bytebuf",
   "description": "原生有界ByteBuf与只读零拷贝快照；支持跨module MQ，源修改采用COW。索引为0-based，与Lua table的1-based不同。 原生核心独立维护于clib/wsio；动态C宿主通过版本化WsIoApiV1调用，WS继续使用本页的ws.*接口。",
+  "intro": {
+    "entry": "local buffer = require \"ws.bytebuf\"",
+    "when": [
+      "处理有界二进制数据与读写索引",
+      "在 module 之间传递只读零拷贝快照",
+      "对网络或编解码结果做切片和统计"
+    ],
+    "requires": [
+      "索引为 0-based，长度单位是字节",
+      "原生对象不能跨 VM 直接保存",
+      "源修改采用 COW，快照只读"
+    ],
+    "related": [
+      "net",
+      "wcp",
+      "native",
+      "module"
+    ]
+  },
   "entries": [
     {
       "id": "bytebuf-alloc",
@@ -283,7 +302,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         },
@@ -359,7 +378,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         },
@@ -441,7 +460,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         },
@@ -529,7 +548,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         },
@@ -611,7 +630,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         }
@@ -680,7 +699,7 @@
         {
           "name": "endian",
           "type": "string|nil",
-          "description": "字节序，仅be或le。",
+          "description": "字节序：\"be\" 大端（网络字节序）或 \"le\" 小端；省略时使用默认值列的 be。",
           "required": false,
           "default": "be"
         }

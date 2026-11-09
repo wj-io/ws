@@ -2,6 +2,24 @@
   "system": "WS 生成工具系统",
   "module": "显式生成命令",
   "description": "独立严格WS工具环境、自动发现及进程监管，不由普通构建隐式执行。",
+  "intro": {
+    "entry": "ws gen [--project DIR] [--list | --check]",
+    "when": [
+      "显式执行 *.gen.ws 或 --ws:gen 指令",
+      "在受控 gen profile 下生成源码",
+      "查看或验证生成清单"
+    ],
+    "requires": [
+      "普通 check/build/run/test 不自动执行生成指令",
+      "生成器使用独立严格 gen profile",
+      "产物位于 .ws-gen 隔离目录"
+    ],
+    "related": [
+      "language_compiler",
+      "testing",
+      "runtime"
+    ]
+  },
   "entries": [
     {
       "id": "generation-cli",

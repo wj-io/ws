@@ -2,6 +2,25 @@
   "system": "网络通信",
   "module": "wcp",
   "description": "当前VM原生WCP可靠UDP消息组件，复用ws.bytebuf与ws.net调度。",
+  "intro": {
+    "entry": "local wcp = require \"wcp\"",
+    "when": [
+      "需要可靠 UDP 消息与链路语义",
+      "在 module 内建立 listener/session 并收发",
+      "查询重连行为和链路统计"
+    ],
+    "requires": [
+      "依赖 ws.net 调度与 ws.bytebuf",
+      "只能在 managed Task 中等待",
+      "session 由当前 VM 拥有"
+    ],
+    "related": [
+      "net",
+      "bytebuf",
+      "module",
+      "native"
+    ]
+  },
   "entries": [
     {
       "id": "wcp-listen",

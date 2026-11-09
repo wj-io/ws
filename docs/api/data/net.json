@@ -2,6 +2,25 @@
   "system": "网络系统",
   "module": "ws.net",
   "description": "协程等待式TCP/UDP NIO；socket单module VM所有，数字IP，不提供DNS/TLS。 原生核心独立维护于clib/wsio；动态C宿主通过版本化WsIoApiV1调用，WS继续使用本页的ws.*接口。",
+  "intro": {
+    "entry": "local net = require \"ws.net\"",
+    "when": [
+      "在同一 VM 内做协程等待式 TCP/UDP I/O",
+      "监听、连接、读写和查询地址",
+      "设置进程级 socket 配额"
+    ],
+    "requires": [
+      "只能在 managed Task 中 yield",
+      "只接受数字 IP，不提供 DNS/TLS",
+      "socket 由单个 module VM 拥有"
+    ],
+    "related": [
+      "bytebuf",
+      "wcp",
+      "http",
+      "runtime"
+    ]
+  },
   "entries": [
     {
       "id": "net-tcp-listen",

@@ -2,6 +2,26 @@
   "system": "日志系统",
   "module": "ws.log",
   "description": "进程级结构化日志：开关和等级、位置 token bucket 限流与抑制摘要、临时规则屏蔽、原子分层配置、上下文与有界渲染、终端/滚动文件输出。所有 VM 共用原生配置，YAML/INI 文件基线与运行时覆盖分开管理。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "local log = require \"ws.log\"",
+    "when": [
+      "写结构化业务日志",
+      "限制单条日志大小和渲染深度",
+      "按名称/等级过滤、临时屏蔽或输出到文件"
+    ],
+    "requires": [
+      "日志配置为进程级，所有 VM 共用",
+      "敏感字段由调用方自行脱敏",
+      "日志失败不能替换原业务错误"
+    ],
+    "related": [
+      "admin_log",
+      "runtime_controls",
+      "native_log_controls",
+      "telnet_debug",
+      "http_debug"
+    ]
+  },
   "entries": [
     {
       "status": "implemented",
@@ -934,7 +954,7 @@
           "name": "enabled",
           "type": "boolean",
           "required": true,
-          "description": "true 开启；false 关闭。仅接收 boolean。",
+          "description": "true 开启；false 关闭全部日志输出。仅接受 boolean；关闭时仍保留配置与查询状态。",
           "default": "true"
         }
       ],
@@ -1058,7 +1078,7 @@
           "name": "config.enabled",
           "type": "boolean",
           "required": false,
-          "description": "总开关。",
+          "description": "总开关；false 时关闭全部日志输出，但仍验证并保存配置以便后续恢复。",
           "default": "true"
         },
         {

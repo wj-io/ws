@@ -2,6 +2,26 @@
   "system": "原生module系统",
   "module": "动态库、目录module与C扩展SDK",
   "description": "版本化host函数表的原生module，与WS module共享VM/MQ/监督生命周期；外部库仅显式导出元数据和运行时装载，不在普通编译中加载。",
+  "intro": {
+    "entry": "module.load(\"c.example\", {args = {}})",
+    "when": [
+      "加载 C 动态库或 WS 目录 module",
+      "配置 module_paths / native_library",
+      "实现原生 module SDK 或导出 schema"
+    ],
+    "requires": [
+      "产物已构建到 module_paths 指向目录",
+      "原生库 ABI/描述符与当前宿主一致",
+      "加载 yield 只能在 managed Task 中调用"
+    ],
+    "related": [
+      "module",
+      "runtime",
+      "native",
+      "framework_extensions",
+      "lualib"
+    ]
+  },
   "entries": [
     {
       "id": "module-load",
@@ -173,7 +193,7 @@
           "name": "module_paths",
           "type": "table|nil",
           "required": false,
-          "description": "可信运行配置子表。",
+          "description": "可信运行配置子表；省略时使用可执行文件相邻 modules 目录，字段必须指向已构建产物。",
           "default": "二进制相邻modules目录"
         },
         {

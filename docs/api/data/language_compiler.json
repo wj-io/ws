@@ -2,6 +2,26 @@
   "system": "WS 语言编译系统",
   "module": "编译命令、产物与内部入口",
   "description": "WS 0.1 使用本项目维护的WS编译器核心（从Teal正式fork），将.ws编译为Lua 5.5；提供静态检查、受控构建和可追溯生成物，完整热更新仍未实现。",
+  "intro": {
+    "entry": "ws check --project DIR\nws build --project DIR",
+    "when": [
+      "检查或构建 .ws/.wd 项目",
+      "读取机器 JSON 报告或产物 identity",
+      "在编辑器中导航源码与文档注释"
+    ],
+    "requires": [
+      "源码写入磁盘后再检查",
+      ".wd 只提供编译期接口，不生成运行时绑定",
+      "构建产物与当前编译器 core_version 一致"
+    ],
+    "related": [
+      "runtime",
+      "lualib",
+      "testing",
+      "generation",
+      "debugger"
+    ]
+  },
   "entries": [
     {
       "id": "language-cli-check",

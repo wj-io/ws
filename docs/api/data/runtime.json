@@ -2,6 +2,27 @@
   "system": "运行与装载系统",
   "module": "命令行、配置与加载",
   "description": "ws 的进程入口、源码目录约定、module 启动配置和业务回调。此处描述当前 M1 实现；配置文件是受信任的启动代码，业务模块使用受控加载器。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] CONFIG.ws",
+    "when": [
+      "启动进程并选择启动配置",
+      "声明 modules、start、shared、restart_sources",
+      "编写业务 init/dispatch 入口",
+      "构建、安装或清理发布产物"
+    ],
+    "requires": [
+      "启动配置是受信任的启动代码",
+      "业务 WS 源码已显式 check/build",
+      "module_paths 指向已发布产物"
+    ],
+    "related": [
+      "module",
+      "native_modules",
+      "conf",
+      "runtime_controls",
+      "language_compiler"
+    ]
+  },
   "entries": [
     {
       "id": "ws-release-version",

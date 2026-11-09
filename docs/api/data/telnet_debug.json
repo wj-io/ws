@@ -2,6 +2,26 @@
   "system": "Telnet调试终端",
   "module": "ws.telnet_debug内置系统module",
   "description": "通过WS NIO实现的内置系统管理终端；可信内置来源自动授权，默认loopback，统计默认关闭。",
+  "intro": {
+    "entry": "module.load(\"ws.telnet_debug\", {args = {host = \"127.0.0.1\", port = 32323}})",
+    "when": [
+      "需要本机 Telnet 管理终端",
+      "查看 module 状态、内存或 CPU",
+      "执行受控单行脚本或日志管理"
+    ],
+    "requires": [
+      "真实内置系统 catalog 自动授予 ws.admin",
+      "默认只监听 loopback",
+      "统计默认关闭，需显式开启"
+    ],
+    "related": [
+      "admin",
+      "admin_log",
+      "module",
+      "log",
+      "http_debug"
+    ]
+  },
   "entries": [
     {
       "status": "implemented",

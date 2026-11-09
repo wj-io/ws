@@ -2,6 +2,25 @@
   "system": "运行控制与异常系统",
   "module": "运行控制与异常边界",
   "description": "已实现的日志文件启动控制、内部嵌入选项和可恢复/致命错误边界。原生内存破坏保留诊断后退出，由外部重启。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "logging = {config_file = \"logging.yaml\", watch_ms = 1000}",
+    "when": [
+      "配置启动期日志文件与监视间隔",
+      "使用 CLI 覆盖日志配置",
+      "区分可恢复错误与原生致命错误边界"
+    ],
+    "requires": [
+      "由宿主启动配置或 CLI 使用",
+      "不是业务 VM 的普通 Lua API",
+      "C 结构标记 internal，不承诺稳定宿主 ABI"
+    ],
+    "related": [
+      "runtime",
+      "log",
+      "native_log_controls",
+      "admin_log"
+    ]
+  },
   "entries": [
     {
       "id": "logging-startup",
@@ -20,7 +39,7 @@
           "name": "logging",
           "type": "table",
           "required": false,
-          "description": "运行配置中的可选字段。",
+          "description": "整个 logging 表可省略；出现时只接受下列字段，省略子字段使用其默认值，非法类型/范围使启动失败。",
           "default": "不加载日志数据文件"
         },
         {

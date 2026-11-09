@@ -1,7 +1,26 @@
 {
-  "system": "HTTP 服务系统",
+  "system": "HTTP 服务 module",
   "module": "ws.http_server",
   "description": "可选的独立具名MQ适配module，内部复用ws.http基础组件；需要独立VM/固定路由时显式加载，不是使用HTTP的必要步骤。",
+  "intro": {
+    "entry": "module.load(\"ws.http_server\", {instance_mode = \"multiple\", args = options})",
+    "when": [
+      "需要独立 VM 和固定 MQ 路由承载 HTTP",
+      "把请求转交给业务 module 的 dispatch",
+      "需要与 ws.http 相同协议范围但独立生命周期"
+    ],
+    "requires": [
+      "内部复用 ws.http 基础组件",
+      "业务 module 实现 request handler",
+      "不是使用 HTTP 的必要步骤"
+    ],
+    "related": [
+      "http",
+      "http_debug",
+      "module",
+      "net"
+    ]
+  },
   "entries": [
     {
       "id": "http-server-load",
@@ -452,7 +471,7 @@
           "name": "protocol",
           "type": "string",
           "required": true,
-          "description": "固定 lua。"
+          "description": "固定为 \"lua\"，表示通过 module.call 的 lua 协议调用适配器；其它值不会被当作 HTTP 命令。"
         },
         {
           "name": "command",

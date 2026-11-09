@@ -1,7 +1,26 @@
 {
-  "system": "HTTP 服务系统",
+  "system": "HTTP 协议组件",
   "module": "ws.http",
   "description": "与 ws.net 同层使用的 VM 内 HTTP/1.1 基础组件；在调用方 VM 执行 WS 协议解析和 handler，不创建额外 MQ/module/VM。",
+  "intro": {
+    "entry": "local http = require \"ws.http\"",
+    "when": [
+      "在当前 VM 内启动 HTTP/1.1 listener",
+      "用同 VM Lua handler 直接处理请求",
+      "需要 keep-alive、有界请求与响应"
+    ],
+    "requires": [
+      "在启动任务或消息处理器中调用 listen",
+      "handler 可 yield，但需自设下游预算",
+      "不创建独立 VM/MQ；需要时改用 ws.http_server"
+    ],
+    "related": [
+      "http_server",
+      "http_debug",
+      "net",
+      "bytebuf"
+    ]
+  },
   "entries": [
     {
       "id": "http-listen",

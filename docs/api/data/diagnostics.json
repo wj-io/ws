@@ -2,6 +2,25 @@
   "system": "诊断与报告系统",
   "module": "profiler、离线报告与 ws monitor",
   "description": "显式开启的Lua指令火焰图、函数耗时散点、runtime trace及本地在线诊断。报告默认关闭；CPU/RSS资源guard只停止采集，不终止业务。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "intro": {
+    "entry": "ws test --profile runtime --project DIR",
+    "when": [
+      "采集 Lua 指令火焰图或函数耗时",
+      "运行 runtime trace 或 ws monitor",
+      "生成离线性能报告并比较基线"
+    ],
+    "requires": [
+      "显式开启 profile/monitor，默认不采集",
+      "CPU/RSS guard 只停止采集，不终止业务",
+      "报告目录需显式传入"
+    ],
+    "related": [
+      "testing",
+      "runtime_controls",
+      "debugger",
+      "language_compiler"
+    ]
+  },
   "entries": [
     {
       "id": "profile-test-cli",
@@ -115,7 +134,7 @@
           "name": "count_interval",
           "type": "integer",
           "required": true,
-          "description": "指令采样间隔，10000。"
+          "description": "指令采样间隔（以 Lua 指令计），当前固定 10000。"
         },
         {
           "name": "memory_bytes",
@@ -212,7 +231,7 @@
           "name": "summary.schema_version",
           "type": "integer",
           "required": true,
-          "description": "当前1。"
+          "description": "报告 schema 版本；当前固定为 1，读取方应拒绝未知主版本。"
         },
         {
           "name": "summary.results",
@@ -361,7 +380,7 @@
           "name": "--report-dir DIR",
           "type": "path",
           "required": false,
-          "description": "显式生成离线报告。",
+          "description": "显式生成离线报告目录；省略时只把摘要输出到终端。",
           "default": "不生成"
         },
         {
@@ -1576,7 +1595,7 @@
           "name": "--baseline BASE",
           "type": "path",
           "required": false,
-          "description": "基线目录或JSON。",
+          "description": "用于比较的基线报告目录或 summary.json；省略时只校验/摘要当前报告。",
           "default": "仅校验/摘要"
         },
         {

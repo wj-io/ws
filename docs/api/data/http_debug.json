@@ -2,6 +2,26 @@
   "system": "Web 调试系统",
   "module": "ws.http_debug",
   "description": "使用 ws.http 基础组件和离线 React 界面的按需管理module；HTTP处理位于自己的VM，不强制创建独立HTTP module；统计默认关闭，完整热更新当前未实现。",
+  "intro": {
+    "entry": "module.load(\"ws.http_debug\", {args = {port = 32324}})",
+    "when": [
+      "需要浏览器 Web 管理/调试后台",
+      "查看 module、日志、CPU/内存与执行脚本",
+      "使用同源 JSON API 或离线 React 工作台"
+    ],
+    "requires": [
+      "真实内置系统 catalog 自动授予 ws.admin",
+      "非 loopback 监听需要至少 16 字节 token",
+      "统计默认关闭，热更新能力以 capabilities 为准"
+    ],
+    "related": [
+      "http",
+      "http_server",
+      "admin",
+      "admin_log",
+      "module"
+    ]
+  },
   "entries": [
     {
       "id": "http-debug-load",
@@ -729,7 +749,7 @@
           "type": "integer",
           "required": false,
           "default": "1000",
-          "description": "1..60000毫秒。"
+          "description": "单次执行 wall-clock 上限，1..60000 毫秒；超时只结束等待，不撤销脚本已产生的业务副作用。"
         },
         {
           "name": "options.instruction_limit",
@@ -884,7 +904,7 @@
           "type": "integer",
           "required": false,
           "default": "1000",
-          "description": "1..60000毫秒。"
+          "description": "单次执行 wall-clock 上限，1..60000 毫秒；超时只结束等待，不撤销脚本已产生的业务副作用。"
         },
         {
           "name": "options.instruction_limit",
