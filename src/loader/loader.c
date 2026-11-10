@@ -1280,6 +1280,62 @@ static int controlled_require(lua_State *L) {
     return 1;
 }
 
+/* Lua's native searchers run first. Only their misses reach the captured WS
+ * loader; native files/preload/loaded entries remain entirely Lua-owned. */
+static int resolved_export(lua_State *L) {
+    lua_pushvalue(L, lua_upvalueindex(1));
+    return 1;
+}
+
+static int framework_searcher(lua_State *L) {
+    WsLoader *loader = lua_touserdata(L, lua_upvalueindex(1));
+    size_t length;
+    const char *name = luaL_checklstring(L, 1, &length);
+    bool found = strlen(name) == length && !strcmp(name, "ws.test");
+    if (!found && strlen(name) == length) {
+        found = loader->library_contains &&
+            loader->library_contains(name, loader->library_context);
+        Source *caller = caller_source(L, loader);
+        if (!found && caller) found = library_name_conflict(loader, caller, name);
+        if (!found) {
+            char path[PATH_MAX];
+            bool ambiguous = false;
+            if (module_path(name, path))
+                found = candidate(loader, "", path, &ambiguous) != NULL || ambiguous;
+        }
+    }
+    if (!found) {
+        /* Internal embedders may register non-ws names without a contains
+         * callback. Probe once, keeping the returned export for the loader
+         * rather than executing a successful factory a second time. */
+        if (strlen(name) == length) {
+            WsNativeRequire resolvers[] = {loader->native,
+                loader->library_contains ? NULL : loader->library};
+            void *contexts[] = {loader->native_context, loader->library_context};
+            for (size_t i = 0; i < 2; ++i) {
+                if (!resolvers[i]) continue;
+                int top = lua_gettop(L);
+                if (resolvers[i](L, name, contexts[i])) {
+                    if (lua_gettop(L) != top + 1)
+                        return luaL_error(L, "NATIVE_LOADER_CONTRACT: expected one result");
+                    lua_pushcclosure(L, resolved_export, 1);
+                    lua_pushliteral(L, ":ws:");
+                    return 2;
+                }
+                lua_settop(L, top);
+            }
+        }
+        /* Do not claim unknown names: callers may append their own searchers
+         * after ours and must still receive Lua's normal searcher traversal. */
+        lua_pushliteral(L, "\n\tno matching module in WS capture/catalog");
+        return 1;
+    }
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_pushcclosure(L, controlled_require, 1);
+    lua_pushliteral(L, ":ws:");
+    return 2;
+}
+
 void ws_loader_install(lua_State *L, WsLoader *loader) {
     lua_rawgetp(L, LUA_REGISTRYINDEX, loader);
     bool installed = lua_istable(L, -1);
@@ -1288,6 +1344,21 @@ void ws_loader_install(lua_State *L, WsLoader *loader) {
         lua_newtable(L);
         lua_rawsetp(L, LUA_REGISTRYINDEX, loader);
     }
+    lua_getglobal(L, "package");
+    if (!loader->tool && lua_istable(L, -1)) {
+        lua_getfield(L, -1, "searchers");
+        if (lua_istable(L, -1)) {
+            if (!installed) {
+                lua_pushlightuserdata(L, loader);
+                lua_pushcclosure(L, framework_searcher, 1);
+                lua_rawseti(L, -2, (lua_Integer)lua_rawlen(L, -2) + 1);
+            }
+            lua_pop(L, 2);
+            return;
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
     lua_pushlightuserdata(L, loader);
     lua_pushcclosure(L, controlled_require, 1);
     lua_setglobal(L, "require");

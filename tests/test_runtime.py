@@ -370,7 +370,7 @@ end }
         )
         self.assert_success(result, "NUMBERING_OK")
 
-    def test_directory_scope_and_hidden_loaders_apply_inside_runtime(self) -> None:
+    def test_framework_scope_and_native_lua_loaders_inside_runtime(self) -> None:
         result = self.run_fixture(
             {
                 "private/main.lua": r'''
@@ -400,7 +400,31 @@ return { init = function()
     assert(not ok and tostring(err):find("IMPORT_NOT_ALLOWED", 1, true), tostring(err))
     ok, err = pcall(helper.steal)
     assert(not ok and tostring(err):find("IMPORT_NOT_ALLOWED", 1, true), tostring(err))
-    assert(package == nil and debug == nil and loadfile == nil and dofile == nil and load == nil)
+    assert(type(package.searchers) == "table" and type(package.loadlib) == "function")
+    assert(type(debug.getinfo) == "function" and type(debug.sethook) == "function")
+    assert(type(os.execute) == "function" and type(os.exit) == "function")
+    assert(require("io") == io and require("os") == os and require("package") == package)
+    assert(_G.io == io and debug.getinfo(load).what == "C")
+    assert(assert(load("return 40+2"))() == 42)
+    assert(assert(load(string.dump(function() return 42 end)))() == 42)
+    local chunks = {"return ", "42"}
+    assert(assert(load(function() return table.remove(chunks, 1) end))() == 42)
+    local file = assert(io.open("native-fixture.lua", "w"))
+    assert(file:write("return {value=42}"))
+    assert(file:close())
+    package.path = "./?.lua"
+    local native = require("native-fixture")
+    assert(native.value == 42 and package.loaded["native-fixture"] == native)
+    assert(require("native-fixture") == native)
+    assert(assert(loadfile("native-fixture.lua"))().value == 42)
+    assert(dofile("native-fixture.lua").value == 42)
+    assert(os.remove("native-fixture.lua"))
+    package.preload["private.secret"] = function() return {native=true} end
+    assert(require("private.secret").native)
+    table.insert(package.searchers, function(name)
+        if name == "custom-native" then return function() return 42 end end
+    end)
+    assert(require("custom-native") == 42)
     print("LOADER_BOUNDARY_OK")
 end }
 ''',

@@ -74,6 +74,8 @@ int main(void) {
         ws_compiler_admin_clear(&compiled);
         int status=lua_pcall(L,0,1,0);
         if(i==0)assert(status==LUA_OK&&lua_tointeger(L,-1)==15);
+        /* Native require returns cached exports before WS origin checks. */
+        else if(i==1){assert(status==LUA_OK);lua_getfield(L,-1,"value");assert(lua_tointeger(L,-1)==42);}
         else assert(status!=LUA_OK&&strstr(lua_tostring(L,-1),"ADMIN_IMPORT_FORBIDDEN"));
         lua_settop(L,0);
     }
@@ -85,7 +87,9 @@ int main(void) {
     compile_error("local n:integer='wrong'","TYPE_ERROR");
     compile_error("local module=require('ws.module'); module.call()","TYPE_ERROR");
     compile_error("local module=require('ws.module'); module.sleep('wrong')","TYPE_ERROR");
-    compile_error("io.open('file')","TYPE_ERROR");
+    assert(ws_compiler_compile_admin("77/10/console.ws", "return type(io.open)",
+        sizeof "return type(io.open)"-1, &compiled, error, sizeof error)==0);
+    ws_compiler_admin_clear(&compiled);
     compile_error("return require(name)","DYNAMIC_IMPORT_FORBIDDEN");
     compile_error("return require('helper.test')","TEST_SOURCE_FORBIDDEN");
     compile_error("return require('helper.gen')","GEN_SOURCE_FORBIDDEN");

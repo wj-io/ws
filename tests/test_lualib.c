@@ -276,6 +276,14 @@ int main(void) {
     lua_pop(L, 1);
     lua_getfield(L, -1, "lib");
     lua_getfield(L, -1, "steal");
+    /* Native require owns package.loaded: a previously loaded export is
+     * returned without entering the WS library-caller boundary again. */
+    assert(lua_pcall(L, 0, 1, 0) == LUA_OK);
+    lua_getfield(L, -1, "private");
+    assert(lua_toboolean(L, -1));
+    lua_pop(L, 2);
+    assert(luaL_dostring(L, "package.loaded.secret = nil") == LUA_OK);
+    lua_getfield(L, -1, "steal");
     assert(lua_pcall(L, 0, 1, 0) != LUA_OK);
     assert(strstr(lua_tostring(L, -1), "LUALIB_IMPORT_FORBIDDEN"));
     lua_settop(L, 0);

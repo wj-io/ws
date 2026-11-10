@@ -956,9 +956,9 @@
       "name": "ws_loader_install",
       "signature": "void ws_loader_install(lua_State *L, WsLoader *loader)",
       "category": "Loader / 绑定",
-      "summary": "建立该 VM 私有缓存并安装受控全局 require。",
+      "summary": "建立 VM 私有捕获缓存，接入原生 Lua require 或安装工具用受控 require。",
       "description": [
-        "首次安装在 registry 中以 loader 身份建立隐藏缓存；重新安装不清除已有同 state 缓存。全局 require 被替换为带 loader 的 C 闭包，栈净变化为 0。"
+        "首次安装在 registry 中以 loader 身份建立私有缓存，重复安装保留缓存。普通服务 VM 存在 package.searchers 时，在其末尾追加 WS searcher，保留原生 require、package.loaded/preload、文件和 C 搜索器；同一 VM 重复安装不追加重复项。工具 VM 或没有 package.searchers 的 state 则直接安装受控 require。栈净变化为 0。"
       ],
       "status": "internal",
       "language": "C",
@@ -984,9 +984,9 @@
         }
       ],
       "notes": [
-        "只替换 require 不等于完整业务沙盒；宿主还须移除原始 package/debug/load/loadfile/dofile/loadlib 等逃逸入口。ws 的 bootstrap 已做相应封装。",
-        "可在旧 state 关闭后，把同一不可变捕获安装到新 state 重新编译。",
-        "安装后的生产 require 在原生解析/文件回退前拒绝 ws.test，并在源码缓存/编译执行前检查请求与真实文件名的 .test.ws/.test.lua 及旧 _test.ws/_test.lua 后缀；专用测试加载器允许这些测试入口。"
+        "业务 VM 开放完整 Lua 标准库，原生 Lua 搜索器优先；原生装载的来源、路径、动态库、测试隔离及缓存均由调用方负责，不受 WS 捕获约束。",
+        "loader 及注册 resolver 的上下文必须活到所属 VM 关闭之后。可在旧 state 关闭后，把同一不可变捕获安装到新 state。",
+        "只有进入 WS 回退加载器的请求才执行生产 ws.test 保留、源码归属和测试/生成后缀检查；原生 package.loaded/preload/文件加载可优先命中，不属于这些保证。"
       ],
       "examples": [
         {

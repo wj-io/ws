@@ -261,10 +261,14 @@ C 扩展使用 [WS C SDK](src/native/ws_native.h)，不包含 Lua 头文件、�
 需要在当前VM直接调用的外部类库，放到 `lualib/<package>/` 并提供 `library.json`。
 标准 `luaopen_*` C binding 使用当前内核头文件；WS包装层在构建时检查后嵌入。
 例如 `local codec = require("example.native")`，随后直接调用 `codec.add(20, 22)`。
+
 每个VM分别初始化并缓存导出；没有MQ身份。默认允许server/test/run/gen，配置求值
 需显式登记config。`make` 自动合并 `.wd`，`make vscode-extension` 自动打包声明。
 接入说明见 [lualib/README.md](lualib/README.md)，完整示例见
 [examples/lualib](examples/lualib/README.md)。
+
+
+业务 module VM 开放 Lua 标准库，包括 `io/os/package/debug/load/loadfile/dofile/string.dump`。全局 `require` 保留 Lua 原生缓存和搜索器，原生搜索未命中时才进入 WS 加载器；可自行修改 `package.path/cpath/searchers`、使用 preload 或装载 Lua/C 库。原生路径由调用方负责，不经过 WS 编译、来源捕获或测试隔离，也不自动适配框架调度与预算。WS 静态导入和 WS 回退路径继续执行各自的归属与类型检查；独立 run/gen 和启动配置使用各自的 profile。
 
 `ws.telnet_debug`是按需启动的内置系统管理module，默认监听`127.0.0.1:32323`。无需配置文件即可启动：
 
@@ -637,7 +641,7 @@ SIGSEGV、原生内存破坏等无法安全继续的错误，CLI尽力写入最�
 
 测试统一命名 `*.test.ws`，通过 `ws test --project DIR` 自动发现并构建到源码根 `.ws-test/current`。`--module NAME` 和 `--path PATH` 可重复；前者按 `package.wd` 的 module 名选择，后者按文件或目录选择，同时提供时取交集。没有配置也能跑 unit 测试，不启动生产 entry/init；integration 通过可选 `ws.tests.ws` 配置补充 runtime 和 fixture。
 
-保留 `test.suite/case` API。普通 table 导出的测试助手可以被其他测试 `require "helper.test"` 引用，自动发现会跳过其空用例列表；module 私有边界继续有效。普通源码即使在测试构建中也不能引用测试文件或 `ws.test`。生产拒绝 `*.test.ws`、`*.test.lua`，同时保留旧 `*_test.ws`、`*_test.lua` 禁令；配置标准加载入口及缓存/preload同样执行限制。
+保留 `test.suite/case` API。普通 table 导出的测试助手可以被其他测试 `require "helper.test"` 引用，自动发现会跳过其空用例列表；module 私有边界继续有效。普通源码即使在测试构建中也不能引用测试文件或 `ws.test`。WS 编译与回退加载器在生产中拒绝 `*.test.ws`、`*.test.lua`，同时保留旧 `*_test.ws`、`*_test.lua` 禁令；配置标准加载入口及缓存/preload同样执行限制。业务 VM 的原生 Lua 加载及缓存不受这些检查约束。
 
 默认没有测试时显示 `[no tests]` 并成功；显式 `--filter` 没有匹配仍返回2。可运行的正反样例见 [examples/test_loading](examples/test_loading/README.md)。
 

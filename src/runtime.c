@@ -1274,9 +1274,8 @@ static int bootstrap(lua_State *L) {
     lua_getglobal(L, "math"); lua_getfield(L, -1, "randomseed");
     lua_pushinteger(L, seed); lua_call(L, 1, 0); lua_pop(L, 1);
 #endif
-    const char *blocked[] = {"package", "debug", "io", "os", "load", "loadfile", "dofile", "require", NULL};
-    for (const char **name = blocked; *name; ++name) { lua_pushnil(L); lua_setglobal(L, *name); }
-    lua_getglobal(L, "string"); lua_pushnil(L); lua_setfield(L, -2, "dump"); lua_pop(L, 1);
+    /* Business Lua owns its standard libraries and native loading policy.
+     * ws_loader_install appends the framework searcher without replacing require. */
     lua_getglobal(L, "coroutine");
     lua_getfield(L, -1, "resume");
     lua_pushboolean(L, 0);

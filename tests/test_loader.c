@@ -377,7 +377,56 @@ static void test_production_test_sources_forbidden(void) {
     remove_tree(root);
 }
 
+static int custom_native_export(lua_State *L, const char *name, void *context) {
+    if (strcmp(name, "host.fixture")) return 0;
+    ++*(int *)context;
+    lua_pushinteger(L, 7);
+    return 1;
+}
+
+static void test_native_searcher_integration(void) {
+    char root[] = "/tmp/ws-loader-native-XXXXXX";
+    CHECK(mkdtemp(root) != NULL);
+    write_file(root, "package.wd", "return {module='app'}");
+    write_file(root, "helper.lua", "return {value=42}");
+    write_file(root, "main.lua", "local result,data=require('helper'); return {result=result,data=data}");
+    char error[4096];
+    WsLoader *loader = ws_loader_create(root, "app", error, sizeof error);
+    CHECK(loader != NULL);
+    int native_calls = 0;
+    ws_loader_set_native(loader, custom_native_export, &native_calls);
+    lua_State *L = luaL_newstate();
+    CHECK(L != NULL);
+    luaL_openlibs(L);
+    lua_getglobal(L, "require");
+    lua_CFunction original = lua_tocfunction(L, -1);
+    lua_pop(L, 1);
+    ws_loader_install(L, loader);
+    CHECK(lua_gettop(L) == 0);
+    CHECK(luaL_dostring(L, "initial_searchers = #package.searchers") == LUA_OK);
+    ws_loader_install(L, loader);
+    CHECK(lua_gettop(L) == 0);
+    lua_getglobal(L, "require");
+    CHECK(lua_tocfunction(L, -1) == original);
+    lua_pop(L, 1);
+    CHECK(ws_loader_load_entry(L, loader, "main.lua") == LUA_OK);
+    lua_setglobal(L, "entry");
+    CHECK(luaL_dostring(L,
+        "assert(#package.searchers == initial_searchers); "
+        "assert(require('io') == io); "
+        "assert(require('host.fixture') == 7 and require('host.fixture') == 7); "
+        "package.preload.native_fixture = function() return {value=7} end; "
+        "assert(require('native_fixture').value == 7); "
+        "assert(entry.result.value == 42 and entry.data == ':ws:'); "
+        "assert(require('helper') == entry.result and package.loaded.helper == entry.result)") == LUA_OK);
+    CHECK(native_calls == 1);
+    lua_close(L);
+    ws_loader_destroy(loader);
+    remove_tree(root);
+}
+
 int main(void) {
+    test_native_searcher_integration();
     test_runtime_capture();
     test_invalid_declarations();
     test_unclassified_and_outside();

@@ -100,9 +100,15 @@ run("computed import", project('local x = require("other" .. "x")\nprint(x)'), n
 run("escaped import", project('local x = require("\\111ther")\nprint(x)'), nil, "DYNAMIC_IMPORT_FORBIDDEN")
 run("missing dependency", project('local x = require("other")\nprint(x)'), nil, "SOURCE_MISSING")
 run("dependency errors gate whole graph", project('local x = require("other")\nprint(x)', {["other.ws"]='local n: integer = "bad"\nreturn n'}), nil, "TYPE_ERROR")
-run("hidden io", project('io.open("/tmp/test", "w")'), nil, "TYPE_ERROR")
-run("hidden string.dump", project('local f = function() end\nprint(string.dump(f))'), nil, "TYPE_ERROR")
-run("hidden globals table", project('print(_G.io)'), nil, "TYPE_ERROR")
+run("native io", project('io.open("/tmp/test", "w")'), nil, true)
+run("native string.dump", project('local f = function(): integer return 42 end\nprint(string.dump(f))'), nil, true)
+run("native globals table", project('print(_G.io)'), nil, true)
+run("native loading and inspection types", project([[
+local chunk = load("return 42")
+local file_chunk = loadfile("helper.lua")
+print(chunk, file_chunk, package.path, package.cpath, debug.getinfo(1), os.getenv("PATH"))
+print(dofile("helper.lua"), io.popen, os.execute, os.exit, package.loadlib)
+]]), nil, true)
 run("test source production", project('print("test")', {["main.test.ws"]='print("test")'}), {"main.test.ws"}, "TEST_SOURCE_FORBIDDEN")
 run("test source test mode", project('print("test")', {["main.test.ws"]='print("test")'}), {"main.test.ws"}, true, nil, "test")
 run("test API production", project('local t = require("ws.test")\nprint(t)'), nil, "TEST_MODE_REQUIRED", {["ws.test"]="local record T end\nreturn T"})
@@ -165,7 +171,7 @@ run("type alias cannot bypass implementation checking", project('local type Othe
 }), nil, "TYPE_ONLY_IMPORT_USED_AS_VALUE")
 run("syntax error dependency", project('local x = require("other")\nprint(x)', {["other.ws"]='local x: ='}), nil, "SYNTAX_ERROR")
 
--- A failed compilation and a blocked string.dump lookup must not poison the
+-- A failed compilation and a string.dump lookup must not poison the
 -- next independent compiler invocation through the core's shared stdlib tables.
 run("repeated compiler isolation", project('print(string.upper("ok"))'), nil, true)
 local declaration_check = frontend.compile({
@@ -404,7 +410,7 @@ assert(not config('local value: integer = "wrong"\nreturn value').ok, "trusted c
 assert(not config('local macro spin!() while true do end end\nspin!()').ok, "config must reject compile-time macros")
 assert(not config('return {}', {["helper.ws"] = 'return {}'}).ok, "config compiles one captured source at a time")
 count = count + 3
-run("trusted config capabilities never leak into business checking", project('return io.open("unexpected", "w")'), nil, "TYPE_ERROR")
+run("business standard libraries remain available after config checking", project('return io.open("unexpected", "w")'), nil, true)
 
 local driver = dofile("src/compiler/driver.lua")
 local binary_source = 'local value = "\255"\nreturn value\n'
@@ -575,9 +581,9 @@ admin('local api=require("ws.module"); api.call(123,"lua")','TYPE_ERROR')
 admin('local api=require("ws.module"); api.call()','TYPE_ERROR')
 admin('--#pragma arity off\nlocal api=require("ws.module"); api.call()','ADMIN_ARITY_REQUIRED')
 admin('local api=require("ws.module"); api.call("app","lua")',true)
-admin('io.open("bad")','TYPE_ERROR')
-admin('os.execute("bad")','TYPE_ERROR')
-admin('load("return 1")','TYPE_ERROR')
+admin('io.open("bad")',true)
+admin('os.execute("bad")',true)
+admin('load("return 1")',true)
 admin('local h=require(name)','DYNAMIC_IMPORT_FORBIDDEN')
 admin('macro bad!(): string return "bad" end','MACRO_FORBIDDEN')
 admin('return require("helper.test")','TEST_SOURCE_FORBIDDEN')

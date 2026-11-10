@@ -1460,13 +1460,11 @@
     {
       "id": "loader-require",
       "name": "require",
-      "signature": "require(import_name) → export",
+      "signature": "require(import_name) → export[, loader_data]",
       "category": "源码加载",
-      "summary": "从封存源码集合或固定 runtime 库中装载可见脚本。",
+      "summary": "Lua 原生 require，附带提供框架 API 与捕获代码的 WS 回退搜索器。",
       "description": [
-        "框架替换全局 require，保留 ws.module、ws.shared、ws.log 与 ws.conf 固定入口。普通脚本先解析真实文件与生效 package.wd，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。",
-        "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。",
-        "生产require在原生解析器和文件回退前拒绝ws.test；测试profile中也只允许测试调用者使用。*.test.ws对应*.test.lua，测试可以require \"helper.test\"，末尾.test作为文件角色保留，歧义仍拒绝。普通源码不能引用测试文件；生产还继续拒绝旧*_test.ws/*_test.lua。服务和测试加载器均拒绝*.gen.ws/*.gen.lua。请求/真实路径及缓存前均检查，软链接和缓存别名不能绕过。"
+        "保留 Lua 原生 require：先查询本 VM 的 package.loaded，再遍历可修改的 package.searchers；原生 preload、Lua 文件与 C 动态库搜索优先。全部原生搜索未命中后，由追加的 WS searcher 提供框架原生 API、登记类库和捕获源码。下列路径、归属及测试隔离检查只适用于 WS 回退路径。原生加载不受框架限制，也不自动编译 WS、记录失败日志或生成 WS 来源身份。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1475,7 +1473,7 @@
           "name": "import_name",
           "type": "string",
           "required": true,
-          "description": "非空、不含 NUL 的导入名；使用点分隔路径，如 shared.money，不接受 /、反斜杠、冒号、空白或空路径段。候选为当前归属声明目录与 source_root 下的 name.lua/name/init.lua；不同真实文件同时命中会拒绝歧义，不读取业务可改的 package.path。 末尾.test保留为测试文件后缀，其他点仍表示目录；生成工具仅由ws gen显式执行。"
+          "description": "原生加载名遵循 Lua 及当前 package.searchers 的约定；WS 回退路径要求非空、不含 NUL 的点分隔导入名，候选来自归属目录和捕获根的 name.lua/name/init.lua，拒绝歧义及越界。"
         }
       ],
       "returns": [
@@ -1483,6 +1481,11 @@
           "name": "export",
           "type": "Lua value",
           "description": "脚本的第一个返回值，或固定 runtime API table；脚本无返回值或返回 nil 时缓存 true。同一 VM 内相同源码使用缓存。普通公共代码在各 VM 分别装载，不能借此共享状态。"
+        },
+        {
+          "name": "loader_data",
+          "type": "Lua value|nil",
+          "description": "Lua 原生 require 首次成功加载时可额外返回所选 searcher 的 loader data；WS searcher 为 :ws:。缓存命中通常只返回已缓存的 export。"
         }
       ],
       "errors": [
@@ -1524,7 +1527,7 @@
         },
         {
           "code": "TEST_MODE_REQUIRED",
-          "description": "生产请求ws.test，或测试profile中普通调用者请求该模块；原生或业务同名文件不能绕过。"
+          "description": "WS 回退路径中的生产 ws.test 请求或普通测试调用者请求被拒绝；原生搜索/缓存不受此规则约束。"
         },
         {
           "code": "GEN_SOURCE_FORBIDDEN",
@@ -1533,7 +1536,7 @@
       ],
       "notes": [
         "具体 loader 错误也会包含路径、声明解析、循环装载或 Lua 编译错误；加载时只能执行当前支持的受控文本代码，不支持二进制 chunk。",
-        "全局 package/debug/load/loadfile/dofile 和任意原生动态装载入口不向业务暴露。",
+        "业务 VM 开放 io/os/package/debug/load/loadfile/dofile/string.dump。require 使用原生 Lua 缓存与搜索器，原生搜索未命中才进入 WS 回退加载器；本功能的捕获、归属、文本及测试隔离规则只描述 WS 路径，原生 Lua 路径由调用方负责。原生操作不自动 yield，不保证框架预算、版本捕获或失败日志。",
         "封存集合创建期还可能因 SOURCE_CHANGED、SOURCE_LIMIT、SOURCE_OUTSIDE_ROOT、SOURCE_PATH_CYCLE、SOURCE_PATH_TOO_LONG 或 INVALID_PACKAGE_DECLARATION 失败；这些发生在创建实例/源码快照时，不是在运行期重新读盘。",
         "ws.conf 的应用配置是单独的 YAML/INI 数据文件，load/open/reload 会在运行阶段读取当前磁盘内容；这不改变业务 Lua 源码从封存集合加载的规则。",
         "测试文件仍可能被源码捕获读取，只有加载执行被禁止；源码根中存在它们不会单独导致捕获失败。此后缀规则不覆盖 tests.lua、test_foo.lua 等其他名称，也不分析普通 Lua 源码中的测试内容。"
