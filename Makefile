@@ -63,7 +63,7 @@ NATIVE_SUFFIX = dylib
 endif
 LUA_NAMES = $(filter-out lua luac,$(basename $(notdir $(wildcard vendor/lua/5.5.1/src/*.c))))
 LUA_OBJS = $(addprefix $(BUILD)/obj/lua/,$(addsuffix .o,$(LUA_NAMES)))
-RUNTIME_NAMES = runtime main native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/file_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
+RUNTIME_NAMES = runtime main native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/section_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
 RUNTIME_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(RUNTIME_NAMES)))
 YAML_NAMES = api reader scanner parser writer emitter loader dumper
 YAML_OBJS = $(addprefix $(BUILD)/obj/yaml/,$(addsuffix .o,$(YAML_NAMES)))
@@ -425,7 +425,6 @@ endif
 
 test-monitor: $(BUILD)/bin/ws $(BUILD)/tests/test_runtime_faults
 	$(PYTHON) tests/test_monitor.py --binary $(BUILD)/bin/ws
-	$(PYTHON) tests/test_log_admin.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_debugger.py --binary $(BUILD)/bin/ws
 
 language-sdk: version-sync

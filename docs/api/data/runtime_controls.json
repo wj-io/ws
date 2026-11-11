@@ -1,11 +1,11 @@
 {
   "system": "运行控制与异常系统",
   "module": "运行控制与异常边界",
-  "description": "已实现的日志文件启动控制、内部嵌入选项和可恢复/致命错误边界。原生内存破坏保留诊断后退出，由外部重启。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "description": "已实现的全局日志配置段初始化、内部嵌入选项和可恢复/致命错误边界。原生内存破坏保留诊断后退出，由外部重启。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
   "intro": {
-    "entry": "logging = {config_file = \"logging.yaml\", watch_ms = 1000}",
+    "entry": "WsRuntimeOptions / ws_runtime_run_options",
     "when": [
-      "配置启动期日志文件与监视间隔",
+      "使用内部宿主选项与日志配置段控制器",
       "使用 CLI 覆盖日志配置",
       "区分可恢复错误与原生致命错误边界"
     ],
@@ -17,120 +17,10 @@
     "related": [
       "runtime",
       "log",
-      "native_log_controls",
-      "admin_log"
+      "native_log_controls"
     ]
   },
   "entries": [
-    {
-      "id": "logging-startup",
-      "name": "logging 启动配置",
-      "signature": "logging = {config_file=\"logging.yaml\", watch_ms=1000}",
-      "category": "启动配置",
-      "summary": "在业务 VM 启动前加载日志配置，并按需检查文件更新。",
-      "description": [
-        "启动配置中的 logging 只负责指定数据文件与检查周期。日志数据文件的内容直接使用 log.configure 的配置结构，包括 enabled、level、format、limits、output、names、rate_limit；YAML/YML/INI 按扩展名选择，文件本身不执行 Lua。INI 使用 [CONF] 或无节的根键，嵌套项写成 rate_limit.enabled=true、limits.max_depth=3。字符串、布尔和有限数值按 ws.conf.load 的规则推断；含点的日志名建议使用 YAML 嵌套映射。",
-        "优先级为内置默认值 → 文件基线 → 运行时覆盖。文件重载完整替换基线，省略字段恢复内置默认值，已有运行时覆盖与临时屏蔽保留。log.reset() 清除运行时覆盖；旧 setter 的 nil 清除相应覆盖。",
-        "每个候选文件先完整读取和校验，再预打开输出，最后原子切换配置。解析、字段校验、打开输出或内存不足失败时继续使用旧配置，stderr 至多每10秒报告一次自动重载错误。失败不会回滚可能已创建的空日志文件。文件替换和修改时间/大小变化均可触发检查；失败候选会在下个周期重试。",
-        "检查在协作调度安全点进行，不是后台线程；业务长时间不让出执行权会延迟重载。watcher 和日志计时器不会延长已无业务任务的进程生命周期。相对日志输出 filename 仍以 ws 的工作目录为基准。"
-      ],
-      "params": [
-        {
-          "name": "logging",
-          "type": "table",
-          "required": false,
-          "description": "整个 logging 表可省略；出现时只接受下列字段，省略子字段使用其默认值，非法类型/范围使启动失败。",
-          "default": "不加载日志数据文件"
-        },
-        {
-          "name": "logging.config_file",
-          "type": "string",
-          "required": false,
-          "description": "日志 YAML/YML/INI 文件；相对路径基于 CONFIG.lua 所在目录，启动时必须存在。",
-          "default": "无"
-        },
-        {
-          "name": "logging.watch_ms",
-          "type": "integer",
-          "required": false,
-          "description": "0 关闭自动检查；否则50..60000毫秒。",
-          "default": "1000"
-        }
-      ],
-      "returns": [],
-      "errors": [
-        {
-          "code": "INVALID_LOG_CONFIG",
-          "description": "路径、检查周期或日志配置无效；初始加载失败导致启动失败。"
-        },
-        {
-          "code": "CONF_* / LOG_*",
-          "description": "解析或日志校验错误；运行中重载失败保留旧配置。"
-        }
-      ],
-      "notes": [],
-      "examples": [
-        {
-          "title": "Lua兼容片段：使用示例",
-          "language": "lua",
-          "code": "return {\n  source_root=\"modules\",\n  logging={config_file=\"logging.yaml\",watch_ms=1000},\n  modules={app={entry_script=\"app/main.lua\"}},\n  start={{name=\"app\"}},\n}"
-        }
-      ],
-      "source": "src/runtime.c",
-      "language": "Lua",
-      "status": "implemented"
-    },
-    {
-      "id": "logging-startup-cli",
-      "name": "ws --log-config",
-      "signature": "ws [--log-config FILE] [--log-watch-ms 0|50..60000] CONFIG.lua",
-      "category": "命令行",
-      "summary": "用启动参数选择日志数据文件。",
-      "description": [
-        "--log-config 优先于 logging.config_file；CLI 文件相对路径基于进程工作目录，启动时转为绝对路径。使用 CLI 文件时 --log-watch-ms 默认1000毫秒。未提供 CLI 文件时，检查周期使用 logging.watch_ms。",
-        "日志配置与动态控制的层级、原子重载和错误保留行为见 logging 启动配置。"
-      ],
-      "params": [
-        {
-          "name": "--log-config FILE",
-          "type": "path",
-          "required": false,
-          "description": "必须存在的 YAML/YML/INI 文件。",
-          "default": "使用 logging.config_file"
-        },
-        {
-          "name": "--log-watch-ms N",
-          "type": "integer",
-          "required": false,
-          "description": "0禁用自动检查，或50..60000毫秒。仅对 --log-config 文件生效。",
-          "default": "1000"
-        }
-      ],
-      "returns": [
-        {
-          "name": "exit_code",
-          "type": "integer",
-          "description": "0运行完成；1初始日志配置校验或运行失败；2无效CLI参数或CLI文件路径错误。"
-        }
-      ],
-      "errors": [
-        {
-          "code": "INVALID_LOG_CONFIG",
-          "description": "文件或日志配置无效。"
-        }
-      ],
-      "notes": [],
-      "examples": [
-        {
-          "title": "使用示例",
-          "language": "shell",
-          "code": "WS=$(make -s print-ws-path)\n\"$WS\" --log-config examples/log_controls/logging.yaml --log-watch-ms 1000 examples/log_controls/runtime.ws"
-        }
-      ],
-      "source": "src/main.c",
-      "language": "Shell",
-      "status": "implemented"
-    },
     {
       "id": "native-runtime-options",
       "name": "WsRuntimeOptions",
@@ -163,20 +53,6 @@
           "type": "int",
           "required": false,
           "description": "非零等待 configurationDone 再启动业务VM；应同时设置debug_connect。",
-          "default": "0"
-        },
-        {
-          "name": "log_config",
-          "type": "const char *",
-          "required": false,
-          "description": "可选日志数据文件；建议绝对路径，非绝对路径基于运行配置目录，无配置系统启动时基于调用cwd。覆盖logging配置。",
-          "default": "NULL"
-        },
-        {
-          "name": "log_watch_ms",
-          "type": "unsigned",
-          "required": false,
-          "description": "日志文件自动检查周期，0关闭或50..60000毫秒。仅log_config非NULL时使用。",
           "default": "0"
         },
         {
@@ -236,9 +112,9 @@
       "notes": [],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "统一预载日志配置段",
           "language": "c",
-          "code": "WsRuntimeOptions options={.admin_socket=\"/tmp/ws-app.sock\",\n .log_config=\"/opt/app/logging.yaml\",.log_watch_ms=1000};\nreturn ws_runtime_run_options(\"runtime.lua\",1000000,&options);"
+          "code": "const char *files[]={\"settings.yaml\"};\nWsRuntimeOptions options={.configuration_files=files,.configuration_file_count=1};\nreturn ws_runtime_run_options(\"runtime.ws\",1000000,&options);"
         }
       ],
       "source": "src/runtime.h",
@@ -553,364 +429,238 @@
       "status": "internal"
     },
     {
-      "id": "log-file-type",
-      "name": "WsLogFile",
-      "signature": "typedef struct WsLogFile WsLogFile",
-      "category": "内部 C 接口",
-      "summary": "拥有日志数据文件路径、检查时间和重载状态的宿主控制器。",
+      "id": "log-section-type",
+      "name": "WsLogConfig",
+      "signature": "typedef struct WsLogConfig WsLogConfig;",
+      "summary": "宿主持有的日志配置段控制器。",
+      "category": "Log / 全局配置段",
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/section_config.h",
       "description": [
-        "只在配置文件启用时创建，不持有业务Lua引用或后台线程。每次解析使用独立32MiB上限控制VM，解析后立即关闭。生命周期从create成功到destroy，必须先于logger销毁。"
+        "只在 Runtime owner 线程使用；读取进程配置缓存的 log 段，不读文件、不经 MQ、不 yield。registry/logger 必须活到控制器销毁后；临时控制 VM 使用 32MiB Lua 堆预算，section 转换还受 ws.conf 的 wire/control 预算约束。",
+        "基线和状态只在全部转换、日志校验及输出准备成功后更新。失败保留旧基线和版本，记录失败计数及最多1023字节诊断；错误日志只含固定安全元数据，失败时有有界宿主兜底。"
       ],
       "params": [],
-      "returns": [],
-      "errors": [],
-      "notes": [],
-      "examples": [
-        {
-          "title": "使用示例",
-          "language": "c",
-          "code": "WsLogFile *file=ws_log_file_create(logger,path,1000,error,sizeof error);"
-        }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
-    },
-    {
-      "id": "log-file-read",
-      "name": "ws_log_file_read",
-      "signature": "int ws_log_file_read(lua_State *L, const char *path)",
-      "category": "内部 C 接口",
-      "summary": "将日志 YAML/INI 文件解析为控制Lua中的纯数据table。",
-      "description": [
-        "使用受信任ws.conf.load解析器，打开标准库并建立私有配置绑定；仅用于宿主控制VM，禁止传业务VM。保留原有栈值，成功净压入1个table。File在返回前显式关闭，不应用logger设置，不保留watch或shared发布。默认文件1MiB、100000节点、32层限制仍适用。"
-      ],
-      "params": [
-        {
-          "name": "L",
-          "type": "lua_State *",
-          "required": true,
-          "description": "有受保护错误帧的宿主控制VM。"
-        },
-        {
-          "name": "path",
-          "type": "const char *",
-          "required": true,
-          "description": "借用的绝对路径，必须是YAML/YML/INI数据文件。"
-        }
-      ],
       "returns": [
         {
-          "name": "count",
-          "type": "int",
-          "description": "成功为1，栈顶为独立配置数据。"
+          "name": "ownership",
+          "type": "opaque pointer",
+          "description": "由 create 创建并由 destroy 释放；不持有业务 VM 对象，保存 logger/registry 借用引用、目录副本、最近成功段版本和有界状态。"
         }
       ],
-      "errors": [
-        {
-          "code": "CONF_* / LUA_ERRMEM",
-          "description": "读取、解析或分配失败抛Lua错误；调用方负责pcall。"
-        }
+      "errors": [],
+      "notes": [
+        "日志自身的筛选和输出策略继续生效；不自动监听配置源或缓存更新。"
       ],
-      "notes": [],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "内部宿主调用",
           "language": "c",
-          "code": "/* 在受保护的控制C函数中 */\nreturn ws_log_file_read(L,\"/opt/app/logging.yaml\");"
+          "code": "WsLogConfig *config=NULL;"
         }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
+      ]
     },
     {
-      "id": "log-file-create",
-      "name": "ws_log_file_create",
-      "signature": "WsLogFile *ws_log_file_create(WsLogger *logger, const char *path, unsigned interval_ms, char *error, size_t capacity)",
-      "category": "内部 C 接口",
-      "summary": "同步校验并应用初始日志文件基线。",
+      "id": "log-section-create",
+      "name": "ws_log_config_create",
+      "signature": "WsLogConfig *ws_log_config_create(WsLogger *logger, WsConfRegistry *registry, const char *directory, char *error, size_t capacity)",
+      "summary": "创建控制器并同步读取已接受的 [log]。",
+      "category": "Log / 全局配置段",
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/section_config.h",
       "description": [
-        "成功前完整解析并通过ws_log_apply_config(...,baseline=1)原子提交。失败返回NULL，现有日志设置保持；可能预创建的空输出文件不回滚。文件路径复制到控制器。"
+        "只在 Runtime owner 线程使用；读取进程配置缓存的 log 段，不读文件、不经 MQ、不 yield。registry/logger 必须活到控制器销毁后；临时控制 VM 使用 32MiB Lua 堆预算，section 转换还受 ws.conf 的 wire/control 预算约束。",
+        "基线和状态只在全部转换、日志校验及输出准备成功后更新。失败保留旧基线和版本，记录失败计数及最多1023字节诊断；错误日志只含固定安全元数据，失败时有有界宿主兜底。"
       ],
       "params": [
         {
           "name": "logger",
           "type": "WsLogger *",
           "required": true,
-          "description": "借用，必须长于控制器寿命。"
+          "description": "借用的有效进程 logger。"
         },
         {
-          "name": "path",
+          "name": "registry",
+          "type": "WsConfRegistry *",
+          "required": true,
+          "description": "统一预载已经完成的有效 Runtime 配置缓存。"
+        },
+        {
+          "name": "directory",
           "type": "const char *",
           "required": true,
-          "description": "存在的绝对数据文件路径，小于PATH_MAX。"
-        },
-        {
-          "name": "interval_ms",
-          "type": "unsigned",
-          "required": true,
-          "description": "0关闭自动检查，或50..60000毫秒。"
+          "description": "有效配置目录，复制字符串；本操作不访问目录。"
         },
         {
           "name": "error",
           "type": "char *",
           "required": true,
-          "description": "失败文本缓冲。"
+          "description": "调用方错误缓冲区，capacity=0时可为NULL。"
         },
         {
           "name": "capacity",
           "type": "size_t",
           "required": true,
-          "description": "错误缓冲字节数。"
+          "description": "错误缓冲区字节数。"
         }
       ],
       "returns": [
         {
-          "name": "file",
-          "type": "WsLogFile * | NULL",
-          "description": "调用方拥有；失败为NULL。"
+          "name": "config",
+          "type": "WsLogConfig *|NULL",
+          "description": "成功由调用方独占；缺段也成功。失败返回NULL并写入有界错误，未执行业务 module。"
         }
       ],
-      "errors": [
-        {
-          "code": "INVALID_LOG_CONFIG / CONF_* / LOG_*",
-          "description": "配置或输出校验失败。"
-        },
-        {
-          "code": "OUT_OF_MEMORY",
-          "description": "宿主/控制VM内存不足。"
-        }
+      "errors": [],
+      "notes": [
+        "日志自身的筛选和输出策略继续生效；不自动监听配置源或缓存更新。"
       ],
-      "notes": [],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "内部宿主调用",
           "language": "c",
-          "code": "WsLogFile *file=ws_log_file_create(logger,\"/opt/app/logging.yaml\",1000,error,sizeof error);"
+          "code": "WsLogConfig *config=ws_log_config_create(logger,registry,directory,error,sizeof error);"
         }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
+      ]
     },
     {
-      "id": "log-file-destroy",
-      "name": "ws_log_file_destroy",
-      "signature": "void ws_log_file_destroy(WsLogFile *file)",
-      "category": "内部 C 接口",
-      "summary": "释放控制器，保留logger已接受的配置。",
+      "id": "log-section-destroy",
+      "name": "ws_log_config_destroy",
+      "signature": "void ws_log_config_destroy(WsLogConfig *config)",
+      "summary": "释放控制器及目录副本。",
+      "category": "Log / 全局配置段",
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/section_config.h",
       "description": [
-        "owner线程调用，NULL安全；没有后台任务、Lua引用或未关闭配置文件。释放后不可再次使用该指针。"
+        "只在 Runtime owner 线程使用；读取进程配置缓存的 log 段，不读文件、不经 MQ、不 yield。registry/logger 必须活到控制器销毁后；临时控制 VM 使用 32MiB Lua 堆预算，section 转换还受 ws.conf 的 wire/control 预算约束。",
+        "基线和状态只在全部转换、日志校验及输出准备成功后更新。失败保留旧基线和版本，记录失败计数及最多1023字节诊断；错误日志只含固定安全元数据，失败时有有界宿主兜底。"
       ],
       "params": [
         {
-          "name": "file",
-          "type": "WsLogFile * | NULL",
+          "name": "config",
+          "type": "WsLogConfig *|NULL",
           "required": true,
-          "description": "create返回的拥有指针。"
+          "description": "调用方独占的控制器；NULL无操作。"
         }
       ],
       "returns": [],
       "errors": [],
-      "notes": [],
+      "notes": [
+        "日志自身的筛选和输出策略继续生效；不自动监听配置源或缓存更新。"
+      ],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "内部宿主调用",
           "language": "c",
-          "code": "ws_log_file_destroy(file);\nws_log_destroy(logger);"
+          "code": "ws_log_config_destroy(config);"
         }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
+      ]
     },
     {
-      "id": "log-file-reload",
-      "name": "ws_log_file_reload",
-      "signature": "int ws_log_file_reload(WsLogFile *file, char *error, size_t capacity)",
-      "category": "内部 C 接口",
-      "summary": "强制读取文件并原子替换基线，保留运行时覆盖与mute。",
+      "id": "log-section-reload",
+      "name": "ws_log_config_reload",
+      "signature": "int ws_log_config_reload(WsLogConfig *config, char *error, size_t capacity)",
+      "summary": "显式重读缓存中的 [log] 并原子替换基线。",
+      "category": "Log / 全局配置段",
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/section_config.h",
       "description": [
-        "不依赖文件修改时间，成功增加reloads；失败增加failures，保存last_error，旧基线仍生效。错误使用C缓冲返回，不向调用者throw。只能由owner线程调用。"
+        "只在 Runtime owner 线程使用；读取进程配置缓存的 log 段，不读文件、不经 MQ、不 yield。registry/logger 必须活到控制器销毁后；临时控制 VM 使用 32MiB Lua 堆预算，section 转换还受 ws.conf 的 wire/control 预算约束。",
+        "基线和状态只在全部转换、日志校验及输出准备成功后更新。失败保留旧基线和版本，记录失败计数及最多1023字节诊断；错误日志只含固定安全元数据，失败时有有界宿主兜底。"
       ],
       "params": [
         {
-          "name": "file",
-          "type": "WsLogFile *",
+          "name": "config",
+          "type": "WsLogConfig *",
           "required": true,
-          "description": "已配置控制器；NULL返回LOG_CONFIG_NOT_CONFIGURED。"
+          "description": "有效控制器；NULL失败LOG_CONFIG_NOT_CONFIGURED。"
         },
         {
           "name": "error",
           "type": "char *",
           "required": true,
-          "description": "失败文本缓冲。"
+          "description": "借用错误缓冲区。"
         },
         {
           "name": "capacity",
           "type": "size_t",
           "required": true,
-          "description": "缓冲字节数。"
+          "description": "缓冲区字节数；0不写错误。"
         }
       ],
       "returns": [
         {
           "name": "ok",
           "type": "int",
-          "description": "1已提交；0失败。"
-        }
-      ],
-      "errors": [
-        {
-          "code": "LOG_CONFIG_NOT_CONFIGURED / CONF_* / LOG_*",
-          "description": "未配置文件或候选失败；通过error返回。"
-        }
-      ],
-      "notes": [],
-      "examples": [
-        {
-          "title": "使用示例",
-          "language": "c",
-          "code": "if (!ws_log_file_reload(file,error,sizeof error)) report_reload(error);"
-        }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
-    },
-    {
-      "id": "log-file-tick",
-      "name": "ws_log_file_tick",
-      "signature": "int ws_log_file_tick(WsLogFile *file, uint64_t now_ms, char *error, size_t capacity)",
-      "category": "内部 C 接口",
-      "summary": "在调度安全点检查文件并按需重载。",
-      "description": [
-        "依据单调毫秒与stat签名比较dev/inode/size/mtime/ctime，检查替换和原位修改。失败签名不设为accepted，下周期重试。此函数本身不输出错误，运行时负责每10秒限频提示；不持有后台线程。"
-      ],
-      "params": [
-        {
-          "name": "file",
-          "type": "WsLogFile * | NULL",
-          "required": true,
-          "description": "NULL或watch_ms=0无操作。"
-        },
-        {
-          "name": "now_ms",
-          "type": "uint64_t",
-          "required": true,
-          "description": "真实CLOCK_MONOTONIC毫秒，调试逻辑暂停不改变它。"
-        },
-        {
-          "name": "error",
-          "type": "char *",
-          "required": true,
-          "description": "失败文本缓冲。"
-        },
-        {
-          "name": "capacity",
-          "type": "size_t",
-          "required": true,
-          "description": "缓冲字节数。"
-        }
-      ],
-      "returns": [
-        {
-          "name": "result",
-          "type": "int",
-          "description": "-1重载失败；0未变化/未到时间；1提交成功。"
+          "description": "1成功，0失败；不抛Lua错误。缺段成功重置为内置基线；成功保留运行时覆盖，增加reloads，保存global_snapshot_version（缺段为0）；失败增加failures。"
         }
       ],
       "errors": [],
-      "notes": [],
+      "notes": [
+        "日志自身的筛选和输出策略继续生效；不自动监听配置源或缓存更新。"
+      ],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "内部宿主调用",
           "language": "c",
-          "code": "ws_log_file_tick(file,now_ms,error,sizeof error);"
+          "code": "if(!ws_log_config_reload(config,error,sizeof error)){ /* original baseline remains */ }"
         }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
+      ]
     },
     {
-      "id": "log-file-state",
-      "name": "ws_log_file_push_state",
-      "signature": "int ws_log_file_push_state(lua_State *L, const WsLogFile *file)",
-      "category": "内部 C 接口",
-      "summary": "读取日志文件控制器的独立状态快照。",
+      "id": "log-section-state",
+      "name": "ws_log_config_push_state",
+      "signature": "int ws_log_config_push_state(lua_State *L, const WsLogConfig *config)",
+      "summary": "输出日志配置段状态。",
+      "category": "Log / 全局配置段",
+      "status": "internal",
+      "language": "C",
+      "source": "src/log/section_config.h",
       "description": [
-        "owner线程调用，保留栈中已有值，成功压入1个table。分配可能抛错，必须保护。计数超过Lua整数范围时饱和为INT64_MAX。"
+        "只在 Runtime owner 线程使用；读取进程配置缓存的 log 段，不读文件、不经 MQ、不 yield。registry/logger 必须活到控制器销毁后；临时控制 VM 使用 32MiB Lua 堆预算，section 转换还受 ws.conf 的 wire/control 预算约束。",
+        "基线和状态只在全部转换、日志校验及输出准备成功后更新。失败保留旧基线和版本，记录失败计数及最多1023字节诊断；错误日志只含固定安全元数据，失败时有有界宿主兜底。"
       ],
       "params": [
         {
           "name": "L",
           "type": "lua_State *",
           "required": true,
-          "description": "有保护帧的控制VM。"
+          "description": "owner线程目标VM；置于保护边界。"
         },
         {
-          "name": "file",
-          "type": "const WsLogFile * | NULL",
+          "name": "config",
+          "type": "const WsLogConfig *|NULL",
           "required": true,
-          "description": "NULL返回configured=false。"
+          "description": "借用控制器；NULL表示未配置。"
         }
       ],
       "returns": [
         {
           "name": "count",
           "type": "int",
-          "description": "成功1。"
-        },
-        {
-          "name": "state.configured",
-          "type": "boolean",
-          "description": "是否配置日志文件。"
-        },
-        {
-          "name": "state.path",
-          "type": "string?",
-          "description": "有控制器时的绝对路径。"
-        },
-        {
-          "name": "state.watch_ms",
-          "type": "integer?",
-          "description": "0或自动检查间隔毫秒。"
-        },
-        {
-          "name": "state.reloads",
-          "type": "integer?",
-          "description": "包含首次加载的成功提交次数。"
-        },
-        {
-          "name": "state.failures",
-          "type": "integer?",
-          "description": "失败次数。"
-        },
-        {
-          "name": "state.last_error",
-          "type": "string?",
-          "description": "最近一次失败文本，成功后清除。"
+          "description": "返回1，净压入独立普通table：section=\"log\"；configured:boolean表示最近成功读取时是否存在段；有效控制器另有global_snapshot_version（缺段0）、reloads/failures饱和计数和可选last_error。没有path/watch_ms。查询不读缓存、不读磁盘。"
         }
       ],
       "errors": [
         {
-          "code": "LUA_ERRMEM",
-          "description": "由调用方pcall捕获。"
+          "code": "Lua error / LUA_ERRMEM",
+          "description": "状态输出可能分配/抛错，须放在受保护的 Lua 边界。"
         }
       ],
-      "notes": [],
+      "notes": [
+        "日志自身的筛选和输出策略继续生效；不自动监听配置源或缓存更新。"
+      ],
       "examples": [
         {
-          "title": "使用示例",
+          "title": "内部宿主调用",
           "language": "c",
-          "code": "return ws_log_file_push_state(L,file);"
+          "code": "return ws_log_config_push_state(L,config);"
         }
-      ],
-      "source": "src/log/file_config.h",
-      "language": "C",
-      "status": "internal"
+      ]
     }
   ]
 }

@@ -204,7 +204,7 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | 生命周期 | 启动、排空停止、运行中异步重启；保留实例编号与原启动参数；单例失败退避重建；共享数据保留，实例世代变化 |
 | 业务测试 | `ws test`、`ws.test`、私有 owner 单测、真实 RPC fixture、进程隔离、硬超时、断言/清理与基础泄漏检查 |
 | 性能与报告 | `ws bench`、可选离线 HTML/JSON、Lua 指令火焰图、函数耗时散点、运行 trace；报告与采集默认关闭 |
-| 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值，采集期间仍可通过 `ws log` 管理日志 |
+| 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值 |
 | 编辑器与调试 | 独立EmmyLua/LuaLS声明；统一WS Language VSIX、launch/attach和多个ws独立会话，WS/Lua行断点、单步、只读变量和不可变原始源码 |
 | 异常边界 | 初始化/任务/关闭/OOM可恢复边界，有界上下文诊断；原生致命信号保留诊断后退出，交外部重启 |
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
@@ -566,7 +566,7 @@ return { init = function()
     log.set_format("{sys.time} [{sys.level}] [{sys.name}] {sys.moduleid} "
         .. "thread={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} "
         .. "region={global.app.region} {fields}")
-    -- 启动 ws 前创建 logs/；不指定独立目标的名字继续使用默认 stderr。
+    -- 缺失的 logs/ 目录会自动创建；不指定独立目标的名字继续使用默认 stderr。
     log.set_output("audit", {
         type = "file", filename = "logs/audit.log",
         max_bytes = 10 * 1024 * 1024, interval = "day", max_files = 7,
@@ -598,22 +598,16 @@ local mute_id = log.mute({name="network",level="warn"},30000)
 log.set_name_enabled("audit",true)
 log.set_level("debug")
 log.unmute(mute_id)
-log.reset() -- 清除运行时覆盖，恢复文件基线；临时屏蔽单独管理
+log.reset() -- 清除运行时覆盖，恢复 [log] 基线；临时屏蔽单独管理
 ```
 
-启动配置可添加 `logging={config_file="logging.yaml",watch_ms=1000}`；CLI 的 `--log-config FILE [--log-watch-ms N]` 可覆盖文件选择。配置按“内置默认 → 文件基线 → 运行时覆盖”生效。重载校验和输出预打开全部成功后一次切换；失败保留旧设置。删除文件字段恢复内置默认，文件重载保留运行时覆盖。业务长时间不返回调度安全点时，定时处理可能延后。
+启动配置通过 `conf_files={"settings.yaml"}` 或 CLI `--conf settings.yaml` 统一预载。YAML 使用 `log:` 映射，INI 使用 `[log]`。顺序为统一配置预载 → 日志读取 `[log]` → 其他运行时内容与 module 初始化；段缺失用内置默认，非法日志配置在业务执行前终止启动。日志不单独读盘或监听文件，已移除 `logging`、`--log-config` 和 `--log-watch-ms`。管理后台的重载基线只重新读取已接受缓存，需要先通过 `ws.conf` 提交新的文件代。
 
-```sh
-WS=$(make -s print-ws-path)
-# 终端一：运行20秒的管理示例
-"$WS" --admin-socket /tmp/ws-log.sock examples/log_controls/runtime_watch.ws
-# 终端二：可与 ws monitor 采集同时使用
-"$WS" log --socket /tmp/ws-log.sock status
-"$WS" log --socket /tmp/ws-log.sock level debug
-"$WS" log --socket /tmp/ws-log.sock mute --name network --duration-ms 30000
-"$WS" log --socket /tmp/ws-log.sock reload
-"$WS" log --socket /tmp/ws-log.sock reset
-```
+日志运行时控制使用业务 `ws.log` API 或 Web/Telnet 管理后台；配置文件由 `ws.conf` 统一接受，日志只在启动或显式重载时读取已接受的 `[log]`，无需管理 socket。
+
+全部日志写文件可在 `[log]` 中设置 `output={type="file",filename="logs/service/service.log",interval="day",max_bytes=104857600,max_files=100,max_age_days=14}`。缺失目录自动创建，按本地日期及大小分卷，按数量/年龄清理数字归档；配置文件的 YAML/INI 完整示例见日志 API 页首。 要同时输出到终端，再独立设置 `console={enabled=true,stream="stderr"}`；默认关闭附加终端，关闭它不会改变文件路由。
+
+
 
 ## 编辑器识别与多进程WS调试
 

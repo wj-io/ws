@@ -774,7 +774,8 @@
         "module_paths提供C/WS目录module根；按需使用module.load等待READY。显式定义可native_library替代entry_script，动态库不是普通require共享函数。",
         "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。",
         "restart_sources按定义名显式授权重启时读取/编译原WS项目；缺省只刷新原source_root或目录module的catalog/current中最新已发布代。来源映射和产物manifest中的原始路径只用于显示/身份校验，不授予重新访问源码的权限。",
-        "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。"
+        "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。",
+        "统一预载 conf_files/--conf 成功后先初始化日志：从已接受的 [log] 段读取并验证基线，然后才初始化其它运行时配置和 module。runtime.logging 已移除且明确报错；日志文件和配置监听统一交由 ws.conf 管理，日志本身只在启动或显式管理 reload 时读取全局缓存。"
       ],
       "status": "implemented",
       "language": "Lua",

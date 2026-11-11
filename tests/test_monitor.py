@@ -9,6 +9,8 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import stat
+import socket as unix_socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -30,6 +32,28 @@ end
 
 class OnlineMonitorScenarios(unittest.TestCase):
     maxDiff = None
+
+    def test_coroutine_observation_oom_uses_active_protected_frame(self):
+        driver = BINARY.parents[1] / "tests/test_runtime_faults"
+        self.assertTrue(driver.is_file(), "build the test_runtime_faults target first")
+        with tempfile.TemporaryDirectory(prefix="ws-of-") as temporary:
+            directory = Path(temporary)
+            (directory / "package.wd").write_text('return {module="worker"}')
+            (directory / "main.lua").write_text('''local m=require "ws.module"
+return {init=function()
+  local co=coroutine.create(function() return 7 end)
+  assert(coroutine.resume(co))
+  m.spawn_child(function() m.sleep(0) end)
+end}
+''')
+            config=directory / "runtime.lua"
+            config.write_text('return {source_root=".",modules={worker={entry_script="main.lua"}},start={{name="worker"}}}')
+            sock=directory / "a.sock"
+            result=subprocess.run([str(driver),str(config),str(sock)],stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout)
+            self.assertIn("allocation failures",result.stdout)
+            self.assertFalse(sock.exists())
 
     @contextmanager
     def server(self, body: str):
@@ -83,6 +107,52 @@ class OnlineMonitorScenarios(unittest.TestCase):
     def assert_ok(self, result: subprocess.CompletedProcess[str]):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("online profile:", result.stdout)
+
+    def test_removed_log_protocol_is_rejected(self):
+        with self.server("return {init=function() for i=1,500 do module.sleep(10) end end}") as (directory, path, _process):
+            # The internal codec uses native uint32 string lengths; transport
+            # frames use network byte order. Send the former action=log frame.
+            def string(value):
+                data = value.encode()
+                return b"\x05" + struct.pack("=I", len(data)) + data
+
+            payload = b"\x06" + string("action") + string("log") + string("op") + string("set_enabled") + string("enabled") + b"\x01\x07"
+            with unix_socket.socket(unix_socket.AF_UNIX) as client:
+                client.settimeout(3)
+                client.connect(str(path))
+                client.sendall(struct.pack("!I", len(payload)) + payload)
+                response = bytearray()
+                while True:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+                self.assertIn(b"INVALID_ADMIN_ACTION", response)
+            self.assert_ok(self.monitor(directory, path, "--duration-ms", "20"))
+
+    def test_fragmented_client_does_not_block_collection(self):
+        with self.server("return {init=function() for i=1,500 do module.sleep(10) end end}") as (directory, path, _process):
+            with unix_socket.socket(unix_socket.AF_UNIX) as stalled:
+                stalled.connect(str(path))
+                stalled.sendall(b"\x00\x00")
+                self.assert_ok(self.monitor(directory, path, "--duration-ms", "20"))
+
+    def test_second_collection_is_rejected_without_stopping_first(self):
+        with self.server("return {init=function() for i=1,500 do module.sleep(10) end end}") as (directory, path, _process):
+            profile = subprocess.Popen([str(BINARY), "monitor", "--socket", str(path), "--duration-ms", "1200"],
+                                       cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                time.sleep(.15)
+                rejected = self.monitor(directory, path, "--duration-ms", "20")
+                self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+                self.assertIn("ADMIN_BUSY", rejected.stderr)
+                output, error = profile.communicate(timeout=3)
+                self.assertEqual(profile.returncode, 0, output + error)
+                self.assertIn("stop=DURATION", output)
+            finally:
+                if profile.poll() is None:
+                    profile.kill()
+                    profile.communicate()
 
     def test_cli_validation_and_existing_path(self):
         result = subprocess.run([str(BINARY), "monitor", "--help"], capture_output=True, text=True)

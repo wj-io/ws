@@ -16,7 +16,6 @@
     ],
     "related": [
       "admin",
-      "admin_log",
       "module",
       "log",
       "http_debug"

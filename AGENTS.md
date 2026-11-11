@@ -21,6 +21,12 @@
 - 新增一种 API 注册方式或新的公开头文件/实验模块时，同步扩展生成器的覆盖识别规则。自动检查不能证明所有语义描述正确，仍须对照实现核对参数、默认值、返回字段和错误路径。
 - Lua API 同时维护 `tools/lua_api_types.json` 的编辑器类型映射，运行 `make stubs check-stubs`；`stubs/` 为生成的声明库，不加入生产源码搜索路径。新增日志注册表等 `.inc` 文件也应纳入导出覆盖检查。
 
+## 日志文件输出
+
+- `console={enabled,stream}` 为全进程独立附加终端，默认 false/stderr，与 output/具名 output 主路由并行。统一过滤和一次渲染，去重相同 stdout/stderr；一端失败仍尝试另一端，普通记录不重试，部分成功返回 nil,error。汇总按目标保存已送达计数，重试不得向成功目标重发旧计数；emitted/summaries按全部目标成功的逻辑记录/批次统计。
+
+- `[log].output` 与 `log.set_output/configure` 使用同一文件输出规则。`filename` 相对进程 cwd，缺失父目录递归创建并遵守 umask；候选字段校验不得创建目录。`interval=day/hour` 在新本地日历周期首条写入前滚动，`max_bytes` 写入前分卷，单条记录不拆分。数字归档族由该输出独占；`max_files` 限数量，`max_age_days`（默认0关闭、最大36500）按mtime/86400秒限年龄，任一超限即清理；年龄清理由实际写入/滚动触发，不另启线程或保持进程存活。配置失败保留旧日志设置，目录创建及已发生的归档移动/删除不承诺回滚。
+
 ## 错误与失败必须记录日志
 
 - 框架及所有 C/WS module 开发中，实际错误或操作失败必须在负责该操作的边界写入框架 ERROR 日志；抛异常、`pcall/xpcall` 捕获后恢复、`false,error` / `nil,error` 返回、初始化失败、后台任务及异步接纳后的最终失败均须覆盖。向调用方返回错误、保存状态字段、在终端打印或弹出页面提示，不能替代错误日志；记录后仍保留原错误返回、异常、清理与生命周期语义。
@@ -47,6 +53,8 @@
 - 保留的API文档Lua片段标明兼容范围，不能未经逐项严格类型检查就改标签宣称全部WS通过；完整可运行WS示例维护在examples并运行其构建/执行检查。
 
 ## 全局配置分段
+
+- 启动必须先接受 `conf_files` / `--conf` 到Runtime全局缓存，随后日志组件通过 `conf.load_section("log", {})` 读取自己的配置，再初始化其它运行时内容与module。runtime不再支持 `logging`，移除 `--log-config/--log-watch-ms` 及独立日志文件监听；段缺失用默认，非法段启动失败。日志只在启动或管理显式reload时读取缓存，不自动跟随磁盘或缓存提交；管理 `config_status` 公开最近成功应用的段版本，不再提供 `file_status`。
 
 - Runtime业务`conf.load/open`和已提交`File:reload`必须将文件全部分段接受到Runtime全局缓存；`conf.parse`及NULL registry内部standalone/日志工厂保留纯解析/旧分段语义。INI未绑定段、有显式CONF的YAML未绑定mapping不混入原obj；YAML无CONF仍是原根映射，同时每个顶层mapping可按段读取。缓存保留schema-neutral INI原值和YAML标签/引号/null，变量在接受时冻结；ENV只用于展开，不是可读取段。
 - `conf.load_section(name,obj)`不读FS、不走MQ、不yield，用调用时obj默认值原地overlay，普通缺段/转换/配置预算失败保持obj；成功返回`true,nil,global_snapshot_version`，缺段/ENV返回`false,CONF_SECTION_NOT_FOUND`。只复制有限defaults/result到当前VM普通table，不建立live绑定，不共享业务Lua对象指针。所有module均可读取包括token的已接受段，这是用户明确选择的ambient配置写作用域，不声称秘密隔离。

@@ -1,21 +1,23 @@
 {
   "system": "日志系统",
   "module": "ws.log",
-  "description": "进程级结构化日志：开关和等级、位置 token bucket 限流与抑制摘要、临时规则屏蔽、原子分层配置、上下文与有界渲染、终端/滚动文件输出。所有 VM 共用原生配置，YAML/INI 文件基线与运行时覆盖分开管理。 Lua兼容片段未逐条独立严格WS类型检查；完整WS业务示例与构建方式见examples/README.md。",
+  "description": "结构化业务日志、启动 [log] 配置、运行时覆盖、输出与滚动、渲染限制、等级筛选和临时屏蔽；进程内所有 VM 共用同一日志配置。",
   "intro": {
     "entry": "local log = require \"ws.log\"",
     "when": [
+      "配置 YAML log: / INI [log]、查询字段默认值与重载方式",
       "写结构化业务日志",
       "限制单条日志大小和渲染深度",
       "按名称/等级过滤、临时屏蔽或输出到文件"
     ],
     "requires": [
+      "先由 conf_files / --conf 统一预载，日志在其他 module 初始化前读取 [log]",
       "日志配置为进程级，所有 VM 共用",
       "敏感字段由调用方自行脱敏",
       "日志失败不能替换原业务错误"
     ],
     "related": [
-      "admin_log",
+      "conf",
       "runtime_controls",
       "native_log_controls",
       "telnet_debug",
@@ -23,6 +25,318 @@
     ]
   },
   "entries": [
+    {
+      "id": "log-section-startup",
+      "name": "[log] 配置：启动加载、完整字段与重载",
+      "signature": "YAML: log: {...} / INI: [log]; runtime: conf_files={\"settings.yaml\"}; CLI: ws --conf settings.yaml CONFIG.ws",
+      "category": "日志配置",
+      "summary": "先看这里：日志配置文件格式、启动顺序、全部字段默认值和显式重载流程。",
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/log/section_config.c",
+      "description": [
+        "把 log.output.type 设置为 file，并填写 log.output.filename，即可把所有未设置专用输出的日志写入该文件；它不是配置文件路径。下面第一个 YAML/INI 示例直接演示全部日志写文件，无需先在业务代码里调用 set_output。日志组件自动递归创建缺失的父目录。",
+        "启动按解析 CONFIG → conf_files（按数组顺序）→ CLI --conf（按参数顺序）→ 日志初始化 → 其他运行时内容及 module 执行。日志使用 ws.conf.load_section(\"log\", {}) 从已接受缓存读取，不自行读盘、不走 MQ、不 yield。",
+        "YAML 使用顶层 log 映射，INI 使用 [log] 并以点键表达嵌套项。字段、默认值、类型、范围、输出和错误校验与 log.configure 相同。段缺失使用内置默认值；只有 CONF_SECTION_NOT_FOUND 属于正常缺省，其他转换或日志校验/输出准备失败使启动失败，业务入口尚未执行。",
+        "配置优先级为内置默认 → 已应用的 [log] 基线 → 日志 API 运行时覆盖。同名段遵循全局缓存整段覆盖/来源回退，不逐字段跨文件合并。INI 原值由 load_section 在接受时冻结的变量环境中转换；YAML 保留类型/引号/null，最终仍由日志组件验证。",
+        "启动只读取一次。磁盘变化、其他 VM 的 conf.open/reload 提交及模块重启均不自动更新日志。管理 admin.log({op=\"reload\"}) 从当前已接受缓存重读 [log]，不读磁盘；要更新文件须先通过 ws.conf 接受新一代。该过程不构成跨 conf 缓存和 logger 的原子事务，日志校验失败不会撤销已成功接受的配置源。",
+        "下表字段名从 log 开始，YAML 对应顶层 log 映射内的键；INI 在 [log] 下省略 log. 前缀，以点键表示嵌套对象。启动段中所有字段可省略，缺项用内置默认；这与 log.configure 的增量 patch（缺项保留原运行时覆盖）不同。"
+      ],
+      "params": [
+        {
+          "name": "log",
+          "type": "table",
+          "required": false,
+          "default": "内置默认日志配置",
+          "description": "YAML 顶层映射或 INI [log] 命名段；与其他系统配置放在同一文件中。整个段可缺省。"
+        },
+        {
+          "name": "log.enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "总开关；false 时关闭全部日志输出，但仍验证并保存配置以便后续恢复。",
+          "default": "true"
+        },
+        {
+          "name": "log.level",
+          "type": "string",
+          "required": false,
+          "description": "总最低等级 debug/info/warn/error。",
+          "default": "info"
+        },
+        {
+          "name": "log.format",
+          "type": "string",
+          "required": false,
+          "description": "模板，规则与 log.set_format 相同，最多8192字节。",
+          "default": "{sys.time} [{sys.level}] [{sys.name}] module={sys.moduleid} thread={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} {fields}"
+        },
+        {
+          "name": "log.limits",
+          "type": "table",
+          "required": false,
+          "description": "部分渲染限制；每项类型、范围和默认值同 log.set_limits。",
+          "default": "max_depth=3,max_table_items=64,max_string_bytes=1024,max_nodes=256,max_record_bytes=16384"
+        },
+        {
+          "name": "log.limits.max_depth",
+          "type": "integer",
+          "required": false,
+          "default": "3",
+          "description": "允许展开的 table 层数，范围 0..16。根 table 是第 1 层；3 展开根及两层嵌套表，后续表显示 <depth-limit>。0 不展开任何 table。"
+        },
+        {
+          "name": "log.limits.max_table_items",
+          "type": "integer",
+          "required": false,
+          "default": "64",
+          "description": "每个 table 最多展开的键值对数，范围 1..1024；有剩余项时显示 <item-limit>。不是整条日志的总表项数。"
+        },
+        {
+          "name": "log.limits.max_string_bytes",
+          "type": "integer",
+          "required": false,
+          "default": "1024",
+          "description": "单个业务字符串的输入字节上限，范围 16..65536，作用于字段名、表中字符串键/值、字段字符串值及 global 字符串值；超过显示 <string-limit>。UTF-8 保留完整字符前缀，非法字节转义；限制转义前字节，不是输出字符数。"
+        },
+        {
+          "name": "log.limits.max_nodes",
+          "type": "integer",
+          "required": false,
+          "default": "256",
+          "description": "一次写入中字段及所有 global 值共享的总值节点预算，范围 1..4096；用尽显示 <node-limit> 并停止继续遍历对象。"
+        },
+        {
+          "name": "log.limits.max_record_bytes",
+          "type": "integer",
+          "required": false,
+          "default": "16384（16 KiB）",
+          "description": "整条物理日志的输出字节上限，包含结尾换行，范围 128..65536；超出使用 <truncated> 标记。转义后的字符串、系统元数据、模板文本都计入。"
+        },
+        {
+          "name": "log.output",
+          "type": "table",
+          "required": false,
+          "description": "全局回退输出；完整单个输出规则，字段同 log.set_output；传入后替换该输出规则。",
+          "default": "{type=\"console\",stream=\"stderr\"}"
+        },
+        {
+          "name": "log.output.type",
+          "type": "string",
+          "required": false,
+          "description": "提供 output 对象时必填；console 或 file。整个 output 省略时使用默认 console/stderr。",
+          "default": "整个 output 省略时为 console"
+        },
+        {
+          "name": "log.output.stream",
+          "type": "string",
+          "required": false,
+          "default": "stderr",
+          "description": "console 专用；stderr 或 stdout。 同样适用于 log.names.<name>.output 中的对应字段。"
+        },
+        {
+          "name": "log.output.filename",
+          "type": "string",
+          "required": false,
+          "description": "file 时必填；非空文件路径，不能含 NUL。日志名不会自动当作路径或拼接到文件名。 必须为普通文件路径，不能含控制字符；缺失父目录自动递归创建，目录和完整路径需在平台长度限制内，并为归档后缀留出空间。拒绝 FIFO、目录和悬空软链接。 同样适用于 log.names.<name>.output 中的对应字段。",
+          "default": "file 时必填，console 时不允许"
+        },
+        {
+          "name": "log.output.max_bytes",
+          "type": "integer",
+          "required": false,
+          "default": "10485760（10 MiB）",
+          "description": "file 专用；滚动阈值，单位字节，0 关闭大小滚动。 必须是非负 Lua integer，且不超过当前平台 size_t 可表示范围。 同样适用于 log.names.<name>.output 中的对应字段。"
+        },
+        {
+          "name": "log.output.interval",
+          "type": "string",
+          "required": false,
+          "default": "day",
+          "description": "file 专用；none、hour、day，分别表示关闭时间条件、按小时、按天。 同样适用于 log.names.<name>.output 中的对应字段。"
+        },
+        {
+          "name": "log.output.max_files",
+          "type": "integer",
+          "required": false,
+          "default": "7",
+          "description": "file 专用；保留归档数 0..1000，不含当前文件。 同样适用于 log.names.<name>.output 中的对应字段。"
+        },
+        {
+          "name": "log.output.max_age_days",
+          "type": "integer",
+          "required": false,
+          "default": "0（不按年龄删除）",
+          "description": "file 专用；归档最大年龄，0..36500 天。1 天按 86400 秒计，以文件最后修改时间计算；达到年龄的归档自动删除。只处理当前 filename 的数字归档族（如 service.log.1），不删除活动文件或其它日志名的文件；年龄清理不跟随符号链接。 同样适用于 log.names.<name>.output.max_age_days。"
+        },
+        {
+          "name": "log.names",
+          "type": "table<string,table>",
+          "required": false,
+          "description": "按完整日志名映射规则，逐名字/字段合并；有效配置最多1024个名字。 日志名为精确字符串，最多127字节且不含 NUL；含点的日志名建议使用 YAML 带引号的完整键。",
+          "default": "{}"
+        },
+        {
+          "name": "log.names.<name>.enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "该名字开关，仍受总开关约束。",
+          "default": "继承：允许"
+        },
+        {
+          "name": "log.names.<name>.level",
+          "type": "string",
+          "required": false,
+          "description": "该名字附加最低等级 debug/info/warn/error，仍受总等级约束。",
+          "default": "仅总等级"
+        },
+        {
+          "name": "log.names.<name>.output",
+          "type": "table | false",
+          "required": false,
+          "description": "该日志名的专用完整输出规则；字段同 log.output。false 显式使用总回退输出；省略时使用总回退输出。",
+          "default": "继承[log] 配置段基线，否则总回退输出"
+        },
+        {
+          "name": "log.names.<name>.rate_limit",
+          "type": "boolean",
+          "required": false,
+          "description": "false 豁免该名字的位置限流；true 接受总限流设置，不能在总限流关闭时单独启用。",
+          "default": "true"
+        },
+        {
+          "name": "log.rate_limit",
+          "type": "table",
+          "required": false,
+          "description": "位置 token bucket 部分配置。单位：rate条/秒，burst条。",
+          "default": "以下字段默认值"
+        },
+        {
+          "name": "log.rate_limit.enabled",
+          "type": "boolean",
+          "required": false,
+          "description": "是否启用位置限流，覆盖 debug/info/warn/error 所有级别。",
+          "default": "false"
+        },
+        {
+          "name": "log.rate_limit.rate",
+          "type": "integer",
+          "required": false,
+          "description": "每个位置补充 token 速度，1..1000000 条/秒，按单调时钟连续补充。",
+          "default": "100"
+        },
+        {
+          "name": "log.rate_limit.burst",
+          "type": "integer",
+          "required": false,
+          "description": "每个位置 token 容量和初始额度，1..1000000 条。",
+          "default": "200"
+        },
+        {
+          "name": "log.rate_limit.summary_interval_ms",
+          "type": "integer",
+          "required": false,
+          "description": "从第一次抑制起至摘要的间隔，100..3600000 毫秒；运行时轮询时输出。",
+          "default": "10000"
+        },
+        {
+          "name": "log.rate_limit.max_sites",
+          "type": "integer",
+          "required": false,
+          "description": "独立位置桶数量上限，1..4096；满额、路径过长或分配失败时进入按等级共享的4个overflow桶，不按新位置无限放行。调低上限时，未写出的旧摘要保留在退休位置并计入sites，暂时可能超过新max_sites（仍不超过4096）；在腾出额度前不新增独立桶。",
+          "default": "1024"
+        },
+        {
+          "name": "log.console",
+          "type": "table",
+          "required": false,
+          "default": "{enabled=false,stream=\"stderr\"}",
+          "description": "进程范围的独立附加终端输出，适用于所有通过统一筛选的日志名。与 output 及具名 output 路由并行；按下面字段部分更新，不替换文件配置。"
+        },
+        {
+          "name": "log.console.enabled",
+          "type": "boolean",
+          "required": false,
+          "default": "false",
+          "description": "是否追加终端副本。output.type=file 时设 true 可同时写文件和终端；false 只关闭此附加副本，不关闭原有 output.type=console 主路由。"
+        },
+        {
+          "name": "log.console.stream",
+          "type": "string",
+          "required": false,
+          "default": "stderr",
+          "description": "附加终端目标：stderr 或 stdout。启用且与当前主路由是同一个 stdout/stderr 时，只写一次；两个不同终端流可分别接收一份。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "baseline",
+          "type": "process logger configuration",
+          "description": "所有 VM 共用的已验证日志基线；不共享配置 VM 的 Lua table。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "CONF_SECTION_NOT_FOUND",
+          "description": "正常缺段，使用默认日志配置。"
+        },
+        {
+          "code": "CONF_* / LOG_* / OUT_OF_MEMORY",
+          "description": "配置转换、字段/范围验证、输出预打开或内存失败；旧 logger 基线保留，初始化失败终止启动。失败写 ws.log ERROR event=configuration_failed，仅固定安全字段；日志失败用有界宿主诊断，保留原错误。相同控制器失败诊断每秒最多一次，failures累计所有失败，成功后重新允许首条诊断。"
+        },
+        {
+          "code": "INVALID_CONFIG",
+          "description": "已移除的 runtime.logging 被明确拒绝，迁移到 conf_files/--conf 与 [log] 段。"
+        }
+      ],
+      "notes": [
+        "reset 清除运行时覆盖，恢复最近一次成功应用的 [log] 基线；原文件删除本身不会移除已接受段。新来源接受和段删除/回退由 ws.conf 负责。原子日志提交不回滚可能已创建的空输出文件。",
+        "首次启动无需业务手动调用 log.configure/load_section；运行时负责在统一预载完成后调用日志组件。不要在源码加载/准备阶段调用日志 setter；业务运行时调整放在 init 或消息处理器。",
+        "重载的两步为：先 conf.open 或 File:reload 接受新文件代，再 admin.log({op=\"reload\"}) 应用缓存段。直接编辑文件、单独更新缓存、再次 require(\"ws.log\") 或重启某个业务 module 都不会自动刷新进程日志。",
+        "完整可运行 WS 示例位于 examples/log_controls；示例的业务代码先通过显式构建产生服务产物。上面的 Lua 兼容片段用于说明配置与调用位置，不宣称未经检查的全部片段都是严格 WS。",
+        "文件输出先递归创建缺失的父目录（0777 再受进程 umask 限制），再以追加方式打开活动文件；相对 filename 基于进程 cwd。无权限、目录位置已有普通文件、悬空链接或无效文件路径使配置失败并保留旧日志设置。路径解析和配置字段校验阶段不创建目录；候选输出准备期间已创建的目录及空文件不承诺回滚。尚未存在的目录后缀不接受 . / .. 路径分量。",
+        "interval=day/hour 按宿主本地日历日/小时切换，在新周期第一条实际写入前滚动；无需定时空建文件。max_bytes 按字节检查，写入下一条会超限时先分卷；若活动文件已有超限内容，下条写入前分卷。单条日志不拆分：一条记录本身大于 max_bytes 时允许独占一个超限卷，后续记录再滚动。",
+        "活动文件固定为 filename；归档为 filename.1、filename.2…，.1 最新。max_files 限制归档数量，不含活动文件，0 不保留归档；这组数字后缀属于该输出，不能给其他业务文件使用。日期和大小任一条件满足即滚动。",
+        "max_age_days=0 保持只按 max_files 控制归档数量；>0 时增加按最后修改时间计算的年龄清理。数量与年龄任一超限就删除。清理在配置后的首次实际写入、滚动时及持续写入期间每60秒最多一次触发；不创建后台线程，不在无日志写入时单独清理，也不延长进程寿命。扫描/删除失败按 LOG_IO 保留错误返回，不重放日志；已经完成的目录创建、归档移动或删除不能回滚。",
+        "文件滚动与字节计数由本进程 logger 统一管理；多个 WS 进程应使用不同活动文件/归档族，不保证与外部同时追加、改名或删除日志文件的工具协同滚动。",
+        "output/具名 output 是主路由，console 是独立附加终端目标。保持兼容：仅设置 output.type=file 默认仍只写文件；需要双写时显式设置 console.enabled=true。仅关闭 console.enabled 不会关闭 type=console 的主路由；想只写文件应使用 type=file 且 console.enabled=false。",
+        "开关、等级、mute 和位置限流只判定一次；字段和 global 占位符只渲染一次，渲染预算不会因双写翻倍。所有已启用且不同的目标各尝试一次，同一 stdout/stderr 自动去重；普通日志不自动重试。",
+        "所有目标成功才返回 true，emitted 按逻辑日志记录加1，不按目标数加2。任一目标失败返回 nil,error，io_errors 按本次失败操作加1；另一个目标仍会尝试且可能已经写入，不能把错误当成两个目标都没写入，也不应无条件重试。",
+        "洪泛摘要同样发送到主路由与附加 console；只对尚未成功送达的目标重试，已完成目标不重复发送同一批计数，后来新增抑制量按增量发送。summaries 统计全部当前目标已完成的逻辑汇总批次。失败目标可能已写入部分字节，不能回滚这些字节；关闭附加 console 后不继续向已关闭目标重试。"
+      ],
+      "examples": [
+        {
+          "title": "文件和 console 同时输出：独立配置、目录创建、滚动与保留",
+          "language": "yaml",
+          "code": "log:\n  enabled: true\n  console:\n    enabled: true\n    stream: stderr\n  level: info\n  output:\n    type: file\n    filename: logs/service/service.log\n    interval: day\n    max_bytes: 104857600\n    max_files: 100\n    max_age_days: 14\n"
+        },
+        {
+          "title": "完整字段参考（终端回退输出与 audit 专用文件）",
+          "language": "yaml",
+          "code": "log:\n  enabled: true\n  console:\n    enabled: true\n    stream: stderr\n  level: info\n  format: \"{sys.time} [{sys.level}] [{sys.name}] {sys.moduleid} {sys.file}:{sys.line} {fields}\"\n  output:\n    type: console\n    stream: stderr\n  limits:\n    max_depth: 3\n    max_table_items: 64\n    max_string_bytes: 1024\n    max_nodes: 256\n    max_record_bytes: 16384\n  rate_limit:\n    enabled: false\n    rate: 100\n    burst: 200\n    summary_interval_ms: 10000\n    max_sites: 1024\n  names:\n    audit:\n      enabled: true\n      level: info\n      rate_limit: false\n      output:\n        type: file\n        filename: logs/audit.log\n        max_bytes: 10485760\n        interval: day\n        max_files: 7\n"
+        },
+        {
+          "title": "2. runtime.ws：只声明统一预载文件，不声明 logging",
+          "language": "lua",
+          "code": "-- settings.yaml 与本运行配置位于同一目录。\n-- 日志组件会自动创建输出文件缺失的父目录。\nreturn {\n    source_root = \".ws-build/current\",\n    conf_files = {\"settings.yaml\"},\n    modules = {app = {entry_script = \"app/main.ws\"}},\n    start = {{name = \"app\"}},\n}\n-- 先显式构建业务：ws build --project modules --out .ws-build app/main.ws\n-- 再启动：ws runtime.ws\n-- 也可省略 conf_files，改用 CLI 指定：ws --conf settings.yaml runtime.ws\n-- 运行日志配置的完整示例：examples/log_controls/runtime.ws\n"
+        },
+        {
+          "title": "INI 等价写法：文件和 console 同时输出",
+          "language": "ini",
+          "code": "[log]\nenabled=true\nconsole.enabled=true\nconsole.stream=stderr\nlevel=info\noutput.type=file\noutput.filename=logs/service/service.log\noutput.interval=day\noutput.max_bytes=104857600\noutput.max_files=100\noutput.max_age_days=14\n"
+        },
+        {
+          "title": "业务运行时调整：只改 overlay，不写回配置文件",
+          "language": "lua",
+          "code": "local log = require(\"ws.log\")\nreturn {init=function()\n    log.set_level(\"debug\") -- 当前进程的运行时覆盖\n    log.configure({names={audit={level=\"warn\"}}})\n    log.reset() -- 清除全部运行时覆盖，恢复最近成功应用的 [log] 基线\nend}\n"
+        },
+        {
+          "title": "受信任管理任务中显式接受并应用新基线",
+          "language": "lua",
+          "code": "-- 仅限真实管理 module（ws.admin 授权）；放在 init/消息处理任务中。\nlocal conf = require(\"ws.conf\")\nlocal admin = require(\"ws.admin\")\nreturn {init=function()\n    local file <close> = assert(conf.open(\"settings.yaml\"))\n    -- open 已把当前文件代接受到全局缓存；已有 File 可先 file:reload(true)。\n    local applied = admin.log({op=\"reload\"}) -- 只重读已接受的 [log]，不读磁盘\n    assert(applied.ok)\n    local state = admin.log({op=\"config_status\"}).result\n    print(state.section, state.configured, state.global_snapshot_version)\nend}\n"
+        }
+      ]
+    },
     {
       "status": "implemented",
       "language": "Lua",
@@ -78,8 +392,8 @@
         "受管任务的协程表示为 task:<TaskID>，普通 Lua coroutine 为 VM 内稳定的 lua:<编号>，主 state 为 main。普通协程编号须结合 moduleid 与 incarnation 才能跨 VM 区分。macOS/Linux 使用原生线程号；其余 POSIX 平台使用 pthread 标识的稳定表示。",
         "table 输出是诊断文本，键遍历顺序不作保证；不是 JSON 编码协议。",
         "每条写入在等级筛选通过后取得格式与限制的一致快照；并发配置修改只影响之后取得快照的记录。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的空文件不承诺删除。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的目录及空文件不承诺删除。"
       ],
       "examples": [
         {
@@ -99,7 +413,7 @@
       "category": "渲染限制",
       "summary": "配置表深度、逐表项数、字符串、节点数和整行大小的安全上限。",
       "description": [
-        "限制在进程日志对象中保存，所有日志名、VM 及重启后的 VM 共用。传 table 时仅覆盖列出的字段，未列出的字段保留当前值；空 table 不改变配置。传 nil 或省略参数清除此层限制覆盖，恢复文件基线（未配置文件时为默认值）。",
+        "限制在进程日志对象中保存，所有日志名、VM 及重启后的 VM 共用。传 table 时仅覆盖列出的字段，未列出的字段保留当前值；空 table 不改变配置。传 nil 或省略参数清除此层限制覆盖，恢复[log] 配置段基线（缺少 [log] 段时为默认值）。",
         "配置先读取并检查所有字段，再一次性替换；未知字段、非 integer 或越界值导致 LOG_ARGUMENT，原配置整体保持不变。选项使用原始 table 读取，不调用 __index 或其他元方法。",
         "每条通过等级筛选的写入取得格式和限制的同一时刻快照，本条记录不会因另一线程更新限制而中途改变规则。对 table 的工作量限制在遍历阶段生效，达到上限即停止继续展开，不是先遍历整个对象后才裁剪结果。",
         "max_nodes 是一次写入的总值节点预算，字段值与全部 global 占位符展开共用，包括重复的全局占位符；表本身及其键、值都消耗节点。每个 table 另受 max_table_items 限制。节点、项数、深度、字符串和整行限制彼此独立，任一个达到上限都可提前停止展开并留下对应标记。"
@@ -109,8 +423,8 @@
           "name": "options",
           "type": "table | nil",
           "required": false,
-          "default": "nil：恢复文件基线/默认值",
-          "description": "部分更新选项，只能包含下列字段。nil/省略清除运行时限制覆盖并恢复文件基线；没有文件基线时恢复内置默认；{} 不改变配置。"
+          "default": "nil：恢复[log] 配置段基线/默认值",
+          "description": "部分更新选项，只能包含下列字段。nil/省略清除运行时限制覆盖并恢复[log] 配置段基线；没有[log] 配置段基线时恢复内置默认；{} 不改变配置。"
         },
         {
           "name": "options.max_depth",
@@ -176,8 +490,8 @@
         "get_limits 返回有效配置的本 VM 快照；更改此快照不会替代 set_limits。",
         "格式存在真正的 {fields} 占位符时，先渲染字段一次，再按格式中 global 占位符的出现顺序消耗剩余节点预算，即使 global 在输出文本中位于 {fields} 前面也是如此。重复 {fields} 复用已渲染文本，不再次遍历对象；重复 global 则再次计费。",
         "格式没有真正的 {fields}（例如只有转义字面量 {{fields}}）时，仍检查字段参数配对及字段名，但不展开未输出的字段值，也不消耗其节点预算。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的空文件不承诺删除。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的目录及空文件不承诺删除。"
       ],
       "examples": [
         {
@@ -188,7 +502,7 @@
         {
           "title": "Lua兼容片段：部分更新、校验失败与恢复默认",
           "language": "lua",
-          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_limits({max_depth = 1}) -- 其他限制保持当前值\n    local before = log.get_limits()\n    local ok = pcall(log.set_limits, {max_depth = 2, max_nodes = 0})\n    assert(not ok and log.get_limits().max_depth == before.max_depth)\n    log.set_limits(nil) -- 清运行时限制覆盖；无文件配置时 max_depth 回到 3\nend}"
+          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_limits({max_depth = 1}) -- 其他限制保持当前值\n    local before = log.get_limits()\n    local ok = pcall(log.set_limits, {max_depth = 2, max_nodes = 0})\n    assert(not ok and log.get_limits().max_depth == before.max_depth)\n    log.set_limits(nil) -- 清运行时限制覆盖；缺少 [log] 段时 max_depth 回到 3\nend}"
         }
       ]
     },
@@ -305,8 +619,8 @@
       ],
       "notes": [
         "等级配置对所有 VM 生效；不会修改 Lua 本身的错误处理，也不会把 error 日志变成 module.fail。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的空文件不承诺删除。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的目录及空文件不承诺删除。"
       ],
       "examples": [
         {
@@ -326,7 +640,7 @@
       "category": "等级过滤",
       "summary": "设置或清除指定日志名的最低等级。",
       "description": [
-        "按完整日志名精确匹配，不使用前缀或通配符。nil/空字符串日志名均代表默认名 default。传 nil 等级清除此日志名的运行时等级覆盖，恢复文件基线中的规则；基线无规则时仅受总等级约束。",
+        "按完整日志名精确匹配，不使用前缀或通配符。nil/空字符串日志名均代表默认名 default。传 nil 等级清除此日志名的运行时等级覆盖，恢复[log] 配置段基线中的规则；基线无规则时仅受总等级约束。",
         "命名规则是总筛选以外的附加条件，不能降低总等级的限制。规则属于进程日志对象，而不是创建规则的 module 私有状态。"
       ],
       "params": [
@@ -341,7 +655,7 @@
           "name": "level_or_nil",
           "type": "string | nil",
           "required": true,
-          "description": "debug/info/warn/error；nil 或省略清除该名字的运行时等级覆盖，恢复文件基线。"
+          "description": "debug/info/warn/error；nil 或省略清除该名字的运行时等级覆盖，恢复[log] 配置段基线。"
         }
       ],
       "returns": [
@@ -368,8 +682,8 @@
       "notes": [
         "默认日志名 default 也是普通的精确名字；为其设置等级不会成为其他日志名的等级回退规则。输出目标的默认回退规则与等级规则不同。",
         "最多同时配置 1024 个日志名的等级/独立输出规则；清除最后一项规则会回收该名字的配置。单纯写入不同名字不占用配置条目。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的空文件不承诺删除。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的目录及空文件不承诺删除。"
       ],
       "examples": [
         {
@@ -445,11 +759,15 @@
       "summary": "为默认日志或指定名字选择终端、文件及滚动保留策略。",
       "description": [
         "nil/空字符串/default 的输出配置是回退目标：所有没有精确输出配置的日志名共用它。其他名字设置独立目标，只接收该日志名的记录。每条记录选择一个目标，不同时复制到终端和文件。",
-        "options 为 nil 或省略时，清除该名字（default 表示回退目标）的运行时输出覆盖，恢复文件基线。基线无配置时普通名字使用回退目标，default 使用 console/stderr；不清除等级或开关。",
-        "终端输出使用 `type=\"console\"`，stream 选择 stderr 或 stdout。默认目标是终端 stderr。文件输出使用 `type=\"file\"` 并指定 filename；使用追加模式打开已存在文件，父目录必须预先存在。相对路径按进程工作目录解析。",
+        "options 为 nil 或省略时，清除该名字（default 表示回退目标）的运行时输出覆盖，恢复[log] 配置段基线。基线无配置时普通名字使用回退目标，default 使用 console/stderr；不清除等级或开关。",
+        "终端输出使用 `type=\"console\"`，stream 选择 stderr 或 stdout。默认目标是终端 stderr。文件输出使用 `type=\"file\"` 并指定 filename；使用追加模式打开已存在文件，缺失的父目录会自动递归创建。相对路径按进程工作目录解析。",
         "文件可同时启用大小与时间条件，任一满足即在下一条记录写入前滚动。max_bytes=0 关闭大小条件，interval=\"none\" 关闭时间条件。day/hour 按宿主本地日历边界计算，空闲时不主动创建空归档；打开旧文件时参考其修改时间。",
-        "当前文件始终使用 filename；归档依次为 filename.1（最新）至 filename.N（最旧）。max_files 只计算归档，不包含当前文件；为 0 时滚动丢弃旧内容而不保留归档。超过保留上限的最旧归档被移除。 降低保留数后，下次发生滚动时清理超出新 max_files 的数字归档。",
-        "大小按最终编码后的字节数计入。非空当前文件加上待写整行将超过阈值时先滚动；单行大于阈值时允许完整写入空文件，避免同一条记录反复滚动。设置新目标会先验证并打开，再替换旧目标；无效配置不改变原目标。"
+        "当前文件始终使用 filename；归档依次为 filename.1（最新）至 filename.N（最旧）。max_files 只计算归档，不包含当前文件；为 0 时滚动丢弃旧内容而不保留归档。超过保留上限的最旧归档被移除。 降低保留数后，下次发生滚动或启用年龄后的清理检查时，移除超出新 max_files 的数字归档。",
+        "大小按最终编码后的字节数计入。非空当前文件加上待写整行将超过阈值时先滚动；单行大于阈值时允许完整写入空文件，避免同一条记录反复滚动。设置新目标会先验证并打开，再替换旧目标；无效配置不改变原目标。",
+        "文件输出先递归创建缺失的父目录（0777 再受进程 umask 限制），再以追加方式打开活动文件；相对 filename 基于进程 cwd。无权限、目录位置已有普通文件、悬空链接或无效文件路径使配置失败并保留旧日志设置。路径解析和配置字段校验阶段不创建目录；候选输出准备期间已创建的目录及空文件不承诺回滚。尚未存在的目录后缀不接受 . / .. 路径分量。",
+        "interval=day/hour 按宿主本地日历日/小时切换，在新周期第一条实际写入前滚动；无需定时空建文件。max_bytes 按字节检查，写入下一条会超限时先分卷；若活动文件已有超限内容，下条写入前分卷。单条日志不拆分：一条记录本身大于 max_bytes 时允许独占一个超限卷，后续记录再滚动。",
+        "活动文件固定为 filename；归档为 filename.1、filename.2…，.1 最新。max_files 限制归档数量，不含活动文件，0 不保留归档；这组数字后缀属于该输出，不能给其他业务文件使用。日期和大小任一条件满足即滚动。",
+        "max_age_days=0 保持只按 max_files 控制归档数量；>0 时增加按最后修改时间计算的年龄清理。数量与年龄任一超限就删除。清理在配置后的首次实际写入、滚动时及持续写入期间每60秒最多一次触发；不创建后台线程，不在无日志写入时单独清理，也不延长进程寿命。扫描/删除失败按 LOG_IO 保留错误返回，不重放日志；已经完成的目录创建、归档移动或删除不能回滚。"
       ],
       "params": [
         {
@@ -462,8 +780,8 @@
           "name": "options",
           "type": "table | nil",
           "required": false,
-          "description": "输出选项；以原始 table 读字段，不调用元方法。未知字段以及不属于当前 type 的字段会拒绝。nil/省略清除运行时输出覆盖并恢复文件基线。",
-          "default": "nil：恢复文件基线/默认输出"
+          "description": "输出选项；以原始 table 读字段，不调用元方法。未知字段以及不属于当前 type 的字段会拒绝。nil/省略清除运行时输出覆盖并恢复[log] 配置段基线。",
+          "default": "nil：恢复[log] 配置段基线/默认输出"
         },
         {
           "name": "options.type",
@@ -482,7 +800,7 @@
           "name": "options.filename",
           "type": "string",
           "required": false,
-          "description": "file 时必填；非空文件路径，不能含 NUL。日志名不会自动当作路径或拼接到文件名。 必须为普通文件路径，不能含控制字符；父目录和完整路径需在平台长度限制内，并为归档后缀留出空间。拒绝 FIFO、目录和悬空软链接。"
+          "description": "file 时必填；非空文件路径，不能含 NUL。日志名不会自动当作路径或拼接到文件名。 必须为普通文件路径，不能含控制字符；缺失父目录自动递归创建，目录和完整路径需在平台长度限制内，并为归档后缀留出空间。拒绝 FIFO、目录和悬空软链接。"
         },
         {
           "name": "options.max_bytes",
@@ -504,6 +822,13 @@
           "required": false,
           "default": "7",
           "description": "file 专用；保留归档数 0..1000，不含当前文件。"
+        },
+        {
+          "name": "options.max_age_days",
+          "type": "integer",
+          "required": false,
+          "default": "0（不按年龄删除）",
+          "description": "file 专用；归档最大年龄，0..36500 天。1 天按 86400 秒计，以文件最后修改时间计算；达到年龄的归档自动删除。只处理当前 filename 的数字归档族（如 service.log.1），不删除活动文件或其它日志名的文件；年龄清理不跟随符号链接。"
         }
       ],
       "returns": [
@@ -538,14 +863,16 @@
         "文件系统异常可能发生在部分记录或部分滚动操作之后，不能把失败视为事务回滚；调用方应处理写入返回的 nil,error。",
         "原配置不变只保证路由/选项未替换，不是文件系统事务：失败前新建的空文件不会回滚。写入/滚动失败不自动重试原记录。",
         "终端重定向到已关闭管道时，日志写入返回 nil,LOG_IO，不会因本次写入的 SIGPIPE 终止 ws。处理仅在本次写入线程内生效，不改变进程全局 SIGPIPE 处理器；宿主原有信号屏蔽与待处理信号保持其原本语义。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的空文件不承诺删除。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置先准备并验证整体候选，再原子切换配置世代；本条日志持有短期世代引用，格式、限制和输出目标不会混用。失败保留旧配置；预创建的目录及空文件不承诺删除。",
+        "文件滚动与字节计数由本进程 logger 统一管理；多个 WS 进程应使用不同活动文件/归档族，不保证与外部同时追加、改名或删除日志文件的工具协同滚动。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
           "title": "Lua兼容片段：默认终端，审计单独落盘并按天/大小滚动",
           "language": "lua",
-          "code": "local log = require \"ws.log\"\nreturn { init = function()\n    log.set_output(\"\", {type = \"console\", stream = \"stderr\"})\n    -- 启动 ws 前先创建 logs/ 目录\n    log.set_output(\"audit\", {\n        type = \"file\", filename = \"logs/audit.log\",\n        max_bytes = 10 * 1024 * 1024, interval = \"day\", max_files = 14,\n    })\n    local ok, err = log.info(\"audit\", \"action\", \"login\", \"uid\", 42)\n    assert(ok ~= nil, err)\nend }"
+          "code": "local log = require \"ws.log\"\nreturn { init = function()\n    log.set_output(\"\", {type = \"console\", stream = \"stderr\"})\n    -- 缺失的日志目录由日志组件自动创建\n    log.set_output(\"audit\", {\n        type = \"file\", filename = \"logs/audit.log\",\n        max_bytes = 10 * 1024 * 1024, interval = \"day\", max_files = 14,\n    })\n    local ok, err = log.info(\"audit\", \"action\", \"login\", \"uid\", 42)\n    assert(ok ~= nil, err)\nend }"
         },
         {
           "title": "Lua兼容片段：纯大小滚动与不滚动",
@@ -555,7 +882,7 @@
         {
           "title": "Lua兼容片段：清除独立输出并重置默认目标",
           "language": "lua",
-          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_output(\"audit\", nil) -- 恢复文件基线，基线无专用输出时使用回退目标\n    log.set_output(nil, nil)     -- 恢复基线回退目标，未配置文件时为 stderr\nend}"
+          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_output(\"audit\", nil) -- 恢复[log] 配置段基线，基线无专用输出时使用回退目标\n    log.set_output(nil, nil)     -- 恢复基线回退目标，缺少 [log] 段时为 stderr\nend}"
         }
       ]
     },
@@ -606,7 +933,8 @@
       ],
       "notes": [
         "不 yield；不能关闭宿主 stdout/stderr。输出对象在 runtime 销毁时统一释放。",
-        "终端的已关闭管道错误由实际写入报告；对终端执行 flush 不探测文件描述符或管道状态。"
+        "终端的已关闭管道错误由实际写入报告；对终端执行 flush 不探测文件描述符或管道状态。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
@@ -686,7 +1014,8 @@
         "一次写入的 max_nodes 由字段值及所有 global 占位符共用；格式、限制和输出目标在所有筛选通过后一起快照。默认 table 深度 3，根 table 为第 1 层，可通过 log.set_limits 调整为 0..16。",
         "格式省略真实 {fields} 时只检查字段参数语法，不遍历这些值；存在时字段先渲染一次，global 占位符再按格式顺序使用剩余节点预算。",
         "位置限流默认关闭，启用后所有等级（包括 error）均受限；names.<name>.rate_limit=false 可豁免审计日志。显式开关、等级和 mute 过滤计入 filtered，不计入洪泛 suppressed。",
-        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。"
+        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
@@ -766,7 +1095,8 @@
         "一次写入的 max_nodes 由字段值及所有 global 占位符共用；格式、限制和输出目标在所有筛选通过后一起快照。默认 table 深度 3，根 table 为第 1 层，可通过 log.set_limits 调整为 0..16。",
         "格式省略真实 {fields} 时只检查字段参数语法，不遍历这些值；存在时字段先渲染一次，global 占位符再按格式顺序使用剩余节点预算。",
         "位置限流默认关闭，启用后所有等级（包括 error）均受限；names.<name>.rate_limit=false 可豁免审计日志。显式开关、等级和 mute 过滤计入 filtered，不计入洪泛 suppressed。",
-        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。"
+        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
@@ -846,7 +1176,8 @@
         "一次写入的 max_nodes 由字段值及所有 global 占位符共用；格式、限制和输出目标在所有筛选通过后一起快照。默认 table 深度 3，根 table 为第 1 层，可通过 log.set_limits 调整为 0..16。",
         "格式省略真实 {fields} 时只检查字段参数语法，不遍历这些值；存在时字段先渲染一次，global 占位符再按格式顺序使用剩余节点预算。",
         "位置限流默认关闭，启用后所有等级（包括 error）均受限；names.<name>.rate_limit=false 可豁免审计日志。显式开关、等级和 mute 过滤计入 filtered，不计入洪泛 suppressed。",
-        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。"
+        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
@@ -926,7 +1257,8 @@
         "一次写入的 max_nodes 由字段值及所有 global 占位符共用；格式、限制和输出目标在所有筛选通过后一起快照。默认 table 深度 3，根 table 为第 1 层，可通过 log.set_limits 调整为 0..16。",
         "格式省略真实 {fields} 时只检查字段参数语法，不遍历这些值；存在时字段先渲染一次，global 占位符再按格式顺序使用剩余节点预算。",
         "位置限流默认关闭，启用后所有等级（包括 error）均受限；names.<name>.rate_limit=false 可豁免审计日志。显式开关、等级和 mute 过滤计入 filtered，不计入洪泛 suppressed。",
-        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。"
+        "格式、限制、输出目标来自同一配置世代；渲染期间发生重载，本条仍写入原世代目标。周期摘要用固定 ws.log suppressed=... 单行格式，绕过等级、mute 和限流，但尊重总/按名 enabled=false；摘要不使用业务 global。",
+        "console.enabled=true 时，日志及摘要也发送到独立 console 目标；主路由和附加终端的同一 stdout/stderr 会去重。任一目标失败可能已有另一目标写入；普通记录不自动重试。"
       ],
       "examples": [
         {
@@ -944,7 +1276,7 @@
       "summary": "立即修改进程总日志开关。",
       "description": [
         "false 时业务记录返回 false，阻止渲染和写入；true 仍须满足按名开关、等级、mute 和限流。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -998,7 +1330,7 @@
       "category": "运行时控制",
       "summary": "立即修改指定日志名的开关覆盖。",
       "description": [
-        "完整名字精确匹配。false 关闭该名，true 表示该名允许；总 enabled=false 时不能通过按名 true 重新开启。nil 清除此名字的运行时开关覆盖，恢复文件基线，基线未指定时默认开启。"
+        "完整名字精确匹配。false 关闭该名，true 表示该名允许；总 enabled=false 时不能通过按名 true 重新开启。nil 清除此名字的运行时开关覆盖，恢复[log] 配置段基线，基线未指定时默认开启。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1042,7 +1374,7 @@
       ],
       "notes": [
         "进程范围，跨 module VM 共用并在 VM 重启后保留；不 yield。加载/准备阶段禁止调用，业务放在 init 或消息处理器内。配置和查询返回表为当前 VM 的独立副本，不保留业务 table 引用。",
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。"
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。"
       ],
       "examples": [
         {
@@ -1059,8 +1391,9 @@
       "category": "配置与查询",
       "summary": "完整验证并原子提交一组运行时配置。",
       "description": [
-        "配置依次叠加内置默认、最近成功的文件基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；文件重载只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
-        "配置字段和输出文件全部验证、文件预打开完成后才切换；任一错误保留旧有效配置、基线与覆盖。失败期间新建空文件不承诺回滚。每条日志以短期引用持有同一世代的格式、限制和输出，渲染期间重载不会混用目标。",
+        "启动配置文件格式及全部字段见本页首项“[log] 配置：启动加载、完整字段与重载”。同一字段结构也可用于本接口，但本接口提交的是进程运行时覆盖，不会读取或更新全局配置缓存。",
+        "配置依次叠加内置默认、最近成功的[log] 配置段基线、运行时覆盖。configure 和旧 setter 写运行时覆盖；管理显式 reload 从全局缓存重新读取 [log] 并只替换基线；reset 清全部运行时覆盖。更改不写回文件。",
+        "配置字段和输出文件全部验证、文件预打开完成后才切换；任一错误保留旧有效配置、基线与覆盖。失败期间新建目录及空文件不承诺回滚。每条日志以短期引用持有同一世代的格式、限制和输出，渲染期间重载不会混用目标。",
         "位置键为 日志名 + 受控加载器相对源码路径 + 行号 + 等级，跨 module 实例共用额度。单位置 token 耗尽返回 false。配置限流字段改变会先尝试刷旧摘要，再重建位置桶；尚未成功输出的摘要以退休位置保留至写出，总计数继续累积。",
         "摘要用固定 ws.log suppressed=... name=... source=... level=... window_ms=... overflow_count=... 格式，绕过等级/mute/限流但尊重显式 enabled=false。摘要 I/O 失败保留待汇总计数并推迟重试，io_errors 累加；统计饱和，不回绕。"
       ],
@@ -1134,8 +1467,8 @@
           "name": "config.names.<name>.output",
           "type": "table | false",
           "required": false,
-          "description": "完整专用输出规则同 set_output；false 表示显式使用总回退输出（可以覆盖文件基线的专用路由）。",
-          "default": "继承文件基线，否则总回退输出"
+          "description": "完整专用输出规则同 set_output；false 表示显式使用总回退输出（可以覆盖[log] 配置段基线的专用路由）。",
+          "default": "继承[log] 配置段基线，否则总回退输出"
         },
         {
           "name": "config.names.<name>.rate_limit",
@@ -1192,6 +1525,27 @@
           "required": false,
           "description": "仅 get_config 返回的查询元数据，configure 忽略，便于直接重放有效快照。",
           "default": "不传"
+        },
+        {
+          "name": "config.console",
+          "type": "table",
+          "required": false,
+          "default": "{enabled=false,stream=\"stderr\"}",
+          "description": "进程范围的独立附加终端输出，适用于所有通过统一筛选的日志名。与 output 及具名 output 路由并行；按下面字段部分更新，不替换文件配置。"
+        },
+        {
+          "name": "config.console.enabled",
+          "type": "boolean",
+          "required": false,
+          "default": "false",
+          "description": "是否追加终端副本。output.type=file 时设 true 可同时写文件和终端；false 只关闭此附加副本，不关闭原有 output.type=console 主路由。"
+        },
+        {
+          "name": "config.console.stream",
+          "type": "string",
+          "required": false,
+          "default": "stderr",
+          "description": "附加终端目标：stderr 或 stdout。启用且与当前主路由是同一个 stdout/stderr 时，只写一次；两个不同终端流可分别接收一份。"
         }
       ],
       "returns": [
@@ -1225,11 +1579,20 @@
       ],
       "notes": [
         "进程范围，跨 module VM 共用并在 VM 重启后保留；不 yield。加载/准备阶段禁止调用，业务放在 init 或消息处理器内。配置和查询返回表为当前 VM 的独立副本，不保留业务 table 引用。",
-        "不自动落盘；多个 module 的配置调用按提交顺序作用于同一进程。临时 mutes 在单独规则集维护，不受 configure、reset、文件重载影响。",
+        "不自动落盘；多个 module 的配置调用按提交顺序作用于同一进程。临时 mutes 在单独规则集维护，不受 configure、reset、显式基线重载影响。",
         "每条记录仍受原有有界 renderer 保护。显式开关/等级/mute 过滤计入 filtered；位置 token 拒绝才计入 suppressed，避免把主动禁用误判为洪泛。",
-        "文件输出父目录须预先存在，相对输出路径相对 ws 的当前工作目录，而非日志配置文件目录。轮转档清理在真正轮转时发生。"
+        "文件输出缺失的父目录会自动递归创建，相对输出路径相对 ws 的当前工作目录，而非日志配置文件目录。数量清理在轮转时执行；启用 max_age_days 后也在实际写入触发的年龄检查中清理。",
+        "output/具名 output 是主路由，console 是独立附加终端目标。保持兼容：仅设置 output.type=file 默认仍只写文件；需要双写时显式设置 console.enabled=true。仅关闭 console.enabled 不会关闭 type=console 的主路由；想只写文件应使用 type=file 且 console.enabled=false。",
+        "开关、等级、mute 和位置限流只判定一次；字段和 global 占位符只渲染一次，渲染预算不会因双写翻倍。所有已启用且不同的目标各尝试一次，同一 stdout/stderr 自动去重；普通日志不自动重试。",
+        "所有目标成功才返回 true，emitted 按逻辑日志记录加1，不按目标数加2。任一目标失败返回 nil,error，io_errors 按本次失败操作加1；另一个目标仍会尝试且可能已经写入，不能把错误当成两个目标都没写入，也不应无条件重试。",
+        "洪泛摘要同样发送到主路由与附加 console；只对尚未成功送达的目标重试，已完成目标不重复发送同一批计数，后来新增抑制量按增量发送。summaries 统计全部当前目标已完成的逻辑汇总批次。失败目标可能已写入部分字节，不能回滚这些字节；关闭附加 console 后不继续向已关闭目标重试。"
       ],
       "examples": [
+        {
+          "title": "文件与终端独立开启",
+          "language": "lua",
+          "code": "local log=require(\"ws.log\")\nreturn {init=function()\n log.configure({\n  output={type=\"file\",filename=\"logs/service/service.log\",interval=\"day\",max_bytes=104857600,max_files=100,max_age_days=14},\n  console={enabled=true,stream=\"stderr\"},\n })\n assert(log.info(\"\", \"message\", \"file and console\"))\n log.configure({console={enabled=false}}) -- 后续只写文件，文件配置保持\nend}"
+        },
         {
           "title": "Lua兼容片段：在启动任务中使用",
           "language": "lua",
@@ -1264,7 +1627,7 @@
         {
           "name": "config.runtime_overrides",
           "type": "table",
-          "description": "仅显式运行时覆盖的稀疏 patch，结构同 configure；不是文件基线，也不会自动写盘。"
+          "description": "仅显式运行时覆盖的稀疏 patch，结构同 configure；不是[log] 配置段基线，也不会自动写盘。"
         }
       ],
       "errors": [
@@ -1316,7 +1679,7 @@
         {
           "name": "state.emitted",
           "type": "integer",
-          "description": "成功同步输出的业务记录条数，不包含摘要。 计数向 Lua 暴露时饱和到其最大整数。"
+          "description": "全部启用目标成功接收的逻辑业务日志记录数；双写成功只加1，部分成功不计入。"
         },
         {
           "name": "state.filtered",
@@ -1331,7 +1694,7 @@
         {
           "name": "state.summaries",
           "type": "integer",
-          "description": "成功输出的摘要行数；一行可汇总多条抑制。 计数向 Lua 暴露时饱和到其最大整数。"
+          "description": "全部当前启用目标成功接收的逻辑汇总批次数，不按目标份数计数。"
         },
         {
           "name": "state.io_errors",
@@ -1391,9 +1754,9 @@
       "name": "log.reset",
       "signature": "log.reset() -> true",
       "category": "配置与查询",
-      "summary": "清除全部运行时覆盖，恢复文件基线和默认值。",
+      "summary": "清除全部运行时覆盖，恢复[log] 配置段基线和默认值。",
       "description": [
-        "原子重建有效配置，保持最近成功的文件基线；未配置文件时恢复内置默认。只重置配置覆盖，不清累计指标或临时mute，也不修改文件。"
+        "原子重建有效配置，保持最近成功的[log] 配置段基线；缺少 [log] 段时恢复内置默认。只重置配置覆盖，不清累计指标或临时mute，也不修改文件。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1432,7 +1795,7 @@
         {
           "title": "Lua兼容片段：在启动任务中使用",
           "language": "lua",
-          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_level(\"error\")\n    assert(log.reset())\n    print(log.get_config().level) -- 文件基线值，未配置时 info\nend}"
+          "code": "local log = require \"ws.log\"\nreturn {init=function()\n    log.set_level(\"error\")\n    assert(log.reset())\n    print(log.get_config().level) -- [log] 配置段基线值，未配置时 info\nend}"
         }
       ]
     },

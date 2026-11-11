@@ -30,8 +30,6 @@ int main(int argc, char **argv) {
         return ws_native_main(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "monitor"))
         return ws_monitor_main(argc - 2, argv + 2);
-    if (argc >= 2 && !strcmp(argv[1], "log"))
-        return ws_log_main(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "report"))
         return ws_report_main(argc - 2, argv + 2);
     if (argc == 2 && !strcmp(argv[1], "--version")) {
@@ -43,7 +41,6 @@ int main(int argc, char **argv) {
         puts("Usage: ws [--max-steps N] [--admin-socket PATH] [CONFIG.ws|CONFIG.lua]\n"
              "          [--mod NAME ...]\n"
              "          [--conf FILE ...]\n"
-             "          [--log-config FILE] [--log-watch-ms 0|50..60000]\n"
              "          [--debug-connect PATH] [--debug-wait]\n"
              "       ws --version\n"
              "       ws check|build [--project DIR] [--json] [FILE.ws ...]\n"
@@ -53,7 +50,6 @@ int main(int argc, char **argv) {
              "       ws run [--project DIR] [--timeout-ms N] [--memory-mb N] FILE.ws [-- ARGS...]\n"
              "       ws native export LIBRARY --out DIR\n"
              "       ws monitor --socket PATH [--profile MODE] [--report-dir DIR]\n"
-             "       ws log --socket PATH status|config|configure|mute|reload ...\n"
              "       ws report RUN [--baseline BASE] [--report-dir DIR]\n"
              "Runs one worker with an independent Lua 5.5.1 VM per module instance.\n"
              "--mod telnet_debug starts the Telnet console; --mod http_debug starts the Web console.\n"
@@ -62,12 +58,11 @@ int main(int argc, char **argv) {
     }
     unsigned long long max_steps = 1000000;
     const char *path = NULL;
-    WsRuntimeOptions options = {.log_watch_ms=1000};
+    WsRuntimeOptions options = {0};
     const char *startup_modules[128];
     options.startup_modules = startup_modules;
     const char *configuration_files[128];
     options.configuration_files = configuration_files;
-    char log_path[4096];
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--mod")) {
             if (i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-') {
@@ -91,15 +86,6 @@ int main(int argc, char **argv) {
             options.debug_connect = argv[++i];
         } else if (!strcmp(argv[i], "--debug-wait")) {
             options.debug_wait = 1;
-        } else if (!strcmp(argv[i], "--log-config") && i + 1 < argc) {
-            options.log_config = argv[++i];
-        } else if (!strcmp(argv[i], "--log-watch-ms") && i + 1 < argc) {
-            char *end; errno = 0; const char *text = argv[++i];
-            unsigned long value = strtoul(text, &end, 10);
-            if (errno || !*text || *text == '-' || *end || (value && (value < 50 || value > 60000))) {
-                fputs("invalid --log-watch-ms value\n", stderr); return 2;
-            }
-            options.log_watch_ms = (unsigned)value;
         } else if (!strcmp(argv[i], "--max-steps") && i + 1 < argc) {
             char *end;
             errno = 0;
@@ -120,10 +106,6 @@ int main(int argc, char **argv) {
     }
     if (options.debug_wait && !options.debug_connect) {
         fputs("--debug-wait requires --debug-connect\n", stderr); return 2;
-    }
-    if (options.log_config) {
-        if (!realpath(options.log_config, log_path)) { perror("--log-config"); return 2; }
-        options.log_config = log_path;
     }
     return ws_runtime_run_options(path, max_steps, &options);
 }

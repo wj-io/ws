@@ -18,7 +18,6 @@
       "http",
       "http_server",
       "admin",
-      "admin_log",
       "module"
     ]
   },
@@ -459,7 +458,7 @@
     {
       "id": "http-debug-log",
       "name": "GET/POST /api/v1/log",
-      "signature": "GET /api/v1/log?op=status|get_config|list_mutes|file_status; POST /api/v1/log request",
+      "signature": "GET /api/v1/log?op=status|get_config|list_mutes|config_status; POST /api/v1/log request",
       "category": "Web 调试管理",
       "summary": "查询和管理日志。",
       "status": "implemented",

@@ -28,7 +28,7 @@ GROUPS = OrderedDict((
     ("runtime", {
         "title": "运行时、装载与管理",
         "hint": "进程入口、启动配置、module 运行框架、管理入口与源码来源。",
-        "systems": ("runtime", "runtime_controls", "module", "loader_provenance", "admin", "admin_log"),
+        "systems": ("runtime", "runtime_controls", "module", "loader_provenance", "admin"),
     }),
     ("libs", {
         "title": "基础类库（VM 内 require）",

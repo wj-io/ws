@@ -2,7 +2,7 @@
  * renderer and output implementation remain shared with ordinary logging. */
 #define LOG_LIMIT_FIELDS ((1u << 5) - 1)
 #define LOG_RATE_FIELDS ((1u << 5) - 1)
-#define LOG_ALL_FIELDS (C_ENABLED | C_LEVEL | C_FORMAT | C_OUTPUT)
+#define LOG_ALL_FIELDS (C_ENABLED | C_LEVEL | C_FORMAT | C_OUTPUT | C_CONSOLE_ENABLED | C_CONSOLE_STREAM)
 #define LOG_TEMP_META "ws.log.config_guard"
 
 typedef struct ConfigGuard {
@@ -107,6 +107,8 @@ static bool config_merge(LogConfig *target, const LogConfig *patch) {
     if (patch->mask & C_LEVEL) target->level = patch->level;
     if (patch->mask & C_FORMAT) memcpy(target->format, patch->format, sizeof target->format);
     if (patch->mask & C_OUTPUT) target->output = patch->output;
+    if (patch->mask & C_CONSOLE_ENABLED) target->console_enabled = patch->console_enabled;
+    if (patch->mask & C_CONSOLE_STREAM) target->console_stdout = patch->console_stdout;
     target->mask |= patch->mask;
     for (size_t i = 0; i < sizeof limit_specs / sizeof limit_specs[0]; ++i)
         if (patch->limit_mask & (1u << i)) {
@@ -147,7 +149,8 @@ static bool config_merge(LogConfig *target, const LogConfig *patch) {
 static bool output_equal(const Output *a, const Output *b) {
     return a->kind == b->kind && a->stdout_stream == b->stdout_stream &&
            a->max_bytes == b->max_bytes && a->period == b->period &&
-           a->max_files == b->max_files && !strcmp(a->filename, b->filename);
+           a->max_files == b->max_files && a->max_age_days == b->max_age_days &&
+           !strcmp(a->filename, b->filename);
 }
 
 /* Reuse an identical active sink. Its byte/rotation state then remains shared
@@ -184,8 +187,8 @@ static bool prepare_config(LogConfig *config, LogConfig *old, char *error, size_
     for (NameConfig *entry = config->names; entry; entry = entry->next)
         if (entry->has_output && !prepare_output(config, entry->name, &entry->output, old, error, capacity)) return false;
     /* All destinations have been validated and preopened before committing.
-     * Archive pruning is deferred to rotation, avoiding partial deletions on
-     * a later candidate failure. Empty precreated files are not rolled back. */
+     * Archive pruning is deferred to writes/rotation, avoiding partial deletions on
+     * a later candidate failure. Precreated directories and empty files are not rolled back. */
     return true;
 }
 
@@ -224,7 +227,7 @@ static const char *string_value(lua_State *L, int index, size_t maximum, const c
 }
 
 static void parse_output(lua_State *L, int index, Output *output) {
-    static const char *const keys[] = {"type", "stream", "filename", "max_bytes", "interval", "max_files"};
+    static const char *const keys[] = {"type", "stream", "filename", "max_bytes", "interval", "max_files", "max_age_days"};
     if (!lua_istable(L, index)) luaL_error(L, "LOG_ARGUMENT: output must be a table");
     index = lua_absindex(L, index);
     strict_keys(L, index, keys, sizeof keys / sizeof keys[0]);
@@ -250,6 +253,8 @@ static void parse_output(lua_State *L, int index, Output *output) {
     lua_pop(L, 1);
     output->max_bytes = 10 * 1024 * 1024;
     output->max_files = 7;
+    output->max_age_days = 0;
+    output->next_cleanup_ms = 0;
     output->period = PERIOD_DAY;
     raw_field(L, index, "max_bytes");
     if (!lua_isnil(L, -1)) {
@@ -261,6 +266,12 @@ static void parse_output(lua_State *L, int index, Output *output) {
     if (!lua_isnil(L, -1)) {
         if (output->kind != OUT_FILE) luaL_error(L, "LOG_ARGUMENT: max_files applies only to file output");
         output->max_files = (unsigned)integer_value(L, -1, 0, 1000, "max_files");
+    }
+    lua_pop(L, 1);
+    raw_field(L, index, "max_age_days");
+    if (!lua_isnil(L, -1)) {
+        if (output->kind != OUT_FILE) luaL_error(L, "LOG_ARGUMENT: max_age_days applies only to file output");
+        output->max_age_days = (unsigned)integer_value(L, -1, 0, 36500, "max_age_days");
     }
     lua_pop(L, 1);
     raw_field(L, index, "interval");
@@ -316,7 +327,7 @@ static void parse_rate(lua_State *L, int index, LogConfig *patch) {
 }
 
 static void parse_config(lua_State *L, int index, LogConfig *patch) {
-    static const char *const keys[] = {"enabled", "level", "format", "output", "limits", "rate_limit", "names", "config_version", "runtime_overrides"};
+    static const char *const keys[] = {"enabled", "level", "format", "output", "console", "limits", "rate_limit", "names", "config_version", "runtime_overrides"};
     if (!lua_istable(L, index)) luaL_error(L, "LOG_ARGUMENT: configuration must be a table");
     index = lua_absindex(L, index);
     strict_keys(L, index, keys, sizeof keys / sizeof keys[0]);
@@ -337,6 +348,29 @@ static void parse_config(lua_State *L, int index, LogConfig *patch) {
     lua_pop(L, 1);
     raw_field(L, index, "output");
     if (!lua_isnil(L, -1)) { parse_output(L, -1, &patch->output); patch->mask |= C_OUTPUT; }
+    lua_pop(L, 1);
+    raw_field(L, index, "console");
+    if (!lua_isnil(L, -1)) {
+        static const char *const console_keys[] = {"enabled", "stream"};
+        if (!lua_istable(L, -1)) luaL_error(L, "LOG_ARGUMENT: console must be a table");
+        int console = lua_gettop(L);
+        strict_keys(L, console, console_keys, sizeof console_keys / sizeof console_keys[0]);
+        raw_field(L, console, "enabled");
+        if (!lua_isnil(L, -1)) {
+            patch->console_enabled = boolean_value(L, -1, "console.enabled");
+            patch->mask |= C_CONSOLE_ENABLED;
+        }
+        lua_pop(L, 1);
+        raw_field(L, console, "stream");
+        if (!lua_isnil(L, -1)) {
+            const char *stream = string_value(L, -1, 16, "console.stream");
+            if (strcmp(stream, "stdout") && strcmp(stream, "stderr"))
+                luaL_error(L, "LOG_ARGUMENT: console.stream must be stdout or stderr");
+            patch->console_stdout = !strcmp(stream, "stdout");
+            patch->mask |= C_CONSOLE_STREAM;
+        }
+        lua_pop(L, 1);
+    }
     lua_pop(L, 1);
     raw_field(L, index, "limits");
     if (!lua_isnil(L, -1)) parse_limits(L, -1, patch);
@@ -487,6 +521,7 @@ static void push_output(lua_State *L, const Output *output) {
         lua_pushstring(L, output->filename); lua_setfield(L, -2, "filename");
         push_count(L, output->max_bytes); lua_setfield(L, -2, "max_bytes");
         lua_pushinteger(L, output->max_files); lua_setfield(L, -2, "max_files");
+        lua_pushinteger(L, output->max_age_days); lua_setfield(L, -2, "max_age_days");
         lua_pushstring(L, output->period == PERIOD_HOUR ? "hour" : output->period == PERIOD_DAY ? "day" : "none");
         lua_setfield(L, -2, "interval");
     }
@@ -498,6 +533,12 @@ static void push_config(lua_State *L, const LogConfig *config) {
     if (config->mask & C_LEVEL) { lua_pushstring(L, levels[config->level]); lua_setfield(L, -2, "level"); }
     if (config->mask & C_FORMAT) { lua_pushstring(L, config->format); lua_setfield(L, -2, "format"); }
     if (config->mask & C_OUTPUT) { push_output(L, &config->output); lua_setfield(L, -2, "output"); }
+    if (config->mask & (C_CONSOLE_ENABLED | C_CONSOLE_STREAM)) {
+        lua_createtable(L, 0, 2);
+        if (config->mask & C_CONSOLE_ENABLED) { lua_pushboolean(L, config->console_enabled); lua_setfield(L, -2, "enabled"); }
+        if (config->mask & C_CONSOLE_STREAM) { lua_pushstring(L, config->console_stdout ? "stdout" : "stderr"); lua_setfield(L, -2, "stream"); }
+        lua_setfield(L, -2, "console");
+    }
     if (config->limit_mask) {
         lua_createtable(L, 0, 5);
         for (unsigned i = 0; i < 5; ++i) if (config->limit_mask & (1u << i)) {
@@ -705,22 +746,46 @@ static uint64_t site_hash(const char *name, const char *file, int line, int leve
     return (hash ^ (uint64_t)(unsigned)line * 17 ^ (unsigned)level) % LOG_SITE_SLOTS;
 }
 
-static void summary_site(WsLogger *logger, RateSite *site, uint64_t now, bool force) {
-    if (!site->pending || (!force && now < site->deadline)) return;
-    if (!switched_on(logger->active, site->name)) return;
+static Buffer summary_record(const RateSite *site, uint64_t count, uint64_t now) {
     Buffer record = {.limit = 2047};
-    append_text(&record, "ws.log suppressed="); append_u64(&record, site->pending);
+    append_text(&record, "ws.log suppressed="); append_u64(&record, count);
     append_text(&record, " name="); append_escaped(&record, site->name, strlen(site->name), true);
     append_text(&record, " source="); append_escaped(&record, site->file, strlen(site->file), true);
     append_text(&record, ":"); append_u64(&record, site->line > 0 ? (uint64_t)site->line : 0);
     append_text(&record, " level="); append_text(&record, levels[site->level]);
     append_text(&record, " window_ms="); append_u64(&record, now >= site->first ? now - site->first : 0);
-    append_text(&record, " overflow_count="); append_u64(&record, site->overflow ? site->pending : 0);
+    append_text(&record, " overflow_count="); append_u64(&record, site->overflow ? count : 0);
     record.data[record.length++] = '\n';
+    return record;
+}
+
+static void summary_site(WsLogger *logger, RateSite *site, uint64_t now, bool force) {
+    if (!site->pending || (!force && now < site->deadline)) return;
+    if (!switched_on(logger->active, site->name)) return;
+    Output *primary = selected_output(logger->active, site->name);
+    bool ok = true;
     char error[512];
-    if (write_output(selected_output(logger->active, site->name), record.data, record.length, error, sizeof error)) {
+    /* A completed destination must not receive the same summary again merely
+     * because its peer failed. New suppressed counts are delivered as deltas. */
+    if (site->primary_summary_sent < site->pending) {
+        Buffer record = summary_record(site, site->pending - site->primary_summary_sent, now);
+        if (write_output(primary, record.data, record.length, error, sizeof error))
+            site->primary_summary_sent = site->pending;
+        else ok = false;
+    }
+    if (console_mirror_needed(logger->active, primary)) {
+        if (site->console_summary_sent < site->pending) {
+            Buffer record = summary_record(site, site->pending - site->console_summary_sent, now);
+            Output console = {.kind=OUT_CONSOLE, .stdout_stream=logger->active->console_stdout};
+            if (write_output(&console, record.data, record.length, error, sizeof error))
+                site->console_summary_sent = site->pending;
+            else ok = false;
+        }
+    } else site->console_summary_sent = site->primary_summary_sent;
+    if (ok) {
         logger->summaries = sat_add(logger->summaries, 1);
         site->pending = site->first = site->deadline = 0;
+        site->primary_summary_sent = site->console_summary_sent = 0;
     } else {
         logger->io_errors = sat_add(logger->io_errors, 1);
         site->deadline = sat_add(now, logger->active->rate.summary_interval_ms);
@@ -843,7 +908,7 @@ static int render_record_protected(lua_State *L) {
     record.data[record.length++] = '\n';
     char error[512];
     pthread_mutex_lock(&api->logger->mutex);
-    bool ok = write_output(selected_output(config, name), record.data, record.length, error, sizeof error);
+    bool ok = write_record(config, name, record.data, record.length, error, sizeof error);
     if (ok) api->logger->emitted = sat_add(api->logger->emitted, 1);
     else api->logger->io_errors = sat_add(api->logger->io_errors, 1);
     pthread_mutex_unlock(&api->logger->mutex);

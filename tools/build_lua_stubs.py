@@ -123,7 +123,7 @@ def render(manifest, entries):
             detail = row.get("description", "")
             if "default" in row:
                 detail += " 默认：" + row["default"] + "。"
-            lines += [f"---@field {field} {value} " + doc_line(detail)]
+            lines += [(f"---@field {field} {value} " + doc_line(detail)).rstrip()]
         lines += [f"local {name} = {{}}", ""]
     output = {"types.lua": "\n".join(lines)}
     grouped = {name: [] for name in manifest["modules"]}

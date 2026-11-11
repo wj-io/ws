@@ -703,7 +703,10 @@
         "同名段按最近成功文件整段优先，不逐字段拼接；同源新代删除段后回退其它文件保留段。close/GC/发布module stop或restart不撤销缓存。源已被其它handle更新时旧File.reload先报CONF_SOURCE_STALE，即使字节相同；no-op reload不重新发布/提升版本，force成功才重提。普通解析、校验、CAS和提交前准备失败保留File/obj/cache/shared CAS全部旧值。",
         "File.status.source_version和global_version表示该句柄最后接受的源代及全局提交序号，无registry为nil；原version与reload第二返回值仍是shared DataVersion。业务File接受后可直接watch，无需显式shared.publish；NULLregistry兼容内部工厂继续旧前提。",
         "原数据由Runtime registry及每来源稳定有预算Lua控制状态持有，不复制全文件到每个VM、不跨VM共享业务table指针；只对defaults/result做有限codec传输。缓存128来源/每源1024段、每源64MiB/总256MiB，wire16MiB+100000节点/48层，control每操作20000000指令/1000ms；原4MiB/100000节点/32层配置限制仍适用。",
-        "根conf_files plain稠密数组最多128项，先于CLI重复--conf（最多128项）逐文件接受，发生在任何module VM前；相对CONFIG实际目录，无CONFIG时cwd，失败终止启动，不自动watch。普通文件接受是用户选择的ambient配置写作用域，所有module可读取包括token等字段，不声称秘密隔离。"
+        "根conf_files plain稠密数组最多128项，先于CLI重复--conf（最多128项）逐文件接受，发生在任何module VM前；相对CONFIG实际目录，无CONFIG时cwd，失败终止启动，不自动watch。普通文件接受是用户选择的ambient配置写作用域，所有module可读取包括token等字段，不声称秘密隔离。",
+        "启动统一预载 conf_files/--conf 后，日志组件先用 conf.load_section(\"log\", {}) 读取已接受的日志段，再初始化其它运行时内容和 module。YAML 顶层 log / INI [log] 的字段按日志 API 校验，缺段用默认，非法日志配置终止启动。已移除 runtime.logging 和 --log-config/--log-watch-ms；日志不自行读文件或监听，缓存更新须通过管理显式 reload 才应用到日志基线。",
+        "日志 [log].output 可指定 type=\"file\" 和 filename，自动创建缺失父目录；interval=day/hour 按本地日历切换，max_bytes 控制分卷字节阈值，max_files 限归档数量，max_age_days（0..36500，默认0）按归档mtime限制保留天数。记录不拆分，单条超过阈值可独占超限卷；清理由实际写入触发，只处理当前文件的数字归档族。",
+        "日志 console={enabled=true,stream=\"stderr\"} 是独立附加终端配置，可与 output.type=\"file\" 同时使用；默认 disabled 保持原路由行为。它按 enabled/stream 部分 overlay，共享过滤和单次渲染；双写任一失败可能已有另一目标写入，返回错误不表示两个目标都未写入。"
       ],
       "examples": [
         {

@@ -282,7 +282,7 @@
       "category": "命令行",
       "summary": "显式启用本地在线性能诊断控制入口。",
       "description": [
-        "未设置--admin-socket时不创建监听socket，也不安装用于在线控制的COUNT hook。设置后在owner线程的scheduler/指令安全点轮询控制请求，最多 8 个有界客户端，并且只允许一个 active collector；短日志管理命令可在采集中处理。",
+        "未设置--admin-socket时不创建监听socket，也不安装用于在线控制的COUNT hook。设置后在owner线程的scheduler/指令安全点轮询控制请求，最多 8 个有界客户端，并且只允许一个 active collector；不提供日志管理协议。",
         "socket创建为0600，拒绝覆盖任何已存在路径。生产执行器始终不提供ws.test。线上控制与测试case状态分离，但启用admin后即使未采集也会增加控制轮询/COUNT安全点开销，应按实际业务测量。",
         "CPU长循环可在COUNT安全点处理控制；任意不可返回的C调用/原生阻塞期间无法响应启动或停止，也不能通过另一个线程并发读取Lua栈。入口不会把当前短生命周期执行器改造成NIO daemon。"
       ],
@@ -449,7 +449,7 @@
         },
         {
           "code": "ADMIN_BUSY",
-          "description": "另一个性能采集正在进行，当前请求拒绝且不影响已有采集；ws log 短控制不受整个采集时长阻挡。"
+          "description": "另一个性能采集正在进行，当前请求拒绝且不影响已有采集。"
         }
       ],
       "notes": [
@@ -1390,7 +1390,7 @@
       "category": "内部C接口",
       "summary": "在scheduler/指令安全点非阻塞处理在线请求。",
       "description": [
-        "兼容入口：使用最多 8 个有界客户端状态机处理性能请求、采集前/中资源 guard、deadline 和结果发送；同时最多一个 collector，第二个采集拒绝 ADMIN_BUSY。短控制请求因无 control 回调而拒绝。客户端断开结束自身采集；仅 owner 线程调用。"
+        "使用最多 8 个有界客户端状态机处理性能采集请求、采集前/中资源 guard、deadline 和结果发送；同时最多一个 collector，第二个采集拒绝 ADMIN_BUSY。只接受性能采集协议；带 action 的旧日志控制请求返回 INVALID_REQUEST / INVALID_ADMIN_ACTION。客户端断开结束自身采集；仅 owner 线程调用，不 yield。"
       ],
       "params": [
         {

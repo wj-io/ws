@@ -12,7 +12,7 @@
 #include "native/library.h"
 #include "shared/shared.h"
 #include "log/log.h"
-#include "log/file_config.h"
+#include "log/section_config.h"
 #include "debugger/debugger.h"
 #include "diagnostics/fault.h"
 #include "conf/conf.h"
@@ -205,11 +205,11 @@ struct Runtime {
     unsigned wcp_sync_emitted;
     WsNetLimits net_limits;
     WsLogger *logger;
-    WsLogFile *log_file;
+    WsLogConfig *log_config;
     WsRuntimeOptions options;
     const char *configuration_path;
     WsDebugger *debugger;
-    uint64_t paused_ms, log_error_at;
+    uint64_t paused_ms;
     uint64_t next_incarnation, next_serial, next_task, next_call;
     uint64_t now, default_timeout, accepted, rpc_started;
     size_t instance_count, max_instances;
@@ -1900,43 +1900,6 @@ static void configure_conf_files(lua_State *L, Runtime *rt, int config) {
 
 #ifndef WS_RUNTIME_TESTING
 #include "loader/config_policy.inc"
-
-static void configure_logging(lua_State *L, Runtime *rt, int config) {
-    lua_getfield(L, config, "logging");
-    int logging = lua_gettop(L);
-    if (!lua_isnil(L, logging)) luaL_checktype(L, logging, LUA_TTABLE);
-    const char *path = rt->options.log_config;
-    unsigned interval = rt->options.log_watch_ms;
-    if (!path && lua_istable(L, logging)) {
-        lua_getfield(L, logging, "config_file");
-        if (!lua_isnil(L, -1)) {
-            size_t length;
-            luaL_checktype(L, -1, LUA_TSTRING);
-            path = luaL_checklstring(L, -1, &length);
-            if (memchr(path, 0, length)) luaL_error(L, "INVALID_LOG_CONFIG: config_file contains NUL");
-        }
-        interval = 1000;
-        lua_getfield(L, logging, "watch_ms");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer value = luaL_checkinteger(L, -1);
-            if (value != 0 && (value < 50 || value > 60000)) luaL_error(L, "INVALID_LOG_CONFIG: watch_ms must be 0 or 50..60000");
-            interval = (unsigned)value;
-        }
-    }
-    if (path) {
-        if (!*path || strlen(path) >= PATH_MAX)
-            luaL_error(L, "INVALID_LOG_CONFIG: invalid config_file");
-        char absolute[PATH_MAX], resolved[PATH_MAX];
-        int length = snprintf(absolute, sizeof absolute, "%s%s%s", path[0] == '/' ? "" : rt->config_directory,
-                              path[0] == '/' ? "" : "/", path);
-        if (length < 0 || length >= (int)sizeof absolute || !realpath(absolute, resolved))
-            luaL_error(L, "INVALID_LOG_CONFIG: %s", strerror(errno));
-        char error[1024];
-        rt->log_file = ws_log_file_create(rt->logger, resolved, interval, error, sizeof error);
-        if (!rt->log_file) luaL_error(L, "%s", error);
-    }
-    lua_settop(L, logging - 1);
-}
 #endif
 
 static int configure(lua_State *L) {
@@ -1990,7 +1953,14 @@ static int configure(lua_State *L) {
             return luaL_error(L, "INVALID_CONFIG: working directory: %s", strerror(errno));
         rt->source_root[0] = 0;
     }
+    lua_getfield(L, config, "logging");
+    if (!lua_isnil(L, -1)) return luaL_error(L, "INVALID_CONFIG: logging was removed; preload [log] with conf_files or --conf");
+    lua_pop(L, 1);
     configure_conf_files(L, rt, config);
+    char log_error[1024];
+    rt->log_config = ws_log_config_create(rt->logger, rt->configuration,
+                                          rt->config_directory, log_error, sizeof log_error);
+    if (!rt->log_config) return luaL_error(L, "%s", log_error);
     configure_module_paths(L, rt, config);
     configure_admin(L, rt, config);
     if (rt->debugger && path) {
@@ -1998,9 +1968,6 @@ static int configure(lua_State *L) {
         rt->debug_sources = ws_loader_create(rt->source_root, "__ws_debug_sources", source_error, sizeof source_error);
         if (!rt->debug_sources) return luaL_error(L, "%s", source_error);
     }
-#ifndef WS_RUNTIME_TESTING
-    configure_logging(L, rt, config);
-#endif
     rt->default_timeout = field_positive(L, config, "call_timeout_ms", 5000);
     rt->max_instances = (size_t)field_positive(L, config, "max_instances", 256);
     lua_getfield(L, config, "modules");
@@ -2183,9 +2150,9 @@ static void runtime_destroy(Runtime *rt) {
     /* Control states can retain logger guards until Lua finalization. Close
      * them while the shared logger is still alive, just like business VMs. */
     if (rt->monitor) { ws_monitor_destroy(rt->monitor); rt->monitor = NULL; }
+    ws_log_config_destroy(rt->log_config); rt->log_config=NULL;
     ws_conf_registry_destroy(rt->configuration); rt->configuration=NULL;
     ws_shared_destroy(rt->shared);
-    ws_log_file_destroy(rt->log_file);
     ws_log_tick(rt->logger, 0, 1);
     ws_log_destroy(rt->logger);
     ws_wcp_destroy(rt->wcp);

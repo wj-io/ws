@@ -60,7 +60,7 @@ local function init()
    assert(not valid and tostring(problem):find("help [COMMAND]",1,true))
    contains(text('help "cpu"',session),"默认 1000 毫秒")
    local logs = text("help log",session)
-   for _, command in ipairs({"status","config","level","enable","configure","mute","unmute","mutes","reset","reload","file_status","flush"}) do
+   for _, command in ipairs({"status","config","level","enable","configure","mute","unmute","mutes","reset","reload","config_status","flush"}) do
       contains(logs,"log " .. command)
    end
    local execution = text("help exec",session)

@@ -33,7 +33,7 @@ int ws_log_push_api(lua_State *L, WsLogger *logger, WsLogGuard guard,
 
 /* Control/config helpers may allocate or raise a Lua error; callers must use
  * a protected Lua boundary. Tables are read with raw access. apply_config(1)
- * replaces the file baseline (missing values use defaults); (0) patches the
+ * replaces the configuration baseline (missing values use defaults); (0) patches the
  * runtime overlay. File outputs are preopened before one atomic commit. */
 int ws_log_apply_config(lua_State *L, WsLogger *logger, int table_index, int baseline);
 /* Push one independent effective configuration/state table. Configuration

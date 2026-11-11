@@ -13,8 +13,6 @@ typedef struct WsRuntimeOptions {
     const char *admin_socket;
     const char *debug_connect;
     int debug_wait;
-    const char *log_config;
-    unsigned log_watch_ms;
     WsRuntimeAllocator allocator;
     void *allocator_context;
     /* Built-in system modules requested at startup. Names and array are

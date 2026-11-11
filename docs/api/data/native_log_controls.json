@@ -17,7 +17,6 @@
     "related": [
       "log",
       "native",
-      "admin_log",
       "runtime_controls"
     ]
   },
@@ -26,10 +25,10 @@
       "id": "c-ws-log-apply-config",
       "name": "ws_log_apply_config",
       "signature": "int ws_log_apply_config(lua_State *L, WsLogger *logger, int table_index, int baseline);",
-      "summary": "验证并原子替换文件基线或patch运行时覆盖。",
+      "summary": "验证并原子替换[log] 配置段基线或patch运行时覆盖。",
       "description": [
-        "字段结构同业务log.configure。baseline非0：用内置默认加当前输入构造完整文件基线，再叠加既有运行时覆盖。baseline为0：输入作为稀疏运行时patch；缺项保留。",
-        "候选配置和输出文件全部验证、预打开后原子swap；世代短期引用保证渲染期间格式/目标一致。失败保留基线、覆盖、有效配置；失败前预创建的空文件不回滚。"
+        "字段结构同业务log.configure。baseline非0：用内置默认加当前输入构造完整[log] 配置段基线，再叠加既有运行时覆盖。baseline为0：输入作为稀疏运行时patch；缺项保留。",
+        "候选配置和输出文件全部验证、预打开后原子swap；世代短期引用保证渲染期间格式/目标一致。失败保留基线、覆盖、有效配置；失败前预创建的目录及空文件不回滚。"
       ],
       "status": "internal",
       "language": "C",
@@ -57,7 +56,7 @@
         {
           "name": "baseline",
           "type": "int",
-          "description": "非0替换文件基线；0更新运行时覆盖。",
+          "description": "非0替换[log] 配置段基线；0更新运行时覆盖。",
           "required": true
         }
       ],
@@ -236,7 +235,8 @@
       ],
       "notes": [
         "成功净增1个栈值并返回1；失败抛Lua错误。只读取输入table，不接管其所有权，不执行其元方法，不yield。",
-        "所有更改只影响进程内logger，不自动写盘。调用方负责管理入口权限、帧上限、编码和外层错误应答。"
+        "所有更改只影响进程内logger，不自动写盘。调用方负责管理入口权限、帧上限、编码和外层错误应答。",
+        "由进程内 ws.admin.log 复用；不再通过性能采集 socket 暴露，也没有 ws log 客户端。"
       ],
       "examples": [
         {

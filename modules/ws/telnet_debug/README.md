@@ -90,7 +90,7 @@ ws> help help
 | `memory [INSTANCE]` | Lua 堆、ByteBuf 保守计费和网络资源 |
 | `cpu [INTERVAL_MS]` | 默认 1000 ms，1..10000；挂起当前会话任务后比较快照 |
 | `stats on\|off\|status` | 显式控制附加统计 |
-| `log status\|config\|reload\|file_status\|flush\|reset` | 复用原生日志管理协议 |
+| `log status\|config\|reload\|config_status\|flush\|reset` | 复用原生日志管理协议 |
 | `log configure FILE.yaml\|FILE.yml\|FILE.ini` | 通过 `ws.conf` 只读解析最多 64 KiB 的配置数据，克隆后关闭句柄，再提交日志完整配置验证 |
 | `log level LEVEL [NAME]` | 设置总等级，或指定日志名等级 |
 | `log enable on\|off [NAME]` | 设置总开关，或指定日志名开关 |

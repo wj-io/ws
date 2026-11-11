@@ -103,6 +103,10 @@ class RuntimeScenarios(unittest.TestCase):
             result = subprocess.run([str(BINARY), option], capture_output=True, text=True, check=False)
             self.assert_success(result, "Usage: ws ")
             self.assertIn("ws --version", result.stdout)
+            self.assertNotIn("ws log ", result.stdout)
+        result = subprocess.run([str(BINARY), "log", "--help"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Usage: ws log", result.stdout)
         result = subprocess.run(
             [str(BINARY), "--max-steps", "-1", "missing.lua"],
             capture_output=True,

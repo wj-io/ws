@@ -202,7 +202,7 @@ end
 local function log_command(arguments: {string}): string
    local action = arguments[2] or "status"
    local request: {string: any} = {}
-   if action == "status" or action == "reset" or action == "reload" or action == "file_status" or action == "flush" then
+   if action == "status" or action == "reset" or action == "reload" or action == "config_status" or action == "flush" then
       arity(arguments, 1, 2, "log " .. action)
       request.op = action
    elseif action == "config" then arity(arguments, 2, 2, "log config"); request.op = "get_config"
@@ -306,9 +306,9 @@ restart_error 是准备/启动诊断；shutdown_error 独立保留最近关闭�
   log mute MS [NAME]     立即屏蔽 1..86400000 毫秒，到期自动恢复；省略 NAME 匹配全部日志。
   log unmute ID          解除 mutes 返回的正整数规则 ID。
   log mutes              查看尚未过期的屏蔽规则和剩余时间。
-  log reset              清除运行时配置覆盖，恢复文件基线。
-  log reload             重新加载已登记的日志配置文件。
-  log file_status        查看日志配置文件状态。
+  log reset              清除运行时配置覆盖，恢复启动配置基线。
+  log reload             重新读取全局 [log] 配置段。
+  log config_status        查看已应用的日志配置段状态。
   log flush              检查并刷新日志输出，不等同于 fsync。
 level/enable 省略 NAME 控制全局；NAME 为引号空串时只控制默认日志 default。
 FILE 相对可信运行配置目录解析，也允许绝对路径；与 execfile 的脚本根不同，不执行配置代码。

@@ -810,11 +810,29 @@ static bool admin_thread_cpu(uint64_t *result) {
     return false;
 }
 
+static int admin_log_control(void *context, lua_State *L, int request) {
+    Runtime *rt = context;
+    lua_getfield(L, request, "op");
+    const char *op = luaL_checkstring(L, -1);
+    if (!strcmp(op, "reload") || !strcmp(op, "config_status")) {
+        if (!strcmp(op, "reload")) {
+            char error[1024];
+            if (!ws_log_config_reload(rt->log_config, error, sizeof error)) return luaL_error(L, "%s", error);
+        }
+        lua_newtable(L);
+        lua_pushboolean(L, 1); lua_setfield(L, -2, "ok");
+        ws_log_config_push_state(L, rt->log_config); lua_setfield(L, -2, "result");
+        return 1;
+    }
+    lua_pop(L, 1);
+    return ws_log_control(L, rt->logger, request);
+}
+
 static int admin_log_api(lua_State *L) {
     Module *caller = admin_caller(L);
     test_async_guard(L, caller);
     luaL_checktype(L, 1, LUA_TTABLE);
-    return runtime_log_control(caller->rt, L, 1);
+    return admin_log_control(caller->rt, L, 1);
 }
 
 static const luaL_Reg admin_methods[] = {

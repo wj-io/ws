@@ -638,7 +638,8 @@ return {init=function()
     assert(log.set_format("{fields}"))
     assert(log.set_output(nil,{type="file",filename="logs/append.log",interval="none",max_bytes=0}))
     assert(log.info(nil,"value","BEFORE_BAD_CONFIG"))
-    assert(not pcall(log.set_output,nil,{type="file",filename="missing/never.log"}))
+    local f=assert(io.open("logs/not-directory","w"));f:close()
+    assert(not pcall(log.set_output,nil,{type="file",filename="logs/not-directory/never.log"}))
     assert(not pcall(log.set_output,nil,{type="file",filename="logs/other.log",interval="week"}))
     assert(not pcall(log.set_output,nil,{type="file",filename="logs/other.log",max_bytes=-1}))
     assert(not pcall(log.set_output,nil,{type="file",filename="logs/other.log",max_files=-1}))
@@ -741,6 +742,185 @@ end}
         self.assertEqual(set(files), {"logs/no-history.log"})
         self.assertIn("CURRENT", files["logs/no-history.log"])
         self.assertNotIn("EXPIRED", files["logs/no-history.log"])
+
+    def test_file_and_independent_console_receive_one_record_each(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.configure({format='{fields}',output={type='file',filename='logs/dual.log',interval='none'},console={enabled=true,stream='stderr'}})
+ assert(log.info(nil,'message','DUAL_RECORD'))
+ local c=log.get_config();assert(c.console.enabled and c.console.stream=='stderr')
+ log.configure({names={audit={output={type='file',filename='logs/audit-dual.log',interval='none'}}}})
+ assert(log.info('audit','message','AUDIT_DUAL'))
+ assert(log.status().emitted==2)
+ log.configure({console={enabled=false}})
+ assert(log.info(nil,'message','FILE_ONLY'))
+ assert(log.get_config().console.stream=='stderr')
+ print('LOG_OK')
+end}
+""")
+        self.assert_success(result)
+        self.assertEqual(files['logs/dual.log'].count('DUAL_RECORD'),1)
+        self.assertEqual(result.stderr.count('DUAL_RECORD'),1)
+        self.assertEqual(result.stderr.count('AUDIT_DUAL'),1)
+        self.assertEqual(files['logs/audit-dual.log'].count('AUDIT_DUAL'),1)
+        self.assertIn('FILE_ONLY',files['logs/dual.log'])
+        self.assertNotIn('FILE_ONLY',result.stderr)
+
+    def test_console_targets_are_deduplicated_and_filters_are_shared(self) -> None:
+        result, _ = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.configure({format='{fields}',console={enabled=true,stream='stderr'}})
+ assert(log.info(nil,'message','ONCE_STDERR'))
+ log.configure({console={stream='stdout'}})
+ assert(log.info(nil,'message','BOTH_STREAMS'))
+ log.set_level('error');assert(not log.info(nil,'message','FILTERED'))
+ log.set_level('info');local id=log.mute({},1000)
+ assert(not log.info(nil,'message','MUTED'));log.unmute(id)
+ local before=log.get_config().config_version
+ for _,bad in ipairs({{enabled='true'},{stream='file'},{unknown=true}}) do
+  assert(not pcall(log.configure,{console=bad}))
+ end
+ assert(log.get_config().config_version==before)
+ log.reset();assert(not log.get_config().console.enabled)
+ print('LOG_OK')
+end}
+""")
+        self.assert_success(result)
+        self.assertEqual(result.stderr.count('ONCE_STDERR'),1)
+        self.assertEqual(result.stderr.count('BOTH_STREAMS'),1)
+        self.assertEqual(result.stdout.count('BOTH_STREAMS'),1)
+        self.assertNotIn('FILTERED',result.stderr+result.stdout)
+        self.assertNotIn('MUTED',result.stderr+result.stdout)
+
+    def test_broken_console_does_not_drop_file_record_or_replay_summary(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.configure({format='{fields}',output={type='file',filename='logs/partial.log',interval='none'},
+  console={enabled=true,stream='stdout'},
+  rate_limit={enabled=true,rate=1,burst=1,summary_interval_ms=3600000}})
+ for i=1,10 do
+  local ok,err=log.info(nil,'message','FILE_SURVIVES')
+  if i==1 then assert(ok==nil and err:find('LOG_IO',1,true)) else assert(ok==false) end
+ end
+ assert(not log.flush());assert(not log.flush())
+ assert(log.status().io_errors>=3)
+end}
+""",closed_stdout=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(files['logs/partial.log'].count('FILE_SURVIVES'),1)
+        self.assertEqual(files['logs/partial.log'].count('ws.log suppressed=9'),1)
+
+    def test_file_failure_still_delivers_to_console(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.configure({format='{fields}',output={type='file',filename='logs/failed-primary.log',max_bytes=1,max_files=1,interval='none'},
+  console={enabled=true,stream='stderr'}})
+ local ok,err=log.info(nil,'message','CONSOLE_SURVIVES')
+ assert(ok==nil and err:find('LOG_IO',1,true))
+ print('LOG_OK')
+end}
+""",files={'logs/failed-primary.log':'KEEP_OLD\n'},blocked_archives=('logs/failed-primary.log.1',))
+        self.assert_success(result)
+        self.assertEqual(result.stderr.count('CONSOLE_SURVIVES'),1)
+        self.assertEqual(files['logs/failed-primary.log'],'KEEP_OLD\n')
+
+    def test_rate_summary_is_sent_to_file_and_console(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.configure({format='{fields}',output={type='file',filename='logs/summary-dual.log',interval='none'},
+  console={enabled=true,stream='stderr'},rate_limit={enabled=true,rate=1,burst=1,summary_interval_ms=3600000}})
+ for i=1,10 do log.info(nil,'message','ONLY_FIRST') end
+ assert(log.flush());assert(log.status().emitted==1 and log.status().summaries==1)
+ print('LOG_OK')
+end}
+""")
+        self.assert_success(result)
+        self.assertEqual(files['logs/summary-dual.log'].count('ONLY_FIRST'),1)
+        self.assertEqual(result.stderr.count('ONLY_FIRST'),1)
+        self.assertEqual(files['logs/summary-dual.log'].count('ws.log suppressed=9'),1)
+        self.assertEqual(result.stderr.count('ws.log suppressed=9'),1)
+
+    def test_file_output_creates_nested_directories(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.set_format('{fields}')
+ log.set_output(nil,{type='file',filename='logs/new/nested/service.log',max_bytes=0,interval='none'})
+ assert(log.info(nil,'value','CREATED'));print('LOG_OK')
+end}
+""")
+        self.assert_success(result)
+        self.assertIn('CREATED',files['logs/new/nested/service.log'])
+
+    def test_rejected_configuration_does_not_create_directories(self) -> None:
+        result, _ = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ local before=log.get_config().config_version
+ assert(not pcall(log.configure,{output={type='file',filename='logs/not-created/deep/app.log'},level='invalid'}))
+ assert(log.get_config().config_version==before)
+ assert(not os.rename('logs/not-created','logs/unexpected-created'))
+ print('LOG_OK')
+end}
+""")
+        self.assert_success(result)
+
+    def test_archive_age_cleanup_is_scoped_and_runs_without_rotation(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.set_format('{fields}')
+ log.set_output(nil,{type='file',filename='logs/age.log',interval='none',max_bytes=0,max_files=10,max_age_days=1})
+ assert(log.get_config().output.max_age_days==1)
+ assert(log.info(nil,'value','CURRENT'));print('LOG_OK')
+end}
+""",files={'logs/age.log.1':'OLD','logs/age.log.2':'RECENT','logs/age.log.11':'EXCESS','logs/age.log.notes':'KEEP_NOTES','logs/other.log.1':'KEEP_OTHER'},
+            old_files=('logs/age.log.1','logs/age.log.notes','logs/other.log.1'))
+        self.assert_success(result)
+        self.assertNotIn('logs/age.log.1',files)
+        self.assertNotIn('logs/age.log.11',files)
+        self.assertEqual(files['logs/age.log.2'],'RECENT')
+        self.assertEqual(files['logs/age.log.notes'],'KEEP_NOTES')
+        self.assertEqual(files['logs/other.log.1'],'KEEP_OTHER')
+        self.assertIn('CURRENT',files['logs/age.log'])
+
+    def test_expired_current_file_is_removed_after_calendar_rotation(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.set_format('{fields}')
+ log.set_output(nil,{type='file',filename='logs/expired.log',interval='day',max_bytes=0,max_files=5,max_age_days=1})
+ assert(log.info(nil,'value','CURRENT'));print('LOG_OK')
+end}
+""",files={'logs/expired.log':'EXPIRED'},old_files=('logs/expired.log',))
+        self.assert_success(result)
+        self.assertNotIn('logs/expired.log.1',files)
+        self.assertIn('CURRENT',files['logs/expired.log'])
+
+    def test_age_cleanup_is_disabled_by_default_and_validates_input(self) -> None:
+        result, files = self.run_fixture(r"""
+local log=require 'ws.log'
+return {init=function()
+ log.set_format('{fields}')
+ log.set_output(nil,{type='file',filename='logs/retained.log',interval='none',max_bytes=0,max_files=5})
+ assert(log.get_config().output.max_age_days==0)
+ local before=log.get_config().config_version
+ for _,value in ipairs({-1,36501,1.5,'7'}) do
+  assert(not pcall(log.set_output,nil,{type='file',filename='logs/bad.log',max_age_days=value}))
+ end
+ assert(not pcall(log.set_output,nil,{type='console',max_age_days=1}))
+ assert(log.get_config().config_version==before)
+ assert(log.info(nil,'value','CURRENT'));print('LOG_OK')
+end}
+""",files={'logs/retained.log.1':'OLD'},old_files=('logs/retained.log.1',))
+        self.assert_success(result)
+        self.assertEqual(files['logs/retained.log.1'],'OLD')
+        self.assertNotIn('logs/bad.log',files)
 
     def test_calendar_rotation_uses_existing_file_mtime(self) -> None:
         for interval in ("day", "hour"):

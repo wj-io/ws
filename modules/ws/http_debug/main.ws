@@ -252,7 +252,7 @@ end
 local function query_op(query: string): string
    if query == "" then return "status" end
    local op = query:match("^op=([a-z_]+)$")
-   if not op or not ({status=true,get_config=true,list_mutes=true,file_status=true} as {string:boolean})[op] then error("invalid log query") end
+   if not op or not ({status=true,get_config=true,list_mutes=true,config_status=true} as {string:boolean})[op] then error("invalid log query") end
    return op
 end
 
