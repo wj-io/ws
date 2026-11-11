@@ -13,7 +13,7 @@ python3 tools/build_examples.py
 python3 tests/test_examples.py
 ```
 
-`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/<platform>/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`，生产代在 `build/examples/<name>/current`。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
+`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/<platform>/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`；多数示例的生产代在 `build/examples/<name>/current`，`mysql`/`redis` 使用源码根下的 `modules/.ws-build/current` 演示运行时自动解析。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
 
 `ws test --project examples/testing/modules --module app` 自动发现 `*.test.ws` 并构建到源码根的 `.ws-test/current`，不要求配置和手写文件清单。测试助手同样用 `.test.ws`，可以 `require "helper.test"` 互引；普通代码不能引用它们。`--config` 只在需要 runtime、fixture 或预算配置时提供，配置名使用 `ws.tests.ws`。默认只输出终端汇总，`--report-dir` 才生成 HTML/JSON。
 
@@ -34,6 +34,8 @@ python3 tests/test_examples.py
 | `wcp` | 原生可靠UDP、分片消息与ByteBuf回显 | `examples/wcp/runtime.ws` |
 | `http_server` | 业务 VM 内的 `ws.http` 组件、普通回调与协程等待 | `examples/http_server/runtime.ws` |
 | `http_debug` | React 调试后台、module/日志管理和业务 VM 内 WS 执行 | `examples/http_debug/runtime.ws` |
+| `mysql` | Web 控制台：配置连接、执行 SQL、查看池统计 | `examples/mysql/runtime.ws`（`127.0.0.1:8081`） |
+| `redis` | Web 控制台：配置连接、执行 Redis 命令、查看池统计 | `examples/redis/runtime.ws`（`127.0.0.1:8082`） |
 
 `config`、`debugging`、`monitoring` 是持续运行或观察类示例，可用 Ctrl+C 结束。调试支持原 `.ws` 的已映射行断点、栈和只读变量查看。可信 `.ws` 配置由控制面编译后执行，业务模块仍须先经过显式构建。`bad_sources` 和 `bad_*.ws` 是预期失败样例，不加入成功业务构建。
 

@@ -62,7 +62,8 @@ enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD, K_ADMIN, K_SHUTDOWN
 #endif
 };
 enum Strategy { ROUND_ROBIN, LEAST_TRAFFIC, LEAST_LOAD };
-enum SystemRole { SYSTEM_NONE, SYSTEM_TELNET_DEBUG, SYSTEM_HTTP_SERVER, SYSTEM_HTTP_DEBUG };
+enum SystemRole { SYSTEM_NONE, SYSTEM_TELNET_DEBUG, SYSTEM_HTTP_SERVER, SYSTEM_HTTP_DEBUG,
+                  SYSTEM_MYSQL, SYSTEM_REDIS };
 #include "admin/runtime_types.inc"
 
 struct Message {
@@ -1985,7 +1986,19 @@ static int configure(lua_State *L) {
         }
         free(root_spec);
         snprintf(rt->source_locator, sizeof rt->source_locator, "%s", root_path);
-        if (!realpath(root_path, rt->source_root)) return luaL_error(L, "INVALID_CONFIG: source_root: %s", strerror(errno));
+        char resolved_root[PATH_MAX];
+        if (!realpath(root_path, resolved_root)) return luaL_error(L, "INVALID_CONFIG: source_root: %s", strerror(errno));
+        /* Developer convenience: a source root may carry its default build
+         * output at .ws-build/current. Production can still point directly at
+         * a published generation; entry identity remains the original .ws path. */
+        char implicit_build[PATH_MAX], resolved_build[PATH_MAX];
+        int length = snprintf(implicit_build, sizeof implicit_build, "%s/.ws-build/current", resolved_root);
+        if (length > 0 && length < (int)sizeof implicit_build && realpath(implicit_build, resolved_build)) {
+            snprintf(rt->source_locator, sizeof rt->source_locator, "%s", implicit_build);
+            snprintf(rt->source_root, sizeof rt->source_root, "%s", resolved_build);
+        } else {
+            snprintf(rt->source_root, sizeof rt->source_root, "%s", resolved_root);
+        }
     } else {
         if (!getcwd(rt->config_directory, sizeof rt->config_directory))
             return luaL_error(L, "INVALID_CONFIG: working directory: %s", strerror(errno));
@@ -2083,7 +2096,7 @@ static int configure(lua_State *L) {
         lua_pop(L, 2);
     }
     lua_pop(L, 1);
-    system_prepare_startup(L, rt);
+    system_prepare_startup(L, rt, config);
     configure_restart_sources(L, rt, config);
     lua_getfield(L, config, "shared");
     if (!lua_isnil(L, -1)) {
@@ -2127,7 +2140,12 @@ static int configure(lua_State *L) {
         luaL_checktype(L, -1, LUA_TTABLE);
         int item = lua_gettop(L);
         char *name = field_string(L, item, "name", NULL);
-        Definition *d = name ? find_definition(rt, name) : NULL;
+        const SystemBuiltin *startup_builtin =
+            name ? system_builtin(name) : NULL;
+        Definition *d = name ? find_definition(
+                                  rt, startup_builtin ? startup_builtin->name
+                                                      : name)
+                            : NULL;
         free(name);
         if (!d) return luaL_error(L, "INVALID_CONFIG: unknown startup module");
         uint64_t id = 0;

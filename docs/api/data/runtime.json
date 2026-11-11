@@ -547,8 +547,8 @@
         "生产配置文件自身的文件名或 realpath 后的真实文件名以 .test.ws/.test.lua或旧_test.ws/_test.lua 结尾时，在执行配置之前拒绝；区分大小写。ws test/bench 使用独立测试执行路径。",
         "配置控制 state 的正常 require、loadfile、dofile 文件加载也检查请求与真实文件名的 .test.ws/.test.lua 及旧 _test.ws/_test.lua 后缀；标准 Lua 文件搜索器按 package.path 解析后、编译前检查。配置 require ws.test 在 package.loaded/package.preload 查询前抛 TEST_MODE_REQUIRED。",
         "配置路径也拒绝.gen.ws/.gen.lua，require以.test或.gen结尾的保留角色名在查询缓存/preload前拒绝。生成工具只通过ws gen运行。",
-        "--mod只选择内置系统catalog中的module，不是任意源码路径、require名或目录module别名；接受telnet_debug、http_debug、http_server及对应ws.全名。默认不启动，显式请求后使用该系统module默认启动参数。",
-        "启动前先验证全部--mod名称，别名及重复项去重，只为每个请求名称启动一次；http_server为多例定义，此处仍只启动一个实例。系统module来自当前二进制旁../modules/ws/<系统目录>/current的真实部署代，与业务module_paths.ws覆盖隔离，不是嵌入二进制的WS源码。",
+        "--mod只选择内置系统catalog中的module，不是任意源码路径、require名或目录module别名；接受telnet_debug、http_debug、http_server、mysql、redis及对应ws.全名。默认不启动，显式请求后使用该系统module默认启动参数。",
+        "启动前先验证全部--mod名称，别名及重复项去重，只为每个请求名称启动一次；http_server/ws.mysql/ws.redis为多例定义，此处仍只启动一个实例。系统WS module来自当前二进制旁../modules/ws/<系统目录>/current的真实部署代；系统原生module来自../modules/c/<系统目录>/module.dylib或module.so，与业务源码隔离。",
         "无CONFIG时使用内存中的空业务定义和启动列表；配置基目录为调用cwd，不捕获cwd为业务源码根。日志配置等相对配置路径与默认execfile根据此定位，系统module单独捕获自己的真实构建代。",
         "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。",
         "CONFIG.conf_files先于CLI --conf预载，所有接受在module VM创建前完成；后接受的文件同名段整段优先。预载即注册open/close，不保留业务File或启动watch；需要持续更新时由业务File:reload/watch重新管理。",
@@ -576,7 +576,7 @@
           "type": "string（可重复）",
           "required": false,
           "default": "不加载系统module",
-          "description": "启动内置系统module，接受telnet_debug、http_debug、http_server或对应ws.全名。总计最多128项；只使用默认参数。定制参数请在managed任务内module.load；HTTP基础组件ws.http无需--mod。"
+          "description": "启动内置系统module，接受telnet_debug、http_debug、http_server、mysql、redis或对应ws.全名。总计最多128项；只使用默认参数。定制参数请在managed任务内module.load；HTTP基础组件ws.http无需--mod。"
         },
         {
           "name": "--conf FILE",
@@ -632,7 +632,7 @@
         },
         {
           "code": "SYSTEM_MODULE_NAME_RESERVED",
-          "description": "运行配置modules试图声明telnet_debug或ws.telnet_debug等保留系统名称，拒绝业务冒名。"
+          "description": "运行配置modules试图声明telnet_debug、ws.telnet_debug、ws.mysql、ws.redis等保留系统名称，拒绝业务冒名。"
         },
         {
           "code": "--conf参数错误 / INVALID_CONFIG / CONF_*",
@@ -784,7 +784,7 @@
           "type": "string",
           "required": false,
           "default": ".",
-          "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.wd 在此根下捕获。"
+          "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.wd 在此根下捕获。 若该路径是业务源码根且存在 .ws-build/current，运行时会自动使用该构建代；entry_script 仍使用原 .ws 身份，不需要写 Lua 路径。"
         },
         {
           "name": "modules",

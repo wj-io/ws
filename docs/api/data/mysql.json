@@ -1,0 +1,1023 @@
+{
+  "system": "MySQL 原生 module",
+  "module": "ws.mysql",
+  "description": "系统原生 module；每个实例持有自己的连接池与 worker 线程，通过 MariaDB Connector/C 访问 MySQL。通过 module.load(\"ws.mysql\") 直接使用，无需在 runtime 配置中定义。",
+  "intro": {
+    "entry": "local db=module.load(\"ws.mysql\")\nmodule.call(db,\"lua\",\"ping\")",
+    "when": [
+      "需要 MySQL 连接池与并发访问",
+      "需要使用 MariaDB Connector/C 的 TLS/认证/协议实现",
+      "需要 module 生命周期、MQ 路由和多实例"
+    ],
+    "requires": [
+      "部署时把 modules/c/mysql 放在 ws 可执行文件相对目录（或配置 module_paths.c）",
+      "在 init 中通过 ws.conf 读取 [mysql]，缺段使用默认值",
+      "调用方保存 module.load 返回的实际实例名，并使用 module.call/module.send"
+    ],
+    "related": [
+      "module",
+      "conf",
+      "runtime"
+    ]
+  },
+  "entries": [
+    {
+      "id": "mysql-load",
+      "name": "module.load(ws.mysql)",
+      "signature": "module.load(\"ws.mysql\", options?: table): string",
+      "category": "装载",
+      "summary": "从可信系统目录装载 MySQL 原生 module 实例；不需要 runtime 定义。",
+      "description": [
+        "ws.mysql 是内置系统 catalog 成员，动态库由 ws 可执行文件相对目录解析，不来自业务源码或 CWD。",
+        "固定 multiple；不传 id 时每次创建一个新实例，返回实际实例名（ws.mysql#N）；传入相同 id 会拒绝重复编号。",
+        "也可在 runtime 的 start 中写 {name=\"ws.mysql\"} 预先启动一个实例；短别名 mysql 归一为 ws.mysql。",
+        "系统 catalog 已把内部 MQ 上限设为 16 MiB、单条 payload 上限设为 8 MiB，适配查询/命令结果。",
+        "实例创建或初始化失败按 module 生命周期进入 FAILED，并写 ws.module ERROR。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "options",
+          "type": "table|nil",
+          "description": "module.load 通用选项：instance_mode（必须 multiple）、id、args、timeout_ms、auto_restart。",
+          "required": false
+        },
+        {
+          "name": "options.args",
+          "type": "table|nil",
+          "description": "mysql init 参数；可含 section 指定 ws.conf 段名，缺省为 mysql。",
+          "required": false
+        },
+        {
+          "name": "options.args.section",
+          "type": "string|nil",
+          "required": false,
+          "default": "mysql",
+          "description": "配置段名；默认 mysql。不同实例可指定不同段，例如 app_mysql、report_mysql。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance",
+          "type": "string",
+          "description": "实际实例名，形如 ws.mysql#1；后续 module.call/module.send/module.stop 使用该名称。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT",
+          "description": "部署目录缺少对应原生动态库。"
+        },
+        {
+          "code": "MODULE_START_FAILED",
+          "description": "实例创建或初始化失败。"
+        },
+        {
+          "code": "SYSTEM_MODULE_MODE_CONFLICT",
+          "description": "options.instance_mode 与固定 multiple 不一致。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "直接装载系统 module",
+          "language": "WS",
+          "code": "local db=module.load(\"ws.mysql\")\nlocal ok,err=module.call(db,\"lua\",\"ping\")\nassert(ok,err)"
+        }
+      ],
+      "notes": [
+        "不再需要 modules 中的 native_library、multiple 或 max_payload_bytes 定义；这些由系统 catalog 提供。",
+        "每个 load/spawn 得到独立池和 worker；需要并发时使用多个实例，不要共享实例名。",
+        "部署时需保证 libmariadb 可加载。"
+      ]
+    },
+    {
+      "id": "mysql-init",
+      "name": "init / 配置",
+      "signature": "init({section?}) reads [mysql] by default; defaults < selected section",
+      "category": "配置",
+      "summary": "初始化实例配置；读取 host/port/认证和连接池参数。",
+      "description": [
+        "section 来自 module.load args.section，缺省为 mysql；只读取该实例选择的段。",
+        "section 缺失时使用默认值；其它配置读取失败使 init 失败。",
+        "连接在第一次 query/execute 时按需建立；init 不连接数据库。",
+        "每个实例独立配置、独立池；修改配置需重启实例。",
+        "pool_min>0 时由 worker 线程在启动后预热连接，不阻塞运行时线程；连接失败保留 last_error 并在后续归还时重试补齐。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "section",
+          "type": "string|nil",
+          "required": false,
+          "default": "mysql",
+          "description": "ws.conf 段名；由 module.load args.section 传入，缺省 mysql。只影响本实例的初始配置读取。"
+        },
+        {
+          "name": "host",
+          "type": "string",
+          "description": "默认 127.0.0.1。",
+          "required": false,
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "description": "默认 3306。",
+          "required": false,
+          "default": "3306"
+        },
+        {
+          "name": "user",
+          "type": "string",
+          "description": "默认 root。",
+          "required": false,
+          "default": "root"
+        },
+        {
+          "name": "password",
+          "type": "string",
+          "description": "密码；不写日志。",
+          "required": false
+        },
+        {
+          "name": "database",
+          "type": "string",
+          "description": "可选默认数据库。",
+          "required": false
+        },
+        {
+          "name": "charset",
+          "type": "string",
+          "description": "默认 utf8mb4。",
+          "required": false,
+          "default": "utf8mb4"
+        },
+        {
+          "name": "ssl_enforce",
+          "type": "boolean",
+          "description": "是否强制 TLS；默认 false。",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "name": "ssl_verify",
+          "type": "boolean",
+          "description": "是否校验证书；默认 false。",
+          "required": false,
+          "default": "false"
+        },
+        {
+          "name": "pool_min",
+          "type": "integer",
+          "required": false,
+          "default": "0",
+          "description": "启动时预热并保持的空闲连接数，范围 0..pool_max；worker 启动时建立，归还连接后补齐。当前每实例仍只有一个 worker，pool_min 主要消除首次连接和空闲回收后的建连延迟；并发查询请使用多个实例。"
+        },
+        {
+          "name": "pool_max",
+          "type": "integer",
+          "description": "第一版每实例一个 worker；pool_max 作为配置上界保留，多 worker 池后续实现。",
+          "required": false,
+          "default": "8"
+        },
+        {
+          "name": "pool_acquire_timeout_ms",
+          "type": "integer",
+          "description": "默认 5000。",
+          "required": false,
+          "default": "5000"
+        },
+        {
+          "name": "pool_idle_timeout_ms",
+          "type": "integer",
+          "description": "默认 60000。",
+          "required": false,
+          "default": "60000"
+        },
+        {
+          "name": "pool_max_lifetime_ms",
+          "type": "integer",
+          "description": "默认 300000。",
+          "required": false,
+          "default": "300000"
+        },
+        {
+          "name": "pool_validate_interval_ms",
+          "type": "integer",
+          "description": "默认 30000。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "pool_max_connect_attempts",
+          "type": "integer",
+          "description": "默认 3。",
+          "required": false,
+          "default": "3"
+        },
+        {
+          "name": "pool_connect_backoff_ms",
+          "type": "integer",
+          "description": "默认 50。",
+          "required": false,
+          "default": "50"
+        },
+        {
+          "name": "pool_connect_backoff_max_ms",
+          "type": "integer",
+          "description": "默认 2000。",
+          "required": false,
+          "default": "2000"
+        },
+        {
+          "name": "pool_reset_on_release",
+          "type": "boolean",
+          "description": "归还前是否 COM_RESET_CONNECTION；默认 true。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "CONF_SECTION_NOT_FOUND",
+          "description": "缺段时使用默认值，不视为失败。"
+        },
+        {
+          "code": "MYSQL_CONF",
+          "description": "配置读取失败或字段非法。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "[mysql]\nhost=db.example.com\nport=3306\nuser=app\npassword=${MYSQL_PASSWORD}\ndatabase=app\npool_min=2\npool_max=16",
+          "language": "INI",
+          "code": "[mysql]\nhost=db.example.com\nport=3306\nuser=app\npassword=${MYSQL_PASSWORD}\ndatabase=app\npool_min=2\npool_max=16"
+        }
+      ],
+      "notes": [
+        "密码只用于 C 客户端认证；日志只记录安全错误码。"
+      ]
+    },
+    {
+      "id": "mysql-config",
+      "name": "module.call(instance, config)",
+      "signature": "module.call(instance,\"lua\",\"config\"): table",
+      "category": "配置",
+      "summary": "读取当前非敏感连接、配置段名和池参数。",
+      "description": [
+        "返回普通 Lua 表，不包含密码；has_password 只表示是否已设置密码。",
+        "section 是 init 选择的 ws.conf 段名，可用于确认多实例是否读取了预期配置。",
+        "字段：host, port, user, database, charset, section, has_password, pool_min, pool_max, pool_idle_timeout_ms, pool_max_lifetime_ms, pool_validate_interval_ms, pool_reset_on_release。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "config",
+          "type": "table",
+          "description": "当前配置快照。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "读取当前段名与池参数",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nlocal c=module.call(instance,\"lua\",\"config\")\nprint(c.section,c.host,c.port,c.pool_max)"
+        }
+      ],
+      "notes": [
+        "config 不重新读取 ws.conf，也不连接数据库/Redis；返回的是实例当前内存配置。"
+      ]
+    },
+    {
+      "id": "mysql-configure",
+      "name": "module.call(instance, configure)",
+      "signature": "module.call(instance,\"lua\",\"configure\",config): boolean | nil, string | nil",
+      "category": "配置",
+      "summary": "更新连接/池参数并重启实例 worker；Web 表单使用该入口。",
+      "description": [
+        "section 只能在 init 时选择；configure 不会重新读取另一个配置段。",
+        "config 是普通表，只覆盖提供的字段；未提供的字段沿用当前配置。",
+        "配置校验失败返回 nil,error，不修改旧连接。",
+        "成功后停止当前 worker、关闭空闲连接、应用新配置并启动新 worker；在途命令完成或受超时约束后切换。",
+        "密码只用于 C 客户端认证，不写入日志。",
+        "pool_min 大于 pool_max 时返回 MYSQL_CONFIG，旧配置和 worker 保持不变。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "config.section",
+          "type": "string|nil",
+          "required": false,
+          "description": "仅允许等于当前实例的 init 段名；传入不同值返回 MYSQL_SECTION/REDIS_SECTION，配置不变。"
+        },
+        {
+          "name": "config",
+          "type": "table",
+          "description": "连接与池覆盖字段。",
+          "required": true
+        },
+        {
+          "name": "config.host",
+          "type": "string",
+          "description": "MySQL host；空值拒绝。",
+          "required": false
+        },
+        {
+          "name": "config.port",
+          "type": "integer",
+          "description": "1..65535。",
+          "required": false
+        },
+        {
+          "name": "config.user",
+          "type": "string",
+          "description": "账号；空值拒绝。",
+          "required": false
+        },
+        {
+          "name": "config.password",
+          "type": "string",
+          "description": "密码。",
+          "required": false
+        },
+        {
+          "name": "config.database",
+          "type": "string",
+          "description": "可选数据库。",
+          "required": false
+        },
+        {
+          "name": "config.charset",
+          "type": "string",
+          "description": "字符集。",
+          "required": false
+        },
+        {
+          "name": "config.pool_min",
+          "type": "integer",
+          "required": false,
+          "description": "0..config.pool_max；重启 worker 后按新值预热。必须不大于 pool_max。"
+        },
+        {
+          "name": "config.pool_max",
+          "type": "integer",
+          "description": "1..1024。",
+          "required": false
+        },
+        {
+          "name": "config.pool_acquire_timeout_ms",
+          "type": "integer",
+          "description": "0..3600000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_idle_timeout_ms",
+          "type": "integer",
+          "description": "0..86400000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_max_lifetime_ms",
+          "type": "integer",
+          "description": "0..86400000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_validate_interval_ms",
+          "type": "integer",
+          "description": "0..3600000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_max_connect_attempts",
+          "type": "integer",
+          "description": "1..10。",
+          "required": false
+        },
+        {
+          "name": "config.pool_reset_on_release",
+          "type": "boolean",
+          "description": "归还前是否清理会话。",
+          "required": false
+        },
+        {
+          "name": "config.ssl_enforce",
+          "type": "boolean",
+          "description": "是否强制 TLS。",
+          "required": false
+        },
+        {
+          "name": "config.ssl_verify",
+          "type": "boolean",
+          "description": "是否校验证书。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean?",
+          "description": "成功 true；失败 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string?",
+          "description": "错误码/文本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_SECTION",
+          "description": "试图在 configure 中切换 init 配置段。"
+        },
+        {
+          "code": "MYSQL_CONFIG",
+          "description": "字段缺失/类型/范围非法。"
+        },
+        {
+          "code": "MYSQL_WORKER",
+          "description": "worker 启动失败。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "Web 表单配置",
+          "language": "Lua/WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nlocal ok,err=module.call(instance,\"lua\",\"configure\",{\n  host=\"127.0.0.1\",port=3306,user=\"app\",password=\"secret\",database=\"app\"\n})"
+        }
+      ],
+      "notes": [
+        "会重启 worker；不要在高频请求路径反复调用。",
+        "旧配置在失败时保持不变。"
+      ]
+    },
+    {
+      "id": "mysql-query",
+      "name": "module.call(instance, query)",
+      "signature": "module.call(instance,\"lua\",\"query\",sql, options?: {max_rows?:integer,max_bytes?:integer}): Result|nil,error",
+      "category": "查询",
+      "summary": "在一个池化连接上执行单条 SQL，返回文本结果集或 OK 字段。",
+      "description": [
+        "worker 线程执行 mysql_real_query/mysql_store_result；Lua 任务异步等待。",
+        "错误返回 nil,message；连接按错误类型复用或关闭。",
+        "不支持多语句、LOAD DATA、预处理语句。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "sql",
+          "type": "string",
+          "description": "单条 SQL。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "description": "结果边界；max_rows 默认 1000，max_bytes 默认 4 MiB。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "any|nil",
+          "description": "rows/columns 或 affected_rows/insert_id/warning_count/info。 包含 truncated。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "错误文本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_AUTH",
+          "description": "认证失败。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "连接/命令超时。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "查询",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nlocal r,err=module.call(instance,\"lua\",\"query\",\"SELECT id FROM t\",{max_rows=500})\nif r then print(r.rows[1].id) end"
+        }
+      ],
+      "notes": [
+        "结果值为字符串或 nil。",
+        "写操作不自动重试。",
+        "超过 max_rows/max_bytes 时停止存储并标记 truncated，剩余行仍从连接读取以保持连接可复用。",
+        "module.call 的返回值由调用方 VM 按调用方定义的 max_payload_bytes 编码；调用方默认 64 KiB 时大结果会返回 BAD_PAYLOAD。Web 示例的 app 定义设为 8 MiB。",
+        "字段/值来自外部输入时优先使用 insert/update/select/create_table；它们会校验标识符并转义值。"
+      ]
+    },
+    {
+      "id": "mysql-execute",
+      "name": "module.call(instance, execute)",
+      "signature": "module.call(instance,\"lua\",\"execute\",sql, options?: {max_rows?:integer,max_bytes?:integer}): Result|nil,error",
+      "category": "查询",
+      "summary": "与 query 相同；名称用于无结果集语句。",
+      "description": [
+        "行为、错误和连接归还与 query 一致。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "sql",
+          "type": "string",
+          "description": "单条 SQL。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "description": "结果边界；max_rows 默认 1000，max_bytes 默认 4 MiB。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "any|nil",
+          "description": "OK 结果或结果集。 包含 truncated。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "错误。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "更新",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nlocal r=module.call(instance,\"lua\",\"execute\",\"UPDATE t SET n=n+1\")"
+        }
+      ],
+      "notes": [
+        "不自动重试写操作。",
+        "超过 max_rows/max_bytes 时停止存储并标记 truncated，剩余行仍从连接读取以保持连接可复用。",
+        "module.call 的返回值由调用方 VM 按调用方定义的 max_payload_bytes 编码；调用方默认 64 KiB 时大结果会返回 BAD_PAYLOAD。Web 示例的 app 定义设为 8 MiB。"
+      ]
+    },
+    {
+      "id": "mysql-insert",
+      "name": "module.call(instance, insert)",
+      "signature": "module.call(instance,\"lua\",\"insert\",table,values): Result|nil,error",
+      "category": "写入",
+      "summary": "用字段/值参数插入一行，标识符和字符串值都不会直接拼接原始 SQL。",
+      "description": [
+        "table 会校验长度并作为标识符加反引号；不能把 SQL 片段当表名执行。",
+        "values 是数组，元素为 {column=列名, value=值, type?=类型}；列名会被反引号引用并转义反引号，不能包含 NUL/控制字符。",
+        "普通 string 按连接字符集转义后作为字符串字面量；二进制数据使用 type=\"blob\"（或 \"binary\"），以 X'..' 十六进制字面量发送。",
+        "type=\"null\" 生成 NULL；integer/number/boolean 使用数值字面量。",
+        "返回与 query 相同的 OK 字段：affected_rows/insert_id/warning_count/info。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "table",
+          "type": "string",
+          "required": true,
+          "description": "目标表名，可带 schema.table；每段最长 64 字节。"
+        },
+        {
+          "name": "values",
+          "type": "table",
+          "required": true,
+          "description": "非空数组，元素为 {column, value, type?}。type 可选 string/text/blob/binary/integer/int/number/boolean/bool/null。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table|nil",
+          "description": "成功时为 OK 字段表；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "MYSQL_ARGUMENT、SQL/连接错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_ARGUMENT",
+          "description": "表名/列名非法、values 为空、元素结构或类型不支持。"
+        },
+        {
+          "code": "MYSQL_SQL",
+          "description": "生成 SQL 失败（例如数值非有限）。"
+        },
+        {
+          "code": "SQL/连接错误",
+          "description": "服务端返回的错误文本，连接按错误类型复用或关闭。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "插入文本、二进制和 NULL",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"insert\",\"users\",{\n  {column=\"name\",value=\"a'b\"},\n  {column=\"data\",type=\"blob\",value=\"\\0\\1\\2\"},\n  {column=\"note\",type=\"null\"},\n})\nassert(r,err)"
+        }
+      ],
+      "notes": [
+        "列顺序由 values 数组顺序决定。",
+        "写入不自动重试；需要复杂表达式或函数时继续使用 execute/query。"
+      ]
+    },
+    {
+      "id": "mysql-update",
+      "name": "module.call(instance, update)",
+      "signature": "module.call(instance,\"lua\",\"update\",table,values,conditions): Result|nil,error",
+      "category": "写入",
+      "summary": "用字段/值参数更新满足等值条件的行。",
+      "description": [
+        "values 是数组，元素为 {column=列名, value=值, type?=类型}；列名会被反引号引用并转义反引号，不能包含 NUL/控制字符。",
+        "conditions 是非空数组，元素同样为 {column, value, type?}；多个条件按 AND 组合。",
+        "空 conditions 会被拒绝，避免无条件更新整表。NULL 条件生成 IS NULL；其它值生成 =。",
+        "字符串/二进制/数值处理与 insert 相同；返回 affected_rows 等 OK 字段。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "table",
+          "type": "string",
+          "required": true,
+          "description": "目标表名，可带 schema.table。"
+        },
+        {
+          "name": "values",
+          "type": "table",
+          "required": true,
+          "description": "非空 SET 数组，元素为 {column, value, type?}。"
+        },
+        {
+          "name": "conditions",
+          "type": "table",
+          "required": true,
+          "description": "非空 WHERE 数组，元素为 {column, value, type?}；等值条件 AND。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table|nil",
+          "description": "成功时为 OK 字段表。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "MYSQL_ARGUMENT、SQL/连接错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_ARGUMENT",
+          "description": "表名/列名非法、values/conditions 为空或元素结构不支持。"
+        },
+        {
+          "code": "MYSQL_SQL",
+          "description": "生成 SQL 失败。"
+        },
+        {
+          "code": "SQL/连接错误",
+          "description": "服务端错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "按 id 更新文本字段",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"update\",\"users\",{\n  {column=\"name\",value=\"bob\"},\n},{{column=\"id\",value=7}})\nassert(r,err)"
+        }
+      ],
+      "notes": [
+        "复杂条件（OR、LIKE、IN、范围）仍使用 query 并自行提供完整 SQL。"
+      ]
+    },
+    {
+      "id": "mysql-select",
+      "name": "module.call(instance, select)",
+      "signature": "module.call(instance,\"lua\",\"select\",table,columns?,conditions?,options?): Result|nil,error",
+      "category": "查询",
+      "summary": "查询指定列并用参数化等值条件过滤，返回与 query 相同的结果结构。",
+      "description": [
+        "columns 省略、nil 或空数组时生成 SELECT *；否则每个列名作为标识符加反引号。",
+        "conditions 省略/nil/空数组时不加 WHERE；非空时按 AND 组合等值条件，NULL 生成 IS NULL。",
+        "options 支持 max_rows（1..10000，默认 1000）和 max_bytes（1024..16 MiB，默认 4 MiB）。",
+        "结果包含 columns/rows/truncated；超限时停止存储并标记 truncated。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "table",
+          "type": "string",
+          "required": true,
+          "description": "目标表名，可带 schema.table。"
+        },
+        {
+          "name": "columns",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选列名数组；nil/空表示 *。"
+        },
+        {
+          "name": "conditions",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选等值条件数组；空/nil 表示不过滤。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 max_rows/max_bytes。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table|nil",
+          "description": "columns/rows/truncated 或 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "MYSQL_ARGUMENT、SQL/连接错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_ARGUMENT",
+          "description": "表名/列名/条件结构或 options 非法。"
+        },
+        {
+          "code": "SQL/连接错误",
+          "description": "服务端错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "查询所有字段",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"select\",\"users\")\nif r then print(#r.rows) end"
+        },
+        {
+          "title": "所有字段 + 条件",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"select\",\"users\",nil,{\n  {column=\"id\",value=7},\n},{max_rows=100})"
+        },
+        {
+          "title": "按 id 查询指定列",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"select\",\"users\",{\"id\",\"name\"},{\n  {column=\"id\",value=7},\n},{max_rows=100})\nif r then print(r.rows[1].name) end"
+        }
+      ],
+      "notes": [
+        "columns 省略、nil 或空数组都表示 SELECT *，不需要知道表结构。",
+        "只想传条件时可写 select(table, nil, conditions, options)。",
+        "需要 JOIN/ORDER BY/聚合/LIKE 等复杂 SQL 时使用 query。",
+        "调用方 module 的 max_payload_bytes 必须容纳返回结果，否则 BAD_PAYLOAD。"
+      ]
+    },
+    {
+      "id": "mysql-create-table",
+      "name": "module.call(instance, create_table)",
+      "signature": "module.call(instance,\"lua\",\"create_table\",table,columns,options?): Result|nil,error",
+      "category": "建表",
+      "summary": "用结构化列定义创建表，类型白名单校验后再生成 DDL。",
+      "description": [
+        "columns 是非空数组，元素字段：name、type 必填；null/not_null、primary、auto_increment、unique、default 可选。",
+        "type 由白名单校验：tinyint/smallint/mediumint/int/integer/bigint/decimal/numeric/float/double/real/bit/bool/boolean、char/varchar/binary/varbinary、text/blob 系列、date/datetime/timestamp/time/year、json、geometry 系列。可带 (n) 或 (p,s)，数值类型可追加 unsigned/zerofill。",
+        "primary=true 的列汇总为一个 PRIMARY KEY (...)；auto_increment/unique 作为列属性。",
+        "default 支持 null/字符串/整数/小数/布尔，以及 {type=\"blob\",value=...}；字符串和二进制值按与 insert 相同的规则转义。",
+        "options.if_not_exists=true 生成 IF NOT EXISTS。enum/set 及未列入白名单的类型请使用 execute 执行受控 DDL。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [
+        {
+          "name": "table",
+          "type": "string",
+          "required": true,
+          "description": "新表名，可带 schema.table；每段最长 64 字节。"
+        },
+        {
+          "name": "columns",
+          "type": "table",
+          "required": true,
+          "description": "非空列定义数组。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {if_not_exists=true}。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table|nil",
+          "description": "成功时为 OK 字段表；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "MYSQL_ARGUMENT、SQL/连接错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_ARGUMENT",
+          "description": "表名/列名/类型/属性非法或 columns 为空。"
+        },
+        {
+          "code": "MYSQL_SQL",
+          "description": "生成 SQL 失败。"
+        },
+        {
+          "code": "SQL/连接错误",
+          "description": "服务端 DDL 错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "创建带主键、默认值和 BLOB 的表",
+          "language": "WS",
+          "code": "local r,err=module.call(instance,\"lua\",\"create_table\",\"users\",{\n  {name=\"id\",type=\"bigint\",primary=true,auto_increment=true},\n  {name=\"name\",type=\"varchar(64)\",null=false},\n  {name=\"data\",type=\"blob\"},\n  {name=\"kind\",type=\"varchar(16)\",default=\"normal\"},\n},{if_not_exists=true})\nassert(r,err)"
+        }
+      ],
+      "notes": [
+        "建表是 DDL；失败不会被自动重试。",
+        "复杂表选项（外键、分区、CHECK、生成列、enum/set）使用 execute 执行受控 SQL。"
+      ]
+    },
+    {
+      "id": "mysql-ping",
+      "name": "module.call(instance, ping)",
+      "signature": "module.call(instance,\"lua\",\"ping\"): boolean",
+      "category": "健康检查",
+      "summary": "借出一个池化连接执行 mysql_ping。",
+      "description": [
+        "成功返回 true；失败返回 false 或抛 module 错误。",
+        "不改变查询结果。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "连接可用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "MYSQL_PING",
+          "description": "没有可用连接或 ping 失败。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "探活",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nassert(module.call(instance,\"lua\",\"ping\"))"
+        }
+      ],
+      "notes": [
+        "池在借出时也会按 validate_interval_ms 自动探活。"
+      ]
+    },
+    {
+      "id": "mysql-stats",
+      "name": "module.call(instance, stats)",
+      "signature": "module.call(instance,\"lua\",\"stats\"): table",
+      "category": "统计",
+      "summary": "返回池计数快照。",
+      "description": [
+        "字段：created/closed/idle/in_use/failures/reconnects/pool_min/pool_max/last_error。",
+        "idle 是当前空闲连接数；pool_min/pool_max 是实例配置目标。预热失败时 failures 增加并保留 last_error。",
+        "由 worker 串行读取，避免与连接操作竞争。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "stats",
+          "type": "table",
+          "description": "计数快照。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "统计",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nlocal s=module.call(instance,\"lua\",\"stats\")\nprint(s.created,s.idle)"
+        }
+      ],
+      "notes": [
+        "in_use 只表示当前 worker 正在使用一个连接；单 worker 实例同一时刻最多 1 个 in_use。"
+      ]
+    },
+    {
+      "id": "mysql-close",
+      "name": "module.call(instance, close)",
+      "signature": "module.call(instance,\"lua\",\"close\"): boolean",
+      "category": "生命周期",
+      "summary": "关闭实例的空闲连接；module 仍可继续使用。",
+      "description": [
+        "关闭所有 idle MYSQL*；下一次 query 会重新建立。",
+        "module.stop/restart 会停止 worker 并关闭池。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "总是 true。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "关闭池",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.mysql\")\nmodule.call(instance,\"lua\",\"close\")"
+        }
+      ],
+      "notes": [
+        "不中断正在执行的 worker 命令；句柄在命令完成后安全关闭。"
+      ]
+    },
+    {
+      "id": "mysql-result",
+      "name": "Result 字段",
+      "signature": "rows, columns, affected_rows, insert_id, warning_count, info",
+      "category": "数据结构",
+      "summary": "query/execute 的返回结构。",
+      "description": [
+        "rows 每项是 {column=string|nil}。",
+        "columns 是列名数组。",
+        "OK 语句使用 affected_rows/insert_id/warning_count/info。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/mysql/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "result",
+          "type": "table",
+          "description": "rows/columns/affected_rows/insert_id/warning_count/info/truncated。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "读取",
+          "language": "WS",
+          "code": "local row=r.rows[1]; print(row.id)"
+        }
+      ],
+      "notes": [
+        "文本协议不自动把数字列转换为 number。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,659 @@
+{
+  "system": "Redis 原生 module",
+  "module": "ws.redis",
+  "description": "系统原生 module；每个实例持有自己的连接池与 worker 线程，通过 libvalkey 访问 Redis。通过 module.load(\"ws.redis\") 直接使用，无需在 runtime 配置中定义。",
+  "intro": {
+    "entry": "local db=module.load(\"ws.redis\")\nmodule.call(db,\"lua\",\"ping\")",
+    "when": [
+      "需要 Redis 连接池与并发访问",
+      "需要使用 RESP2/RESP3、单实例或 Cluster",
+      "需要 module 生命周期、MQ 路由和多实例"
+    ],
+    "requires": [
+      "部署时把 modules/c/redis 放在 ws 可执行文件相对目录（或配置 module_paths.c）",
+      "在 init 中通过 ws.conf 读取 [redis]，缺段使用默认值",
+      "调用方保存 module.load 返回的实际实例名，并使用 module.call/module.send"
+    ],
+    "related": [
+      "module",
+      "conf",
+      "runtime"
+    ]
+  },
+  "entries": [
+    {
+      "id": "redis-load",
+      "name": "module.load(ws.redis)",
+      "signature": "module.load(\"ws.redis\", options?: table): string",
+      "category": "装载",
+      "summary": "从可信系统目录装载 Redis 原生 module 实例；不需要 runtime 定义。",
+      "description": [
+        "ws.redis 是内置系统 catalog 成员，动态库由 ws 可执行文件相对目录解析，不来自业务源码或 CWD。",
+        "固定 multiple；不传 id 时每次创建一个新实例，返回实际实例名（ws.redis#N）；传入相同 id 会拒绝重复编号。",
+        "也可在 runtime 的 start 中写 {name=\"ws.redis\"} 预先启动一个实例；短别名 redis 归一为 ws.redis。",
+        "系统 catalog 已把内部 MQ 上限设为 16 MiB、单条 payload 上限设为 8 MiB，适配查询/命令结果。",
+        "实例创建或初始化失败按 module 生命周期进入 FAILED，并写 ws.module ERROR。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "options",
+          "type": "table|nil",
+          "description": "module.load 通用选项：instance_mode（必须 multiple）、id、args、timeout_ms、auto_restart。",
+          "required": false
+        },
+        {
+          "name": "options.args",
+          "type": "table|nil",
+          "description": "redis init 参数；可含 section 指定 ws.conf 段名，缺省为 redis。",
+          "required": false
+        },
+        {
+          "name": "options.args.section",
+          "type": "string|nil",
+          "required": false,
+          "default": "redis",
+          "description": "配置段名；默认 redis。不同实例可指定不同段，例如 app_mysql、report_mysql。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "instance",
+          "type": "string",
+          "description": "实际实例名，形如 ws.redis#1；后续 module.call/module.send/module.stop 使用该名称。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "SYSTEM_MODULE_NOT_BUILT",
+          "description": "部署目录缺少对应原生动态库。"
+        },
+        {
+          "code": "MODULE_START_FAILED",
+          "description": "实例创建或初始化失败。"
+        },
+        {
+          "code": "SYSTEM_MODULE_MODE_CONFLICT",
+          "description": "options.instance_mode 与固定 multiple 不一致。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "直接装载系统 module",
+          "language": "WS",
+          "code": "local db=module.load(\"ws.redis\")\nlocal ok,err=module.call(db,\"lua\",\"ping\")\nassert(ok,err)"
+        }
+      ],
+      "notes": [
+        "不再需要 modules 中的 native_library、multiple 或 max_payload_bytes 定义；这些由系统 catalog 提供。",
+        "每个 load/spawn 得到独立池和 worker；需要并发时使用多个实例，不要共享实例名。",
+        "部署时需保证 libvalkey 可加载。"
+      ]
+    },
+    {
+      "id": "redis-init",
+      "name": "init / 配置",
+      "signature": "init({section?}) reads [redis] by default; defaults < selected section",
+      "category": "配置",
+      "summary": "初始化实例配置；读取单实例/Cluster、认证和池参数。",
+      "description": [
+        "section 来自 module.load args.section，缺省为 redis；只读取该实例选择的段。",
+        "mode=standalone 使用 host/port；mode=cluster 使用 initial_nodes。",
+        "protocol=2 或 3；默认 3，连接后发送 HELLO 3。",
+        "init 不建立连接；第一次 command 时按需连接。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "section",
+          "type": "string|nil",
+          "required": false,
+          "default": "redis",
+          "description": "ws.conf 段名；由 module.load args.section 传入，缺省 redis。只影响本实例的初始配置读取。"
+        },
+        {
+          "name": "host",
+          "type": "string",
+          "description": "默认 127.0.0.1。",
+          "required": false,
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "port",
+          "type": "integer",
+          "description": "默认 6379。",
+          "required": false,
+          "default": "6379"
+        },
+        {
+          "name": "mode",
+          "type": "string",
+          "description": "standalone 或 cluster；默认 standalone。",
+          "required": false,
+          "default": "standalone"
+        },
+        {
+          "name": "initial_nodes",
+          "type": "string",
+          "description": "Cluster 初始节点，逗号分隔。",
+          "required": false
+        },
+        {
+          "name": "username",
+          "type": "string",
+          "description": "ACL 用户名。",
+          "required": false
+        },
+        {
+          "name": "password",
+          "type": "string",
+          "description": "密码；不写日志。",
+          "required": false
+        },
+        {
+          "name": "database",
+          "type": "integer",
+          "description": "0..15；默认 0。",
+          "required": false,
+          "default": "0"
+        },
+        {
+          "name": "protocol",
+          "type": "integer",
+          "description": "2 或 3；默认 3。",
+          "required": false,
+          "default": "3"
+        },
+        {
+          "name": "pool_max",
+          "type": "integer",
+          "description": "第一版每实例一个 worker；pool_max 作为配置上界保留，多 worker 池后续实现。",
+          "required": false,
+          "default": "8"
+        },
+        {
+          "name": "pool_acquire_timeout_ms",
+          "type": "integer",
+          "description": "默认 5000。",
+          "required": false,
+          "default": "5000"
+        },
+        {
+          "name": "pool_idle_timeout_ms",
+          "type": "integer",
+          "description": "默认 60000。",
+          "required": false,
+          "default": "60000"
+        },
+        {
+          "name": "pool_max_lifetime_ms",
+          "type": "integer",
+          "description": "默认 300000。",
+          "required": false,
+          "default": "300000"
+        },
+        {
+          "name": "pool_validate_interval_ms",
+          "type": "integer",
+          "description": "默认 30000。",
+          "required": false,
+          "default": "30000"
+        },
+        {
+          "name": "pool_max_connect_attempts",
+          "type": "integer",
+          "description": "默认 3。",
+          "required": false,
+          "default": "3"
+        },
+        {
+          "name": "pool_connect_backoff_ms",
+          "type": "integer",
+          "description": "默认 50。",
+          "required": false,
+          "default": "50"
+        },
+        {
+          "name": "pool_connect_backoff_max_ms",
+          "type": "integer",
+          "description": "默认 2000。",
+          "required": false,
+          "default": "2000"
+        },
+        {
+          "name": "pool_reset_on_release",
+          "type": "boolean",
+          "description": "归还前是否 RESET 并重新认证；默认 true。",
+          "required": false,
+          "default": "true"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "CONF_SECTION_NOT_FOUND",
+          "description": "缺段时使用默认值。"
+        },
+        {
+          "code": "REDIS_CONF",
+          "description": "配置错误。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "[redis]\nhost=cache.example.com\nport=6379\npassword=${REDIS_PASSWORD}\nmode=standalone\nprotocol=3\npool_max=16",
+          "language": "INI",
+          "code": "[redis]\nhost=cache.example.com\nport=6379\npassword=${REDIS_PASSWORD}\nmode=standalone\nprotocol=3\npool_max=16"
+        }
+      ],
+      "notes": [
+        "Cluster 模式由 libvalkey 管理节点与 slot；池参数主要作用于 standalone。"
+      ]
+    },
+    {
+      "id": "redis-config",
+      "name": "module.call(instance, config)",
+      "signature": "module.call(instance,\"lua\",\"config\"): table",
+      "category": "配置",
+      "summary": "读取当前非敏感连接、配置段名和池参数。",
+      "description": [
+        "返回普通 Lua 表，不包含密码；has_password 只表示是否已设置密码。",
+        "section 是 init 选择的 ws.conf 段名，可用于确认多实例是否读取了预期配置。",
+        "字段：host, port, username, has_password, section, mode, initial_nodes, database, protocol, pool_max, pool_idle_timeout_ms, pool_max_lifetime_ms, pool_validate_interval_ms, pool_reset_on_release。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "config",
+          "type": "table",
+          "description": "当前配置快照。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "读取当前段名与池参数",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nlocal c=module.call(instance,\"lua\",\"config\")\nprint(c.section,c.host,c.port,c.pool_max)"
+        }
+      ],
+      "notes": [
+        "config 不重新读取 ws.conf，也不连接数据库/Redis；返回的是实例当前内存配置。"
+      ]
+    },
+    {
+      "id": "redis-configure",
+      "name": "module.call(instance, configure)",
+      "signature": "module.call(instance,\"lua\",\"configure\",config): boolean | nil, string | nil",
+      "category": "配置",
+      "summary": "更新 Redis/Cluster 连接与池参数并重启实例 worker；Web 表单使用该入口。",
+      "description": [
+        "section 只能在 init 时选择；configure 不会重新读取另一个配置段。",
+        "config 是普通表，只覆盖提供的字段；未提供字段沿用当前配置。",
+        "mode=standalone 使用 host/port；mode=cluster 使用 initial_nodes，为空时用 host:port。",
+        "成功后停止 worker、关闭空闲连接/Cluster context、应用配置并启动新 worker。",
+        "Cluster 连接失败时返回 nil,error；命令在 context 不可用时返回 REDIS_CLUSTER。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "config.section",
+          "type": "string|nil",
+          "required": false,
+          "description": "仅允许等于当前实例的 init 段名；传入不同值返回 REDIS_SECTION，配置不变。"
+        },
+        {
+          "name": "config",
+          "type": "table",
+          "description": "连接与池覆盖字段。",
+          "required": true
+        },
+        {
+          "name": "config.host",
+          "type": "string",
+          "description": "Redis host。",
+          "required": false
+        },
+        {
+          "name": "config.port",
+          "type": "integer",
+          "description": "1..65535。",
+          "required": false
+        },
+        {
+          "name": "config.username",
+          "type": "string",
+          "description": "ACL 用户名。",
+          "required": false
+        },
+        {
+          "name": "config.password",
+          "type": "string",
+          "description": "密码。",
+          "required": false
+        },
+        {
+          "name": "config.database",
+          "type": "integer",
+          "description": "0..15。",
+          "required": false
+        },
+        {
+          "name": "config.mode",
+          "type": "string",
+          "description": "standalone 或 cluster。",
+          "required": false
+        },
+        {
+          "name": "config.initial_nodes",
+          "type": "string",
+          "description": "Cluster 初始节点，逗号分隔。",
+          "required": false
+        },
+        {
+          "name": "config.protocol",
+          "type": "integer",
+          "description": "2 或 3。",
+          "required": false
+        },
+        {
+          "name": "config.pool_max",
+          "type": "integer",
+          "description": "1..1024。",
+          "required": false
+        },
+        {
+          "name": "config.pool_acquire_timeout_ms",
+          "type": "integer",
+          "description": "0..3600000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_idle_timeout_ms",
+          "type": "integer",
+          "description": "0..86400000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_max_lifetime_ms",
+          "type": "integer",
+          "description": "0..86400000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_validate_interval_ms",
+          "type": "integer",
+          "description": "0..3600000。",
+          "required": false
+        },
+        {
+          "name": "config.pool_max_connect_attempts",
+          "type": "integer",
+          "description": "1..10。",
+          "required": false
+        },
+        {
+          "name": "config.pool_reset_on_release",
+          "type": "boolean",
+          "description": "归还前是否 RESET 并重新认证。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean?",
+          "description": "成功 true；失败 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string?",
+          "description": "错误码/文本。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_SECTION",
+          "description": "试图在 configure 中切换 init 配置段。"
+        },
+        {
+          "code": "REDIS_CONFIG",
+          "description": "字段/模式/范围非法。"
+        },
+        {
+          "code": "REDIS_CONNECT",
+          "description": "Cluster 连接失败。"
+        },
+        {
+          "code": "REDIS_WORKER",
+          "description": "worker 启动失败。"
+        },
+        {
+          "code": "REDIS_CLUSTER",
+          "description": "Cluster context 不可用。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "Web 表单配置",
+          "language": "Lua/WS",
+          "code": "local instance=module.load(\"ws.redis\")\nlocal ok,err=module.call(instance,\"lua\",\"configure\",{\n  host=\"127.0.0.1\",port=6379,mode=\"standalone\",protocol=3\n})"
+        }
+      ],
+      "notes": [
+        "会重启 worker；不要在高频请求路径反复调用。",
+        "Cluster 模式由 libvalkey 管理节点/slot。"
+      ]
+    },
+    {
+      "id": "redis-command",
+      "name": "module.call(instance, command)",
+      "signature": "module.call(instance,\"lua\",\"command\",name,args?): any|nil,error",
+      "category": "命令",
+      "summary": "在一个池化连接上执行一条 Redis 命令。",
+      "description": [
+        "name 是命令名；args 是可选的参数数组；参数支持 string/integer/boolean。",
+        "RESP 错误返回 nil,message；连接仍可复用。",
+        "Cluster 模式由 libvalkey 跟随 MOVED/ASK。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "命令名，例如 SET。",
+          "required": true
+        },
+        {
+          "name": "args",
+          "type": "table|nil",
+          "description": "参数数组，例如 {\"k\",\"v\"}。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "字符串、整数、数组、map/set、boolean、nil 或 push 表。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "错误。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "WRONGPASS",
+          "description": "认证失败。"
+        },
+        {
+          "code": "TIMEOUT",
+          "description": "命令超时。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "SET/GET",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nassert(module.call(instance,\"lua\",\"command\",\"SET\",{\"k\",\"v\"}))\nlocal v=module.call(instance,\"lua\",\"command\",\"GET\",{\"k\"})"
+        }
+      ],
+      "notes": [
+        "不应通过本接口执行 MULTI/SUBSCRIBE 等会改变连接模式的命令；需要时使用独立实例。",
+        "RESP3 map 转为 Lua table，key 统一字符串。",
+        "module.call 的返回值由调用方 VM 按调用方定义的 max_payload_bytes 编码；调用方默认 64 KiB 时大结果会返回 BAD_PAYLOAD。Web 示例的 app 定义设为 8 MiB。"
+      ]
+    },
+    {
+      "id": "redis-ping",
+      "name": "module.call(instance, ping)",
+      "signature": "module.call(instance,\"lua\",\"ping\"): boolean",
+      "category": "健康检查",
+      "summary": "借出连接执行 PING。",
+      "description": [
+        "成功返回 true；失败返回 false 或 module 错误。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "连接可用。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_PING",
+          "description": "没有可用连接或 PING 失败。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "探活",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nassert(module.call(instance,\"lua\",\"ping\"))"
+        }
+      ],
+      "notes": [
+        "池在借出时也会按 validate_interval_ms 自动 PING。"
+      ]
+    },
+    {
+      "id": "redis-stats",
+      "name": "module.call(instance, stats)",
+      "signature": "module.call(instance,\"lua\",\"stats\"): table",
+      "category": "统计",
+      "summary": "返回池计数快照。",
+      "description": [
+        "字段：created/closed/idle/in_use/failures/reconnects/last_error。",
+        "Cluster 模式只统计 Cluster context 创建/关闭。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "stats",
+          "type": "table",
+          "description": "计数快照。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "统计",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nlocal s=module.call(instance,\"lua\",\"stats\")\nprint(s.created,s.idle)"
+        }
+      ],
+      "notes": [
+        "in_use 只表示当前 worker 正在使用一个连接。"
+      ]
+    },
+    {
+      "id": "redis-close",
+      "name": "module.call(instance, close)",
+      "signature": "module.call(instance,\"lua\",\"close\"): boolean",
+      "category": "生命周期",
+      "summary": "关闭实例的空闲连接/Cluster context。",
+      "description": [
+        "standalone 关闭所有 idle valkeyContext；cluster 释放 cluster context。",
+        "下一次 command 会重新建立。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "description": "总是 true。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "关闭池",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nmodule.call(instance,\"lua\",\"close\")"
+        }
+      ],
+      "notes": [
+        "不中断正在执行的 worker 命令。"
+      ]
+    },
+    {
+      "id": "redis-reply",
+      "name": "Reply 映射",
+      "signature": "string/integer/number/boolean/nil/table",
+      "category": "数据结构",
+      "summary": "Redis 回复到 Lua 的映射。",
+      "description": [
+        "simple string/bulk/verbatim/bignum → string。",
+        "integer → integer；double → number；boolean → boolean；nil → nil。",
+        "array/set → 1-based 数组；map → string key 表；push → {push=数组}。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any",
+          "description": "映射后的值。"
+        }
+      ],
+      "errors": [],
+      "examples": [
+        {
+          "title": "读取",
+          "language": "WS",
+          "code": "local instance=module.load(\"ws.redis\")\nlocal v=module.call(instance,\"lua\",\"command\",\"GET\",{\"k\"})"
+        }
+      ],
+      "notes": [
+        "嵌套错误保留为 {err=message}。",
+        "RESP3 map 只保留字符串可表示的 key。"
+      ]
+    }
+  ]
+}

@@ -24,7 +24,7 @@ WS=$(make -s print-ws-path)
 
 ## 构建与运行
 
-本机构建需要 C17/POSIX 工具链、Make、Python 3.10+ 和 `patch`。源码与测试归档已放入仓库，不在构建时下载源码，也不使用系统 Lua 或系统 liblua。双系统构建的 Linux builder 镜像首次准备可能联网拉取 Debian 基础镜像并安装系统工具；镜像准备完成后的源码构建禁用容器网络。
+本机构建需要 C17/POSIX 工具链、Make、Python 3.10+ 和 `patch`。数据库原生 module（`ws.mysql`/`ws.redis`）额外需要 MariaDB Connector/C 3.x 与 libvalkey 动态库及头文件，可用 `MARIADB_CONFIG`、`LIBVALKEY_PREFIX` 指定；这两个动态库不随 `ws` 静态链接。源码与测试归档已放入仓库，不在构建时下载源码，也不使用系统 Lua 或系统 liblua。双系统构建的 Linux builder 镜像首次准备可能联网拉取 Debian 基础镜像并安装系统工具；镜像准备完成后的源码构建禁用容器网络。
 
 原生产物按实际目标 OS/CPU 分目录：常见为 `build/macos-arm64`、`build/linux-x86_64`、`build/linux-arm64`；`aarch64` 统一为 `arm64`，`amd64` 统一为 `x86_64`。文档中的 `build/<platform>` 表示对应目录。`make -s print-platform` 返回当前本机平台，`print-build-dir`、`print-ws-path` 返回本机构建目录和 `ws` 的绝对路径；它们不列出 `make all` 的所有目标。
 
@@ -89,7 +89,7 @@ make vscode-extension
 
 `make test` 需要 Node.js 18+。首次运行前，执行 `npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund` 安装锁定的 React 页面交互测试依赖；普通构建不会隐式安装依赖或联网。编辑器调试插件测试可用 `TEST_IDE=0` 跳过，本机 socket 监控测试可用 `TEST_MONITOR=0` 跳过。
 
-每个系统的 `native` 构建生成唯一业务可执行入口 `build/<platform>/bin/ws`、独立 I/O 库 `build/<platform>/lib/libwsio.dylib`（macOS）或 `libwsio.so`（Linux），并构建 `build/<platform>/modules/c/` 与 `build/<platform>/modules/ws/` 中的具名扩展。`lualib/**/library.json` 登记的C类库仍静态链接、WS/Lua类库嵌入可执行文件，`.wd` 自动合并到SDK。Lua 已静态链接进 `ws`；部署保留 `bin/ws` 与 `lib/libwsio.*` 的相对位置，另带所需具名module动态库/构建代、业务构建代和配置，无需另带 `lua`。服务启动加载 I/O 库；`check/build/--version` 不加载该库。
+每个系统的 `native` 构建生成唯一业务可执行入口 `build/<platform>/bin/ws`、独立 I/O 库 `build/<platform>/lib/libwsio.dylib`（macOS）或 `libwsio.so`（Linux），并构建 `build/<platform>/modules/c/`（包含 `ws.mysql`、`ws.redis` 原生动态库）与 `build/<platform>/modules/ws/` 中的具名扩展。`lualib/**/library.json` 登记的C类库仍静态链接、WS/Lua类库嵌入可执行文件，`.wd` 自动合并到SDK。Lua 已静态链接进 `ws`；部署保留 `bin/ws` 与 `lib/libwsio.*` 的相对位置，另带所需具名module动态库/构建代、业务构建代和配置，无需另带 `lua`。服务启动加载 I/O 库；`check/build/--version` 不加载该库。
 
 构建与测试会按需生成内部解释器 `build/<platform>/tools/lua`，供编译器自举、热更新模型与上游测试使用，不属于业务发布文件。
 
@@ -352,7 +352,7 @@ python3 tools/build_examples.py --only network
 
 ## 应用目录与配置
 
-完整示例见 [examples/demo/runtime.ws](examples/demo/runtime.ws)。`source_root` 相对配置文件目录解释，`entry_script`相对业务构建代解释；业务源码先显式check/build，原.ws入口通过真实map定位生成实现。
+完整示例见 [examples/demo/runtime.ws](examples/demo/runtime.ws)。`source_root` 相对配置文件目录解释；若指向业务源码根且存在 `.ws-build/current`，运行时会自动使用该构建代。`entry_script` 使用原 `.ws` 身份，通过真实 map 定位生成实现。业务源码仍需先显式 check/build。
 
 ```text
 app/

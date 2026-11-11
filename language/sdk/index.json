@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "ws_version": "0.3.0-dev",
-  "digest": "64836c27c53b3cc715c7aff65b99afe3f657eebc6178a25effcdaa056acfd394",
+  "digest": "81c355ddcdfd6acc25308145294b88cf8974ddd0423ef2d76aafd5c3cf52e3d3",
   "api_count": 152,
   "catalog_digest": "10b0fe862659e66e8b2149d22a78531e8357a103e90c83c2f3a67af100f31946",
   "catalog_files": [
@@ -158,15 +158,15 @@
     },
     {
       "path": "ws/admin.wd",
-      "sha256": "754483e5907c4d7076c2700e48d0b83401350267c29eda6b1ef23720fa36d682"
+      "sha256": "26477967fc2a4a25c2e9a553182ab30a31e68111b6f9966b93edf6d0461ea606"
     },
     {
       "path": "ws/bytebuf.wd",
-      "sha256": "f80d4dafc1038d8a772c0bcce938206e5dae89b9a26fc48d87cfc919ec3b1dfc"
+      "sha256": "29ae2c6308c5fca9e37452ed734ddb264a5207ac843d68465d069f0bbed438b3"
     },
     {
       "path": "ws/conf.wd",
-      "sha256": "8fad8c84f297452b521c4abe91869549c8d0f6edb53c7dfc33f360739bba7077"
+      "sha256": "6c4301f40b6436f989584a5cc1d3aff6db3a4c2634c9d3714753dc544ffe5e5e"
     },
     {
       "path": "ws/http.wd",
@@ -174,31 +174,31 @@
     },
     {
       "path": "ws/log.wd",
-      "sha256": "49d04ca1c5f201bffc2aef00f3714a2b5b0568b1c15b3b416d9443cc3c49cca8"
+      "sha256": "8c4e16528f5d8a6650e3e7af5c3bc41aef75efe7e5f502b032d2169b17ed2038"
     },
     {
       "path": "ws/module.wd",
-      "sha256": "dee08ce7a9cc435d78425005a0c4f8cfbb08b9c2d4b3a8a37fa22dc22ee67eb9"
+      "sha256": "ddbc5d33d5d293d29f9fd779e7c9ceb205b18088e2dfd5031eab4c346ffc7a63"
     },
     {
       "path": "ws/net.wd",
-      "sha256": "b8997cdd3477240a86c1dd6034c0db817848821ac07ac6ef378324de1cb2ad80"
+      "sha256": "358b937b91d2cdf3573daad324a7245d536736bc7fd038b6e529fbc27b0ed7bc"
     },
     {
       "path": "ws/shared.wd",
-      "sha256": "603ba72ec7677c9bd48a9b8230e147866568bb162aca3ec6801d4e06822e3db8"
+      "sha256": "3df25033ad3155ee766470d6910323a72168ae7f7d74bf40e1a145405813ae56"
     },
     {
       "path": "ws/test.wd",
-      "sha256": "5e6aac87a292be9d545402b79791eca00884aaef11435a3102165284d1e6a949"
+      "sha256": "25d593d33d022292a87b5099794a5d79016f1298cf8c2ee82594c1d5d68bd6f7"
     },
     {
       "path": "ws/types.wd",
-      "sha256": "70e6aaea63de7b3dd3a56a4fcb95ffdccb9f522a76dd40725c69ec012f440413"
+      "sha256": "e3a05bb6c327c85f12b81905f83debe12ad10305afbb024c8b9412f4f0d51430"
     },
     {
       "path": "ws/wcp.wd",
-      "sha256": "c5164c75245d25675b0aa68414816b323abb736d7c869b71d12f240d46589bb1"
+      "sha256": "10fc78574dd5ea735ecf621064ca05bb8beaf0058b24ddb1c6ecfeb3f88dcc90"
     }
   ],
   "modules": [
@@ -3830,7 +3830,7 @@
       "name": "module.caller",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 380,
+      "line": 381,
       "signature": "module.caller() -> info",
       "declaration": "function(): T.WsModuleCaller | nil",
       "summary": "取得当前 RPC 的真实来源名称和 VM 世代。",
@@ -3906,7 +3906,7 @@
       "name": "module.load",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 364,
+      "line": 365,
       "signature": "module.load(name[, options]) -> instance_name",
       "declaration": "function(name: string, options?: T.WsModuleLoadOptions | nil): string",
       "summary": "按目录按需加载C或WS框架module，并等待初始化完成。",
@@ -3915,10 +3915,11 @@
         "可yield，只允许managed Task；源码加载/prepare、普通coroutine、测试predicate/micro或关闭期间拒绝。循环初始化依赖应报告错误，不无限相互等待。",
         "单例重复load等待同一实例READY；多例无id创建新实例，有id时复用该精确实例。已READY实例不会因重复load重新初始化。",
         "已有多例定义时，省略instance_mode沿用multiple，省略id仍创建新实例；不会隐式切回单例。",
-        "ws.telnet_debug、ws.http_debug、ws.http_server是保留系统module，来自固定可信部署目录。前两者是管理module，自动取得ws.admin；ws.http_server仅为普通MQ适配module，无管理权限。ws.http是当前VM内的基础组件，无需module.load。",
-        "内置ws.telnet_debug/ws.http_debug固定singleton，ws.http_server固定multiple；省略模式沿用catalog值。CLI --mod默认参数且重复别名去重；应用module.load多例无id则每次创建新实例。",
+        "ws.telnet_debug、ws.http_debug、ws.http_server、ws.mysql、ws.redis是保留系统module，来自固定可信部署目录。前两者是管理module，自动取得ws.admin；ws.http_server仅为普通MQ适配module，无管理权限；ws.mysql/ws.redis是普通原生module，无管理权限。ws.http是当前VM内的基础组件，无需module.load。",
+        "内置ws.telnet_debug/ws.http_debug固定singleton，ws.http_server/ws.mysql/ws.redis固定multiple；省略模式沿用catalog值。CLI --mod默认参数且重复别名去重；应用module.load多例无id则每次创建新实例。",
         "首次/新实例load仍只读取已发布入口，不因restart_sources自动编译；后续显式module.restart与auto_restart才按可信重启来源准备新候选。每个实例实际args由框架保留，重启不改用另一实例或定义当前参数。",
-        "module.load也接受真实系统catalog的短别名telnet_debug、http_debug、http_server，在定义/实例查找前原子归一为ws.telnet_debug、ws.http_debug、ws.http_server；随后仍核对固定可信来源和catalog模式，短名不是业务搜索根或授权绕过。未知短业务名仍INVALID_EXTENSION_NAME，普通目录module继续用c./ws.前缀。"
+        "module.load也接受真实系统catalog的短别名telnet_debug、http_debug、http_server、mysql、redis，在定义/实例查找前原子归一为对应的ws.全名；随后仍核对固定可信来源和catalog模式，短名不是业务搜索根或授权绕过。未知短业务名仍INVALID_EXTENSION_NAME，普通目录module继续用c./ws.前缀。",
+        "系统原生module ws.mysql/ws.redis 通过 args.section 选择 ws.conf 段名，默认分别为 mysql/redis；多实例可各自读取不同段，section 只在 init 时生效。"
       ],
       "entry": "module-load",
       "member": "load",
@@ -3931,7 +3932,7 @@
       "name": "module.now_ms",
       "module": "ws.module",
       "path": "ws/module.wd",
-      "line": 371,
+      "line": 372,
       "signature": "module.now_ms() -> milliseconds",
       "declaration": "function(): integer",
       "summary": "读取框架单调时钟的毫秒值。",

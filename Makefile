@@ -368,12 +368,16 @@ $(BUILD)/tests/test_admin_compiler: tests/test_admin_compiler.c $(BUILD)/obj/com
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
 
-.PHONY: test-lualib test-admin
-test-lualib: $(BUILD)/bin/ws $(BUILD)/tools/lua $(BUILD)/tests/test_lualib
+.PHONY: test-lualib test-admin test-db
+test-db: $(BUILD)/bin/ws framework-modules
+	$(PYTHON) tests/test_db_native.py --binary $(BUILD)/bin/ws --build $(BUILD)
+
+test-lualib: $(BUILD)/bin/ws $(BUILD)/tools/lua $(BUILD)/tests/test_lualib framework-modules
 	$(BUILD)/tests/test_lualib
 	$(PYTHON) tests/test_lualib_build.py
 	$(PYTHON) tests/test_lualib_sdk.py
 	CC='$(CC)' AR='$(AR)' CFLAGS='$(CFLAGS)' CPPFLAGS='$(CPPFLAGS)' LDFLAGS='$(LDFLAGS)' $(PYTHON) tests/test_lualib.py --binary $(BUILD)/bin/ws --build $(BUILD)
+	$(PYTHON) tests/test_db_native.py --binary $(BUILD)/bin/ws --build $(BUILD)
 
 test-admin: $(BUILD)/bin/ws framework-modules $(BUILD)/tests/test_runtime_faults
 	$(PYTHON) tests/test_admin_runtime.py --binary $(BUILD)/bin/ws --fault-driver $(BUILD)/tests/test_runtime_faults

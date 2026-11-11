@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """Build/check the offline WS API reference using only Python's standard library."""
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ GROUPS = OrderedDict((
     ("libs", {
         "title": "基础类库（VM 内 require）",
         "hint": "在调用者自己的 VM 中直接执行；不创建独立实例、MQ 或监督生命周期。",
-        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp"),
+        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp", "mysql", "redis"),
     }),
     ("modules", {
         "title": "系统 module（module.load 具名实例）",

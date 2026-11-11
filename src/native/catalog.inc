@@ -90,13 +90,15 @@ static void native_resolve_config_library(lua_State *L, Runtime *rt,
 typedef struct SystemBuiltin {
     const char *alias, *name, *directory;
     enum SystemRole role;
-    bool multiple;
+    bool multiple, native;
 } SystemBuiltin;
 
 static const SystemBuiltin system_builtins[] = {
-    {"telnet_debug", "ws.telnet_debug", "telnet_debug", SYSTEM_TELNET_DEBUG, false},
-    {"http_server", "ws.http_server", "http_server", SYSTEM_HTTP_SERVER, true},
-    {"http_debug", "ws.http_debug", "http_debug", SYSTEM_HTTP_DEBUG, false}
+    {"telnet_debug", "ws.telnet_debug", "telnet_debug", SYSTEM_TELNET_DEBUG, false, false},
+    {"http_server", "ws.http_server", "http_server", SYSTEM_HTTP_SERVER, true, false},
+    {"http_debug", "ws.http_debug", "http_debug", SYSTEM_HTTP_DEBUG, false, false},
+    {"mysql", "ws.mysql", "mysql", SYSTEM_MYSQL, true, true},
+    {"redis", "ws.redis", "redis", SYSTEM_REDIS, true, true}
 };
 
 static const SystemBuiltin *system_builtin(const char *name) {
@@ -133,18 +135,43 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
     }
     char root[PATH_MAX], folder[PATH_MAX], resolved[PATH_MAX], entry[PATH_MAX];
     int length;
-    if (!realpath(rt->system_ws_root, root) ||
-        (length = snprintf(folder, sizeof folder, "%s/%s", root, builtin->directory)) < 0 ||
-        length >= (int)sizeof folder || !realpath(folder, resolved) || !native_below(root, resolved) ||
-        (length = snprintf(folder, sizeof folder, "%s/current", resolved)) < 0 ||
-        length >= (int)sizeof folder || !realpath(folder, entry) || !native_below(resolved, entry)) {
+    /* WS builtins are captured from the trusted deployment source; native
+     * builtins come from the executable-relative C module catalog. */
+    const char *catalog_root =
+        builtin->native ? rt->module_c_root : rt->system_ws_root;
+    if (!realpath(catalog_root, root) ||
+        (length = snprintf(folder, sizeof folder, "%s/%s", root,
+                           builtin->directory)) < 0 ||
+        length >= (int)sizeof folder || !realpath(folder, resolved) ||
+        !native_below(root, resolved)) {
         snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s", builtin->name);
         return NULL;
     }
     struct stat status;
-    if (stat(entry, &status) || !S_ISDIR(status.st_mode)) {
-        snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s", builtin->name);
-        return NULL;
+    if (builtin->native) {
+#ifdef __APPLE__
+        const char *suffix = "module.dylib";
+#else
+        const char *suffix = "module.so";
+#endif
+        if ((length = snprintf(entry, sizeof entry, "%s/%s", resolved, suffix)) <
+                0 ||
+            length >= (int)sizeof entry || !native_below(root, entry) ||
+            !native_regular(entry)) {
+            snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s",
+                     builtin->name);
+            return NULL;
+        }
+    } else {
+        if ((length = snprintf(folder, sizeof folder, "%s/current", resolved)) <
+                0 ||
+            length >= (int)sizeof folder || !realpath(folder, entry) ||
+            !native_below(resolved, entry) ||
+            stat(entry, &status) || !S_ISDIR(status.st_mode)) {
+            snprintf(error, error_cap, "SYSTEM_MODULE_NOT_BUILT: %s",
+                     builtin->name);
+            return NULL;
+        }
     }
     Definition *d = calloc(1, sizeof *d);
     if (d) {
@@ -152,15 +179,29 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
         d->startup = strdup("init");
         d->dispatch = strdup("dispatch");
         d->shutdown = strdup(shutdown_export);
-        d->source_root = strdup(entry);
-        d->source_locator = strdup(builtin->directory);
-        d->source_boundary = strdup(rt->system_ws_root);
-        d->entry = strdup("main.ws");
+        if (builtin->native) {
+            d->native_library = strdup(entry);
+            /* Native actors only need a loader for builtins/diagnostics; root
+             * it at the trusted library directory instead of the business
+             * source root or the config directory. */
+            d->source_root = strdup(resolved);
+        } else {
+            d->source_root = strdup(entry);
+            d->source_locator = strdup(builtin->directory);
+            d->source_boundary = strdup(rt->system_ws_root);
+            d->entry = strdup("main.ws");
+        }
     }
-    if (!d || !d->name || !d->startup || !d->dispatch || !d->shutdown || !d->source_root || !d->source_locator || !d->source_boundary || !d->entry ||
-        !payload_copy(&d->startup_args, arguments)) {
+    bool valid = d && d->name && d->startup && d->dispatch && d->shutdown;
+    if (valid && builtin->native)
+        valid = d->native_library && (rt->source_root[0] || d->source_root);
+    else if (valid)
+        valid = d->source_root && d->source_locator && d->source_boundary &&
+                d->entry;
+    if (!valid || !payload_copy(&d->startup_args, arguments)) {
         if (d) {
             free(d->name); free(d->startup); free(d->dispatch); free(d->shutdown);
+            free(d->native_library);
             free(d->source_root); free(d->entry); free(d->source_locator); free(d->source_boundary);
             ws_payload_clear(&d->startup_args);
             free(d);
@@ -182,6 +223,12 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
         d->mq_bytes = 16 * 1024 * 1024;
         d->max_active = 128;
         d->max_payload = 2 * 1024 * 1024;
+    } else if (builtin->role == SYSTEM_MYSQL || builtin->role == SYSTEM_REDIS) {
+        /* Query/command results travel through the module MQ; the default
+         * 64 KiB payload would reject normal result sets. */
+        d->mq_bytes = 16 * 1024 * 1024;
+        d->max_active = 128;
+        d->max_payload = 8 * 1024 * 1024;
     }
     d->next_number = 1;
     d->restart_delay = 20;
@@ -192,7 +239,7 @@ static Definition *system_definition(Runtime *rt, const SystemBuiltin *builtin,
     return d;
 }
 
-static void system_prepare_startup(lua_State *L, Runtime *rt) {
+static void system_prepare_startup(lua_State *L, Runtime *rt, int config) {
     for (size_t i = 0; i < rt->options.startup_module_count; ++i) {
         const SystemBuiltin *builtin = system_builtin(rt->options.startup_modules[i]);
         Definition *d = find_definition(rt, builtin->name);
@@ -210,6 +257,41 @@ static void system_prepare_startup(lua_State *L, Runtime *rt) {
         if (d->system_role != builtin->role) luaL_error(L, "MODULE_NAME_CONFLICT");
         d->startup_required = true;
     }
+    /* Config start entries may name a system builtin directly. Materialize the
+     * trusted definition here, before the generic start loop resolves names;
+     * otherwise start would only accept explicitly declared definitions. */
+    lua_getfield(L, config, "start");
+    if (lua_istable(L, -1)) {
+        lua_Integer count = (lua_Integer)lua_rawlen(L, -1);
+        for (lua_Integer i = 1; i <= count; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, "name");
+                const char *name = lua_type(L, -1) == LUA_TSTRING
+                                       ? lua_tostring(L, -1)
+                                       : NULL;
+                const SystemBuiltin *builtin = system_builtin(name);
+                if (builtin && !find_definition(rt, builtin->name)) {
+                    lua_newtable(L);
+                    WsPayload arguments = {0};
+                    char error[512];
+                    int encoded = ws_payload_encode(L, -1, 1, 65536,
+                                                    &arguments, error,
+                                                    sizeof error);
+                    lua_pop(L, 1);
+                    if (!encoded) luaL_error(L, "%s", error);
+                    Definition *d = system_definition(
+                        rt, builtin, &arguments, false, "shutdown", 5000,
+                        error, sizeof error);
+                    ws_payload_clear(&arguments);
+                    if (!d) luaL_error(L, "%s", error);
+                }
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
 }
 
 static void system_start_modules(lua_State *L, Runtime *rt) {
@@ -307,6 +389,9 @@ static int api_load_impl(lua_State *L) {
     const SystemBuiltin *builtin = system_builtin(requested);
     const char *name = builtin ? builtin->name : requested;
     bool is_c = !strncmp(name, "c.", 2), is_ws = !strncmp(name, "ws.", 3);
+    /* System native modules keep their canonical ws.* identity even though
+     * their implementation is a C library. */
+    bool is_native = is_c || (builtin && builtin->native);
     const char *base = name + (is_c ? 2 : is_ws ? 3 : 0);
     if ((!is_c && !is_ws) || !*base || *base == '.' ||
         !valid_definition_name(base))
@@ -381,7 +466,7 @@ static int api_load_impl(lua_State *L) {
     if (d) {
         if (builtin && d->system_role != builtin->role)
             return luaL_error(L, "MODULE_NAME_CONFLICT");
-        if (!!d->native_library != is_c)
+        if (!!d->native_library != is_native)
             return luaL_error(L, "MODULE_NAME_CONFLICT");
         if (mode_given && multiple != d->multiple)
             return luaL_error(L, "MODULE_MODE_CONFLICT");
@@ -473,10 +558,9 @@ static int api_load_impl(lua_State *L) {
         d->shutdown_timeout=shutdown_timeout;
         if (is_c) {
             d->native_library = strdup(entry);
-            /* A system-only Runtime has no business capture. Native catalog
-             * actors still need a loader for builtins/diagnostics, rooted at
-             * their trusted library directory rather than the caller's cwd. */
-            if (!caller->rt->source_root[0]) d->source_root = strdup(resolved);
+            /* Native actors only need a loader for builtins/diagnostics; root
+             * it at the trusted library directory, never the caller's cwd. */
+            d->source_root = strdup(resolved);
         } else {
             d->source_root = strdup(entry);
             d->source_locator = strdup(base);

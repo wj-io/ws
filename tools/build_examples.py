@@ -10,7 +10,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ("config", "debugging", "demo", "generation", "log_controls", "logging", "monitoring",
             "test_loading", "testing", "ws_language", "network", "wcp", "native_module", "lualib", "telnet_debug",
-            "http_server", "http_debug")
+            "http_server", "http_debug", "mysql", "redis")
+NATIVE_EXAMPLES = {"mysql", "redis"}
 TEST_EXAMPLES = {"test_loading", "testing"}
 
 
@@ -21,8 +22,12 @@ def build(binary: Path, names: list[str]):
         # checked normally: selecting an entry never bypasses loader policy.
         entries = sorted(path.relative_to(source).as_posix() for path in source.rglob("*.ws")
                          if not path.name.endswith((".test.ws", ".gen.ws", "_test.ws")))
-        commands = [[str(binary), "build", "--project", str(source), "--out",
-                     str(ROOT / "build/examples" / name), *entries]]
+        output = None if name in NATIVE_EXAMPLES else ROOT / "build/examples" / name
+        command = [str(binary), "build", "--project", str(source)]
+        if output is not None:
+            command += ["--out", str(output)]
+        command += entries
+        commands = [command]
         if name in TEST_EXAMPLES:
             commands.append([str(binary), "build", "--test", "--project", str(source),
                              "--out", str(ROOT / "build/examples" / (name + "-test"))])

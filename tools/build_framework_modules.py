@@ -71,8 +71,90 @@ def compile_counter(build: Path) -> Path:
     return output
 
 
+
+def _shared_flags():
+    if sys.platform == "darwin":
+        return ".dylib", ["-dynamiclib"]
+    if sys.platform.startswith("linux"):
+        return ".so", ["-shared", "-Wl,-z,defs"]
+    raise ValueError("framework native modules currently support macOS and Linux")
+
+
+def _run_output(command):
+    return subprocess.run(command, capture_output=True, text=True, check=True, timeout=30).stdout.split()
+
+
+def _mariadb_flags(root):
+    config = os.environ.get("MARIADB_CONFIG", "")
+    if not config:
+        candidate = Path("/opt/homebrew/opt/mariadb-connector-c/bin/mariadb_config")
+        if candidate.is_file():
+            config = str(candidate)
+        else:
+            config = "mariadb_config"
+    try:
+        include_flags = _run_output([config, "--include"])
+        libraries = _run_output([config, "--libs"])
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("mariadb_config is required; install MariaDB Connector/C or set MARIADB_CONFIG")
+    includes = [flag[2:] for flag in include_flags if flag.startswith("-I")]
+    libdirs = [flag[2:] for flag in libraries if flag.startswith("-L")]
+    libs = [flag for flag in libraries if flag.startswith("-l")]
+    return includes, libdirs, libs
+
+
+def _libvalkey_flags(root):
+    prefix = os.environ.get("LIBVALKEY_PREFIX", "")
+    candidates = [prefix] if prefix else ["/opt/homebrew/opt/libvalkey", "/usr/local/opt/libvalkey", "/usr/local"]
+    for candidate in candidates:
+        base = Path(candidate)
+        if (base / "include/valkey/valkey.h").is_file() and ((base / "lib/libvalkey.dylib").exists() or (base / "lib/libvalkey.so").exists()):
+            return [str(base / "include")], [str(base / "lib")], ["-lvalkey"]
+    raise ValueError("libvalkey headers/library are required; install libvalkey or set LIBVALKEY_PREFIX")
+
+
+def _compile_native(name, source, build, includes, libdirs, libraries):
+    suffix, shared = _shared_flags()
+    output = build / "modules/c" / name / ("module" + suffix)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    flags = shlex.split(os.environ.get("CFLAGS", "-O2 -g"))
+    cppflags = shlex.split(os.environ.get("CPPFLAGS", ""))
+    ldflags = shlex.split(os.environ.get("LDFLAGS", ""))
+    if sys.platform == "darwin":
+        ldflags += ["-Wl,-install_name,@rpath/ws-" + name + ".dylib"]
+    command = [*cc, "-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fPIC",
+               "-fvisibility=hidden", "-pthread", *cppflags, *flags, *shared, "-I", str(ROOT / "src"),
+               *[f"-I{path}" for path in includes],
+               str(ROOT / source), *[f"-L{path}" for path in libdirs], *libraries, *ldflags,
+               *[f"-Wl,-rpath,{path}" for path in libdirs], "-o"]
+    recipe = hashlib.sha256(json.dumps({"command": command, "source": (ROOT / source).read_text(),
+        "sdk": (ROOT / "src/native/ws_native.h").read_text()}, sort_keys=True).encode()).hexdigest()
+    stamp = output.parent / ".module-build.json"
+    if stamp.is_file() and output.is_file():
+        try:
+            if json.loads(stamp.read_text()) == {"recipe": recipe, "sha256": hashlib.sha256(output.read_bytes()).hexdigest()}:
+                return output
+        except (ValueError, OSError):
+            pass
+    descriptor, temporary_name = tempfile.mkstemp(prefix=".module-", suffix=suffix, dir=output.parent)
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        subprocess.run([*command, str(temporary)], cwd=ROOT, check=True, timeout=120)
+        os.replace(temporary, output)
+        stamp.write_text(json.dumps({"recipe": recipe, "sha256": hashlib.sha256(output.read_bytes()).hexdigest()}) + "\n")
+    finally:
+        temporary.unlink(missing_ok=True)
+    return output
+
+
 def build(binary: Path, build_root: Path, initialize_contracts: bool = False) -> None:
     library = compile_counter(build_root)
+    includes, libdirs, libraries = _mariadb_flags(ROOT)
+    _compile_native("mysql", "modules/c/mysql/module.c", build_root, includes, libdirs, libraries)
+    includes, libdirs, libraries = _libvalkey_flags(ROOT)
+    _compile_native("redis", "modules/c/redis/module.c", build_root, includes, libdirs, libraries)
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
     exporter = hashlib.sha256(binary.read_bytes()).hexdigest()[:16]
     exported = build_root / "native-contracts" / (digest + "-" + exporter)
@@ -119,7 +201,7 @@ def main() -> int:
         build(binary, build_root, args.initialize_contracts)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"framework module build failed: {error}\n")
-    print("Framework modules ready: c.counter, ws.counter, ws.telnet_debug, ws.http_server and ws.http_debug; authored contracts verified")
+    print("Framework modules ready: c.counter, ws.mysql, ws.redis, ws.counter, ws.telnet_debug, ws.http_server and ws.http_debug; authored contracts verified")
     return 0
 
 
