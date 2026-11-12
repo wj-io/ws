@@ -183,3 +183,30 @@ test('script failure and uncertain transport results are retained individually w
   assert.ok(messages.some(message=>message.includes('结果未知') && message.includes('已有副作用不会撤销')));
   assert.ok(!JSON.stringify(ui.logs).includes('script-source-secret'));
 });
+
+test('business tools use a generation snapshot, explicit execution and persistent error dialog',async t=>{
+  const provider={instance:'app',incarnation:17,tools:[{name:'cache',title:'缓存工具',commands:[{name:'stats',summary:'缓存统计',params:[],mutating:false},{name:'evict',summary:'清缓存',mutating:true,params:[{name:'key',type:'string',required:true}]}],page:{sections:[{type:'metrics',command:'stats'}]}}]};
+  const ui=await mount(t,(path,body)=>{
+    if(path==='/tools')return ok({providers:[provider]});
+    if(path==='/tools/call'){
+      if(body.command==='stats')return ok({data:{entries:12}});
+      return failed('ADMIN_INSTANCE_CHANGED','实例已换代',409,false);
+    }
+  });
+  await ui.click(ui.nav('业务工具'));
+  assert.match(ui.host.textContent,/VM #17/);
+  assert.equal(ui.requests.filter(r=>r.path==='/tools/call').length,0);
+  const forms=[...ui.host.querySelectorAll('.tool-command form')];
+  await ui.submit(forms[0]);
+  assert.match(ui.host.querySelector('.tool-metrics').textContent,/entries12/);
+  const request=ui.requests.find(r=>r.path==='/tools/call');
+  assert.deepEqual(request.body,{instance:'app',expected_incarnation:17,tool:'cache',command:'stats',args:{},confirmed:false});
+  assert.ok(forms[1].querySelector('button').disabled);
+  await ui.change(forms[1].querySelector('input:not([type=checkbox])'),'hello');
+  await ui.click(forms[1].querySelector('[type=checkbox]'));
+  await ui.submit(forms[1]);
+  assert.match(ui.dialog().textContent,/ADMIN_INSTANCE_CHANGED/);
+  assert.equal(ui.requests.filter(r=>r.path==='/tools/call').length,2);
+  await ui.tick();
+  assert.ok(ui.dialog(),'poll success must not clear tool failure');
+});

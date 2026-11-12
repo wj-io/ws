@@ -33,7 +33,7 @@ GROUPS = OrderedDict((
     ("libs", {
         "title": "基础类库（VM 内 require）",
         "hint": "在调用者自己的 VM 中直接执行；不创建独立实例、MQ 或监督生命周期。",
-        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp"),
+        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp", "debug"),
     }),
     ("modules", {
         "title": "系统 module（module.load 具名实例）",
@@ -146,6 +146,8 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     logger = (ROOT / "src/log/log.c").read_text() + "\n" + (ROOT / "src/log/log_controls.inc").read_text()
     expected = {"module." + n for n in registered_names(runtime, "methods")}
     expected.update("log." + n for n in registered_names(logger, "methods"))
+    debug = (ROOT / "src/diagnostics/debug_tools.inc").read_text()
+    expected.update("debug." + n for n in registered_names(debug, "debug_methods"))
     network = (ROOT / "src/net/runtime_adapter.inc").read_text()
     expected.update("net." + n for n in registered_names(network, "net_methods"))
     wcp = (ROOT / "src/wcp/runtime_adapter.inc").read_text()

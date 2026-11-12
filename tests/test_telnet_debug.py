@@ -45,7 +45,10 @@ class Terminal:
         self.socket.close()
 
     def until(self, prompt=b"ws> "):
-        while prompt not in self.buffer:
+        while True:
+            # A line redraw repeats the prompt; it is not command completion.
+            self.buffer=self.buffer.replace(b"\r\x1b[2K"+prompt,b"\r\x1b[2K")
+            if prompt in self.buffer:break
             data = self.socket.recv(4096)
             if not data:
                 raise EOFError(self.buffer.decode(errors="replace"))
@@ -432,8 +435,12 @@ end}
         self.assertIn("READY", client.until())
         client.socket.sendall(b"stats status\r\x00")
         client.socket.settimeout(0.05)
-        with self.assertRaises(socket.timeout):
-            client.socket.recv(1)
+        pending=b""
+        try:
+            while True:pending+=client.socket.recv(4096)
+        except socket.timeout:pass
+        self.assertNotIn(b"ws> ",pending)
+        self.assertNotIn(b"false",pending)
         client.socket.settimeout(8)
         client.socket.sendall(b"\n")
         self.assertIn("false", client.until())
@@ -475,6 +482,68 @@ end}
         while client.socket.recv(4096):
             pass
         self.assertEqual(self.process.wait(timeout=5), 0, "".join(self.output))
+
+
+    def test_debug_tools_share_http_and_terminal_callbacks(self):
+        self.start()
+        client=self.connect()
+        source='local t=require("ws.debug"); local calls:integer=0; t.register({name="cache",commands={{name="stats",handler=function(args:table):table calls=calls+1;return {calls=calls} end},{name="drop",mutating=true,params={{name="key",type="string",required=true}},handler=function(args:table):table return args end}}}); return true'
+        self.assertIn('true',client.command('exec app -- '+source))
+        self.assertIn('cache',client.command('tools app'))
+        self.assertIn('"calls":1',client.command('tool app cache stats'))
+        self.assertIn('DEBUG_CONFIRM_REQUIRED',client.command('tool app cache drop --key hello'))
+        self.assertIn('"key":"hello world"',client.command('tool app cache drop --key "hello world" --confirm'))
+        output=client.command('exec app -- local m=require("ws.module"); local name=m.load("ws.http_debug",{args={port=0}}); local s=m.call(name,"lua","status") as {string:any}; print("HTTP_PORT="..tostring(s.port))')
+        port=int(re.search(r'HTTP_PORT=(\d+)',output).group(1))
+        import http.client
+        connection=http.client.HTTPConnection('127.0.0.1',port,timeout=5)
+        try:
+            connection.request('GET','/api/v1/tools',headers={'X-WS-Debug-Request':'1'})
+            response=connection.getresponse();payload=json.loads(response.read())
+            self.assertEqual(response.status,200,payload)
+            provider=next(p for p in payload['data']['providers'] if p['instance']=='app')
+        finally:connection.close()
+        body={'instance':'app','expected_incarnation':provider['incarnation'],'tool':'cache','command':'stats','args':{}}
+        connection=http.client.HTTPConnection('127.0.0.1',port,timeout=5)
+        try:
+            connection.request('POST','/api/v1/tools/call',json.dumps(body),headers={'X-WS-Debug-Request':'1','Content-Type':'application/json'})
+            response=connection.getresponse();payload=json.loads(response.read())
+            self.assertEqual(response.status,200,payload)
+            self.assertEqual(payload['data']['data']['calls'],2)
+        finally:connection.close()
+
+    def test_history_arrows_draft_editing_and_sensitive_source_exclusion(self):
+        self.start()
+        client=self.connect()
+        def receive(terminal=client):
+            terminal.socket.settimeout(.08)
+            output=terminal.buffer;terminal.buffer=b""
+            try:
+                while True:output+=terminal.socket.recv(4096)
+            except socket.timeout:pass
+            finally:terminal.socket.settimeout(8)
+            return output.decode(errors='replace')
+        client.command('status app')
+        client.command('list')
+        client.socket.sendall(b'\x1b[');client.socket.sendall(b'A\r\n')
+        self.assertIn('READY',receive())
+        client.socket.sendall(b'\x1bOA\x1bOA\r\n')
+        self.assertIn('app state=READY',receive())
+        # Draft survives visiting history and returning to its end.
+        client.socket.sendall(b'stats status\x1b[A\x1b[B\r\n')
+        self.assertIn('false',receive())
+        client.command('history clear')
+        client.command('exec app -- return "SECRET_SCRIPT"')
+        client.socket.sendall(b'\x1b[A\r\n')
+        self.assertNotIn('SECRET_SCRIPT',receive())
+        client.command('exec app',prompt=b'...> ')
+        client.command('return "SECRET_MULTILINE"',prompt=b'...> ')
+        client.command('.end')
+        client.socket.sendall(b'\x1b[A\r\n')
+        self.assertNotIn('SECRET_MULTILINE',receive())
+        other=self.connect()
+        other.socket.sendall(b'\x1b[A\r\n')
+        self.assertNotIn('SECRET',receive(other))
 
 
 if __name__ == "__main__":

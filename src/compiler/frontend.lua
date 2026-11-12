@@ -392,7 +392,7 @@ function M.compile(input)
       end
    end
    local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true,
-      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.wcp"] = true, ["ws.admin"] = true, ["ws.test"] = mode == "test" }
+      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.wcp"] = true, ["ws.admin"] = true, ["ws.debug"] = true, ["ws.test"] = mode == "test" }
    -- Only the immutable build catalog can grant SDK declarations value-import
    -- authority. A project .wd remains type-only even with a matching name.
    local library_profiles = {}

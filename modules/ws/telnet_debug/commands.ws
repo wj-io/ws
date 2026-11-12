@@ -1,6 +1,27 @@
 local module = require("ws.module")
 local admin = require("ws.admin")
 local conf = require("ws.conf")
+local tools = require("ws.debug")
+local json = require("json")
+local log = require("ws.log")
+local tool_failures: integer
+local tool_log_at: integer = -1000
+
+---Reject invalid terminal tool input without logging parameter text.
+---@param code string Fixed validation category supplied only by this parser.
+local function tool_reject(code: string)
+   if tool_failures<math.maxinteger then tool_failures=tool_failures+1 end
+   local now=module.now_ms()
+   if now-tool_log_at>=1000 then
+      tool_log_at=now
+      local delivered,accepted=pcall(log.error,"ws.debug","event","operation_failed",
+         "operation","telnet.tool","code",code,"failures",tool_failures)
+      if not delivered or accepted == nil then
+         pcall(function() io.stderr:write("[ws.debug] terminal tool validation failed\n") end)
+      end
+   end
+   error(code)
+end
 local type T = require("ws.types")
 local type P = require("types")
 
@@ -36,10 +57,64 @@ local function words(text: string): {string}
       if problem then error(problem) end
       if not (value is string) then break end
       result[#result + 1] = value
-      if #result > 16 then error("too many arguments") end
+      if #result > 64 then error("too many arguments") end
       index = next_index
    end
    return result
+end
+
+---Invoke a shared business tool using the displayed instance generation.
+---@param arguments {string} Parsed command words, never evaluated as source.
+---@return string output Bounded result or validation error for this session.
+local function tool_command(arguments: {string}, maximum: integer): string
+   if #arguments < 4 then tool_reject("DEBUG_TOOL_USAGE") end
+   local rows=tools.list(arguments[2])
+   if #rows ~= 1 then tool_reject("DEBUG_PROVIDER_NOT_READY") end
+   local provider=rows[1] as {string:any}
+   local selected: {string:any} | nil = nil
+   for _, raw in ipairs(provider.tools as {table}) do
+      local item=raw as {string:any}
+      if item.name == arguments[3] then
+         for _, command in ipairs(item.commands as {table}) do
+            local entry=command as {string:any}
+            if entry.name == arguments[4] then selected=entry end
+         end
+      end
+   end
+   if not selected then tool_reject("DEBUG_COMMAND_NOT_FOUND") end
+   local schema: {string:string} = {}
+   for _, raw in ipairs((selected as {string:any}).params as {table}) do
+      local parameter=raw as {string:any}
+      schema[parameter.name as string]=parameter.type as string
+   end
+   local values: {string:any} = {}
+   local confirmed: boolean
+   local index: integer = 5
+   while index<=#arguments do
+      local key=arguments[index]
+      if key == "--confirm" then confirmed=true;index=index+1
+      else
+         key=key:match("^%-%-(.+)$") or ""
+         local kind=schema[key]
+         if not kind or index==#arguments or values[key] ~= nil then tool_reject("DEBUG_ARGUMENT_UNKNOWN_OR_MISSING") end
+         local value=arguments[index+1]
+         if kind == "string" then values[key]=value
+         elseif kind == "boolean" then
+            if value ~= "true" and value ~= "false" then tool_reject("DEBUG_ARGUMENT_TYPE") end
+            values[key]=value == "true"
+         else
+            local number=tonumber(value)
+            if not number then tool_reject("DEBUG_ARGUMENT_TYPE") end
+            values[key]=number
+         end
+         index=index+2
+      end
+   end
+   local result=tools.call(arguments[2],arguments[3],arguments[4],values,
+      {expected_incarnation=provider.incarnation,confirmed=confirmed,max_output_bytes=maximum})
+   if not result.ok then return "ERROR " .. (result.error or "DEBUG_FAILED") .. "\n" end
+   if result.data == nil then return "null\n" end
+   return json.encode(result.data) .. "\n"
 end
 
 local function arity(arguments: {string}, minimum: integer, maximum: integer, usage: string)
@@ -314,6 +389,12 @@ level/enable 省略 NAME 控制全局；NAME 为引号空串时只控制默认�
 FILE 相对可信运行配置目录解析，也允许绝对路径；与 execfile 的脚本根不同，不执行配置代码。
 示例：log level warn；log level debug "audit"；log level warn ""；log mute 60000 "audit"；log configure conf/log.yaml。
 操作作用于整个进程；失败保留原有效配置，不会因为查询帮助执行任何日志操作。]]},
+   {name="tools",syntax="tools [INSTANCE]",summary="列出业务工具、参数及实例世代。",public=false,
+      details="通过 ws.debug 统一注册；无需业务模块分别实现终端与网页。示例：tools app。"},
+   {name="tool",syntax="tool INSTANCE TOOL COMMAND [--key VALUE] [--confirm]",summary="执行已注册的业务工具。",public=false,
+      details="参数按注册类型检查，boolean写true/false；有副作用命令需要--confirm。不自动重试。示例：tool app cache stats。"},
+   {name="history",syntax="history clear",summary="清除当前连接的命令历史。",public=false,
+      details="上下键浏览本连接最近100条/64KiB命令；auth与exec源码不记录，不写磁盘。"},
    {name="load",syntax="load NAME [ID]",summary="加载目录中的 C/WS 具名 module，并等待 READY。",public=false,
       details=[[NAME 必填，如 c.counter、ws.counter 或 ws.http_server；不是任意文件路径。
 ID 可省略，遵循已登记的实例模式；多例省略 ID 自动编号。指定 ID 必须是正整数并使用 multiple 模式。
@@ -424,7 +505,12 @@ local function handle(session: P.Session, line: string, options: P.Options): str
       return "authentication failed\n", session.auth_failures >= 3
    end
    if not session.authenticated then return "AUTH_REQUIRED; use auth TOKEN\n", false end
-   if verb == "exec" then
+   if verb == "tools" then
+      local arguments=words(line)
+      if #arguments>2 then error("usage: tools [INSTANCE]") end
+      return json.encode(tools.list(arguments[2])) .. "\n",false
+   elseif verb == "tool" then return tool_command(words(line),options.max_output_bytes),false
+   elseif verb == "exec" then
       local target, next_index, target_error = word(line, after_verb)
       if target_error then error(target_error) end
       if not target or target == "" then error("usage: exec INSTANCE [-- WS_SOURCE]") end

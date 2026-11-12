@@ -485,6 +485,71 @@
           "code": "WS telnet_debug\nws> help\nws> list\nws> stats on\nws> cpu 500\nws> quit"
         }
       ]
+    },
+    {
+      "id": "telnet-debug-tools-history",
+      "name": "telnet_debug tools/history",
+      "signature": "tools [INSTANCE] | tool INSTANCE TOOL COMMAND [--key VALUE] [--confirm] | history clear",
+      "category": "业务调试扩展",
+      "summary": "共享业务工具入口及会话命令历史。",
+      "description": [
+        "先完成原有token认证；工具目录来自Runtime，操作使用当前查询快照的incarnation执行。权限不沿MQ表转授。无自动重试；超时副作用可能继续。",
+        "上下键支持CSI/SS3序列及跨包解析；恢复未提交草稿，可继续编辑再Enter。每连接100条/64KiB，连续重复只留一次，断开释放；auth、exec命令与多行源码不保存，不落盘。",
+        "Telnet协商服务器回显与SGA字符输入，客户端不支持时保留按行输入。部分客户端需选择字符模式；普通业务输出仍转义控制字符，只有固定终端编辑序列原样发送。"
+      ],
+      "status": "implemented",
+      "language": "Telnet",
+      "params": [
+        {
+          "name": "INSTANCE",
+          "type": "string",
+          "description": "tools可省略；tool必填精确实例名。",
+          "required": true
+        },
+        {
+          "name": "TOOL / COMMAND",
+          "type": "string",
+          "description": "ws.debug注册的工具与命令名。",
+          "required": true
+        },
+        {
+          "name": "--key VALUE",
+          "type": "string",
+          "description": "按声明转换为string/integer/number/boolean；引号支持空格；boolean仅true/false，未知或重复参数拒绝。",
+          "required": false
+        },
+        {
+          "name": "--confirm",
+          "type": "flag",
+          "description": "副作用命令必填；参数名confirm保留为确认选项，请勿用作业务参数名。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "output",
+          "type": "text",
+          "description": "tools输出JSON目录与参数描述；tool输出结构化结果的JSON或ERROR；history clear清除连接历史。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_* / ADMIN_*",
+          "description": "非法定义、参数、权限、预算或生命周期失败抛异常；已接纳执行的失败返回result.ok=false。安全ERROR限流记录，不输出参数或原始异常。"
+        }
+      ],
+      "notes": [
+        "注册项属于当前VM，关闭自动撤销；不启动调试监听、不自动开启统计。"
+      ],
+      "examples": [
+        {
+          "title": "调用示意；完整可运行WS见examples/debug_tools",
+          "language": "text",
+          "code": "tools app\ntool app cache stats\ntool app cache evict --key hello --confirm\nhistory clear"
+        }
+      ],
+      "source": "modules/ws/telnet_debug/commands.ws"
     }
   ]
 }

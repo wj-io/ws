@@ -258,6 +258,11 @@ $(BUILD)/obj/%.o: src/%.c $(BUILD)/lua/.prepared
 $(BUILD)/include/ws_conf_lua.h: lualib/ws/conf.lua tools/embed_lua.py
 	$(PYTHON) tools/embed_lua.py $< $@
 
+$(BUILD)/include/ws_debug_tools_lua.h: src/diagnostics/debug_tools.lua tools/embed_lua.py
+	$(PYTHON) tools/embed_lua.py $< $@ ws_debug_tools_lua
+
+$(BUILD)/obj/runtime.o: $(BUILD)/include/ws_debug_tools_lua.h src/diagnostics/debug_tools.inc
+
 $(BUILD)/include/ws_test_lua.h: lualib/ws/test.lua tools/embed_lua.py
 	$(PYTHON) tools/embed_lua.py $< $@ ws_test_lua
 

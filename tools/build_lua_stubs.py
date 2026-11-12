@@ -66,6 +66,7 @@ def exported_names():
     for table, prefix in (("wcp_methods", "wcp."), ("wcp_listener_methods", "WcpListener:"), ("wcp_session_methods", "WcpSession:")):
         names |= registry("src/wcp/runtime_adapter.inc", table, prefix)
     names |= registry("src/admin/runtime_adapter.inc", "admin_methods", "admin.")
+    names |= registry("src/diagnostics/debug_tools.inc", "debug_methods", "debug.")
     socket_exports = registry("src/net/runtime_adapter.inc", "socket_methods", "")
     socket_types = {
         "TcpListener": {"accept", "close", "local_address"},

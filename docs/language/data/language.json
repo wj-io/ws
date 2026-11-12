@@ -1459,6 +1459,34 @@
         "信号处理器在 Runtime 退出时恢复；未开启入口的进程或旧二进制收到 SIGUSR1 可能直接退出，不能把 kill 当成可探测能力的无害命令。无需重启现有业务 VM，也不会替换业务代码或承诺完整热更新。"
       ],
       "sources": []
+    },
+    {
+      "id": "framework-debug-tools",
+      "title": "统一业务调试工具",
+      "section": "框架与 module",
+      "status": "implemented",
+      "summary": "ws.debug注册一份业务回调，由Telnet和Web共用。",
+      "description": [
+        "业务VM内require(\"ws.debug\")，register注册本VM闭包、参数schema及可选声明式页面；不要求调试服务存在，不授予管理权限。两端通过管理权限查询快照，带精确incarnation提交原生预算任务，回调仍在业务VM执行，可yield。",
+        "页面支持指标卡、表格、表单和JSON；不执行业务提供的网页脚本。自定义HTML/JS资源包尚未实现。",
+        "VM关闭撤销注册，重启重新登记；超时不证明撤销副作用，不自动重试。Telnet上下键历史仅当前连接、最多100条/64KiB，认证和exec源码不保存。"
+      ],
+      "examples": [
+        {
+          "title": "注册示例；在module init中调用",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local tools=require(\"ws.debug\")\nlocal function stats(args: table): table\n   return {entries=12}\nend\nreturn {init=function()\n   tools.register({name=\"cache\",commands={{name=\"stats\",handler=stats}}})\nend}"
+        }
+      ],
+      "notes": [
+        "完整运行示例和构建命令见examples/debug_tools/README.md；API字段和预算见API手册ws.debug。"
+      ],
+      "sources": [
+        "../../src/diagnostics/debug_tools.inc",
+        "../../src/diagnostics/debug_tools.lua",
+        "../../examples/debug_tools/README.md"
+      ]
     }
   ]
 }

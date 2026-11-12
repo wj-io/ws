@@ -18,6 +18,14 @@ local record Types
       option_command: integer
       subnegotiation_bytes: integer
       pending_cr: boolean
+      escape: integer
+      echo: boolean
+      history_enabled: boolean
+      history_multiline: boolean
+      history: {string}
+      history_bytes: integer
+      history_index: integer
+      history_draft: string
    end
 
    record Event

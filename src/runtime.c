@@ -51,6 +51,7 @@ typedef struct Message Message;
 typedef struct NativeInvocation NativeInvocation;
 typedef struct RestartJob RestartJob;
 typedef struct RestartSource RestartSource;
+typedef struct DebugSnapshot DebugSnapshot;
 #ifdef WS_RUNTIME_TESTING
 typedef struct TestContext TestContext;
 #endif
@@ -126,6 +127,9 @@ struct Module {
     WsNativeInstanceV1 native_identity;
     NativeInvocation *native_invocations;
     int exports_ref, consumer_ref, shutdown_ref;
+    WsPayload debug_catalog;
+    DebugSnapshot *debug_snapshots;
+    uint64_t debug_log_at, debug_failures;
     size_t active, sessions, credit, consumer_active;
     char warning[1024];
     size_t warning_length;
@@ -1190,12 +1194,16 @@ static int push_module_api(lua_State *L, Module *m) {
 #include "net/runtime_adapter.inc"
 #include "wcp/runtime_adapter.inc"
 
+static int push_debug_api(lua_State *L, Module *m);
+static int debug_task_entry(lua_State *L);
+static void debug_failure(Module *m, const char *operation, uint64_t request_id, uint64_t task_id);
 static int native_require(lua_State *L, const char *name, void *context);
 #include "native/runtime_adapter.inc"
 #include "native/catalog.inc"
 
 static int native_require(lua_State *L, const char *name, void *context) {
     Module *m = context;
+    if (!strcmp(name, "ws.debug")) return push_debug_api(L, m);
     if (!strcmp(name, "ws.admin")) return push_admin_api(L, m);
 #ifdef WS_RUNTIME_TESTING
     if (!strcmp(name, "ws.test")) return push_test_api(L, m);
@@ -1225,6 +1233,7 @@ static int native_require(lua_State *L, const char *name, void *context) {
 
 #include "diagnostics/runtime_adapter.inc"
 #include "admin/runtime_adapter.inc"
+#include "diagnostics/debug_tools.inc"
 #include "debugger/runtime_adapter.inc"
 
 static int coroutine_control_continue(lua_State *L, int status, lua_KContext context) {
@@ -1427,6 +1436,7 @@ failed:
         lua_close(m->L);
         ws_conf_registry_release_vm(rt->configuration,configuration_vm);
         admin_vm_closed(m);
+        debug_vm_closed(m);
         runtime_observe_vm_close(m);
         ws_loader_clear_admin(m->loader);
         m->L = NULL;
@@ -1642,6 +1652,7 @@ static void close_module(Module *m, const char *reason) {
         lua_close(m->L);
         ws_conf_registry_release_vm(rt->configuration,configuration_vm);
         admin_vm_closed(m);
+        debug_vm_closed(m);
         runtime_observe_vm_close(m);
         ws_loader_clear_admin(m->loader);
         m->L = NULL;

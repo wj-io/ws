@@ -131,3 +131,9 @@ ws> exec room#7
 ## 运行中信号开启
 
 更新后的服务默认接收 SIGUSR1；在初始 cwd 的 `debug.conf` 中通过 `[debug] module=telnet_debug` 或 `module=http_debug` 选择本模块，并在对应 `[telnet_debug]` / `[http_debug]` 配置段设置参数。文件缺失时选择 Telnet；READY 实例重复触发不重新初始化，关闭后可再触发。`--debug-signal USR2` 改选信号，`--no-signal-debug` 完全关闭。配置接受遵循全局缓存规则，后续错误不撤销已接受段；信号到达不表示加载完成。入口关闭/旧版本进程收到用户信号可能退出。完整配置、失败与调度边界见 [信号调试 API](../../docs/api/index.html#signal-debug-startup)。
+
+业务模块通过 `ws.debug.register` 注册工具，使用 `tools [INSTANCE]` 查询，
+`tool INSTANCE TOOL COMMAND [--key VALUE] [--confirm]` 执行。与Web共用同一份业务回调。
+上下键切换当前连接历史，支持恢复输入草稿；最多100条/64KiB，不保存auth或exec源码，
+`history clear` 清空，断开释放。支持Telnet ECHO/SGA协商；客户端需支持字符模式才能即时操作方向键。
+完整示例见 `examples/debug_tools/README.md`。

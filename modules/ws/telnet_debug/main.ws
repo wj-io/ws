@@ -96,6 +96,7 @@ local function send_text(stream: T.WsTcpStream, text: string)
 end
 
 local function serve(session: P.Session)
+   send_raw(session.stream,string.char(255,251,1,255,251,3,255,253,3))
    send_text(session.stream, "WS telnet_debug\n" .. (session.authenticated and "use help for commands\n" or "authentication required; use auth TOKEN\n"))
    send_raw(session.stream, "ws> ")
    local parser = terminal.new()
@@ -104,10 +105,15 @@ local function serve(session: P.Session)
       if not (data is T.WsByteBuf) then return end
       local input = data:to_string()
       data:close()
+      parser.history_enabled=session.authenticated
       local events, problem = terminal.feed(parser, input, options.max_line_bytes)
       if problem then send_text(session.stream, problem .. "\n"); return end
       for _, event in ipairs(events) do
          if event.kind == "reply" then send_raw(session.stream, event.value)
+         elseif event.kind == "echo" then send_text(session.stream,event.value)
+         elseif event.kind == "redraw" then
+            send_raw(session.stream,"\r\27[2K" .. (session.multiline_target and "...> " or "ws> "))
+            send_text(session.stream,event.value)
          elseif event.kind == "close" then return
          elseif event.kind == "alive" then send_text(session.stream, "WS alive\n")
          elseif event.kind == "abort" then
@@ -117,7 +123,15 @@ local function serve(session: P.Session)
          elseif event.kind == "line" then
             -- Never log command text: authentication and scripts can contain
             -- secrets. Each failed command remains local to this connection.
-            local ok, output, close_session = pcall(commands.handle, session, event.value, options)
+            local ok: boolean
+            local output: string
+            local close_session: boolean
+            if event.value == "history clear" and session.authenticated and not session.multiline_target then
+               parser.history={};parser.history_bytes=0;parser.history_index=1;parser.history_draft=""
+               ok=true;output="history cleared\n";close_session=false
+            else
+               ok,output,close_session=pcall(commands.handle,session,event.value,options)
+            end
             if ok then
                send_text(session.stream, output)
                if close_session then return end

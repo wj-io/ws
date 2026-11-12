@@ -1,8 +1,8 @@
 {
   "format_version": 1,
-  "ws_version": "0.4.1-dev",
-  "digest": "bac45511e57021365fc12c793a626ed3d0aacb000515ef9688e280ae983d195c",
-  "api_count": 152,
+  "ws_version": "0.5.1-dev",
+  "digest": "37c65cdd4604b9fdd59fb0e0f5862cd35a4326a05a51a02685f57b6b301642ae",
+  "api_count": 156,
   "catalog_digest": "10b0fe862659e66e8b2149d22a78531e8357a103e90c83c2f3a67af100f31946",
   "catalog_files": [
     {
@@ -158,15 +158,19 @@
     },
     {
       "path": "ws/admin.wd",
-      "sha256": "e7621c58ce923554c1de7f4bf96df29948057c18f9bd573b78cc689d933c2ec4"
+      "sha256": "8c3629d3ed0306bff0cda5f925391c25545025ad78395f4578582acdac1afe20"
     },
     {
       "path": "ws/bytebuf.wd",
-      "sha256": "83701b5bc33ac1b908b220d5c14a82868203e558e0cc3e1da4bccd2a14bc4b0f"
+      "sha256": "2f98eac2ea3fe63ed81af44b1738975e63a7c2d2961a45513e2952744d5aa6f0"
     },
     {
       "path": "ws/conf.wd",
-      "sha256": "593a414da260aaa5d732c292f3c2206618cd7b244c555f372244884ef7523e77"
+      "sha256": "d6613ef2fd8605acd6a2f9db1ec562eba37f2bfd72643fa1df5de36ed822a57d"
+    },
+    {
+      "path": "ws/debug.wd",
+      "sha256": "caebbf210f6649eb083d6fdbe5c3072c05d67dc6bb58432022cb67ef113e126c"
     },
     {
       "path": "ws/http.wd",
@@ -174,31 +178,31 @@
     },
     {
       "path": "ws/log.wd",
-      "sha256": "62c8d0edfbba4aac4eac310ccd313285ed57b7024b3fe68a8030a8d33b0fee57"
+      "sha256": "781e038ebaa1ddf4962cb304596de08f7a4ecaa01d29f186dc74981ae37eee66"
     },
     {
       "path": "ws/module.wd",
-      "sha256": "f69b99078b059bf6f5c18b7215e20067e228e381030bcaf5fc632b156a9bd3f9"
+      "sha256": "b70f17178a7cefe966569d758cd458d6ceb58331b52aaca74dce611600e244bd"
     },
     {
       "path": "ws/net.wd",
-      "sha256": "254e6bf9999f9348bcf0dd8f6adfd4130236b5d3dd79ba8545f201c4604e70de"
+      "sha256": "4556064d7db1f850278cabadef12cc59762cb264bcd01f7f0d496feb478209ab"
     },
     {
       "path": "ws/shared.wd",
-      "sha256": "8f2ed413798d9b8dcf61a0004966e70ae62ff265dc2f31c44b4013518c13cfb3"
+      "sha256": "d7c5ba1b0d9df6c611d34e7c8620f838b55c63e754ac6ef949a95036abdbe72f"
     },
     {
       "path": "ws/test.wd",
-      "sha256": "f932266c71904b9844caf4045227af459d3ef2ad5d8df51522b183ef2191a71a"
+      "sha256": "320b81a68533b4cc96efbbfd4cba983acfe6b397209585d0a034cfa11297763d"
     },
     {
       "path": "ws/types.wd",
-      "sha256": "8e4d777d13cda4b6d824b04a83464642e5e467859717b0ac8ec39bdf39614923"
+      "sha256": "9311be39a4b1733b293aa0697f45a5d8258e210f76a272b2f958852e9259489b"
     },
     {
       "path": "ws/wcp.wd",
-      "sha256": "00698549b3f224fe9cd10a1f034c5e2c427a4b8cb20d6378f898f0e3a25883d2"
+      "sha256": "075d890552609a2623cab0282895a423748960b0dadb85e970cf61d665192fc1"
     }
   ],
   "modules": [
@@ -375,6 +379,17 @@
         "net",
         "reactor",
         "wcp"
+      ]
+    },
+    {
+      "name": "ws.debug",
+      "path": "ws/debug.wd",
+      "scope": "business",
+      "origin": "builtin",
+      "kind": "native",
+      "profiles": [
+        "server",
+        "test"
       ]
     },
     {
@@ -3130,6 +3145,82 @@
       ],
       "entry": "conf-parse",
       "member": "parse",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "debug.call",
+      "module": "ws.debug",
+      "path": "ws/debug.wd",
+      "line": 52,
+      "signature": "debug.call(instance, tool, command, args, options) → result",
+      "declaration": "function(instance: string, tool: string, command: string, args: table, options: table): T.WsDebugResult",
+      "summary": "在精确业务实例VM中执行已注册功能。",
+      "description": [
+        "调用yield等待管理任务完成；复用原生管理执行预算，不经过业务dispatch，不解析/编译执行源码。回调在所属VM运行，可yield；单次返回一个可复制值，禁止循环表/函数/原生对象。",
+        "调用前权限、世代、容量失败抛异常；执行失败返回ok=false。TIMEOUT/取消/页面离开不保证撤销副作用，不自动重试；任务时间/指令限制对长期阻塞C存在原管理执行限制。",
+        "注册业务工具不授予业务ws.admin权限；列表和调用都必须经管理入口认证。失败日志为ws.debug安全摘要，按实例每秒最多一条，附累计失败计数；普通缺失撤销不记ERROR。"
+      ],
+      "entry": "debug-call",
+      "member": "call",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "debug.list",
+      "module": "ws.debug",
+      "path": "ws/debug.wd",
+      "line": 37,
+      "signature": "debug.list(instance?) → providers",
+      "declaration": "function(instance?: string | nil): {table}",
+      "summary": "管理端查询当前READY实例的工具快照。",
+      "description": [
+        "仅真实内置调试模块或显式admin_modules授权实例可调用。同步、不yield、不读FS；总目录wire超过1MiB拒绝，使用instance过滤。",
+        "incarnation必须随点击快照交给call；不共享业务对象或回调指针。"
+      ],
+      "entry": "debug-list",
+      "member": "list",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "debug.register",
+      "module": "ws.debug",
+      "path": "ws/debug.wd",
+      "line": 20,
+      "signature": "debug.register(spec) → true",
+      "declaration": "function(spec: table): boolean",
+      "summary": "注册一次业务功能，由Telnet和Web共用。",
+      "description": [
+        "在module init或任务中注册；每VM最多16个工具，整个元数据目录wire最多128KiB。定义被校验并复制，后续修改原表不影响已注册项；回调仍保留自己的业务闭包。",
+        "注册与撤销不yield、不走MQ；目录独立于调试服务，调试服务稍后加载也能发现。失败保留旧目录。"
+      ],
+      "entry": "debug-register",
+      "member": "register",
+      "owner": null,
+      "kind": "function",
+      "origin": "builtin",
+      "scope": "business"
+    },
+    {
+      "name": "debug.unregister",
+      "module": "ws.debug",
+      "path": "ws/debug.wd",
+      "line": 28,
+      "signature": "debug.unregister(name) → removed",
+      "declaration": "function(name: string): boolean",
+      "summary": "撤销当前VM自己的工具。",
+      "description": [
+        "不yield；不影响其它实例同名工具。已进入回调的调用可能继续，尚未开始的调用会因工具缺失失败。"
+      ],
+      "entry": "debug-unregister",
+      "member": "unregister",
       "owner": null,
       "kind": "function",
       "origin": "builtin",

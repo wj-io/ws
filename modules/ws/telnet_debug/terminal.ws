@@ -4,7 +4,8 @@ local IAC: integer = 255
 local MAX_SUBNEGOTIATION: integer = 1024
 
 local function new(): P.Parser
-   return {line="", state=0, option_command=0, subnegotiation_bytes=0, pending_cr=false}
+   return {line="", state=0, option_command=0, subnegotiation_bytes=0, pending_cr=false,escape=0,echo=false,history_enabled=false,history_multiline=false,
+      history={},history_bytes=0,history_index=1,history_draft=""}
 end
 
 local function erase(parser: P.Parser)
@@ -23,7 +24,44 @@ local function feed(parser: P.Parser, input: string, maximum: integer): {P.Event
    local function event(kind: string, value: string)
       events[#events + 1] = {kind=kind, value=value}
    end
+   local function redraw()
+      event("redraw",parser.line)
+   end
+   local function remember()
+      local line=parser.line
+      local verb=line:match("^%s*(%S+)") or ""
+      if parser.history_multiline then
+         if line == ".end" or line == ".abort" then parser.history_multiline=false end
+      elseif verb == "exec" then
+         if line:match("^%s*exec%s+%S+%s*$") then parser.history_multiline=true end
+      elseif parser.history_enabled and verb ~= "auth" and verb ~= "" and line ~= "history clear" then
+         if parser.history[#parser.history] ~= line then
+            parser.history[#parser.history+1]=line
+            parser.history_bytes=parser.history_bytes+#line
+            while #parser.history>100 or parser.history_bytes>65536 do
+               parser.history_bytes=parser.history_bytes-#parser.history[1]
+               table.remove(parser.history,1)
+            end
+         end
+      end
+      parser.history_index=#parser.history+1
+      parser.history_draft=""
+   end
    local function data(value: integer): boolean
+      if parser.escape ~= 0 then
+         if parser.escape == 1 and (value == 91 or value == 79) then parser.escape=2;return true end
+         parser.escape=0
+         if value == 65 or value == 66 then
+            if not parser.history_enabled or parser.history_multiline then return true end
+            if parser.history_index>#parser.history then parser.history_draft=parser.line end
+            local delta: integer = value == 65 and -1 or 1
+            parser.history_index=math.max(1,math.min(#parser.history+1,parser.history_index+delta))
+            parser.line=parser.history[parser.history_index] or parser.history_draft
+            redraw()
+         end
+         return true
+      end
+      if value == 27 then parser.escape=1;return true end
       if parser.pending_cr then
          parser.pending_cr = false
          if value == 0 then return true end -- CR NUL is a lone carriage return.
@@ -31,20 +69,27 @@ local function feed(parser: P.Parser, input: string, maximum: integer): {P.Event
       if value == 13 then
          parser.pending_cr = true
       elseif value == 10 then
+         remember()
+         if parser.echo then event("reply","\r\n") end
          event("line", parser.line)
          parser.line = ""
       elseif value == 8 or value == 127 then
          erase(parser)
+         if parser.echo then redraw() end
       elseif value == 21 then
          parser.line = ""
+         if parser.echo then redraw() end
       elseif value == 3 then
          parser.line = ""
+         parser.history_multiline=false
+         parser.history_index=#parser.history+1
          event("abort", "")
       elseif value == 4 then
          event("close", "")
       elseif value == 9 or value >= 32 then
          if #parser.line >= maximum then return false end
          parser.line = parser.line .. string.char(value)
+         if parser.echo then event("echo",string.char(value)) end
       end
       return true
    end
@@ -71,8 +116,13 @@ local function feed(parser: P.Parser, input: string, maximum: integer): {P.Event
             elseif value == 246 then event("alive", "") end
          end
       elseif parser.state == 2 then
-         -- No options are enabled. Negative acknowledgements need no reply.
-         if parser.option_command == 253 then event("reply", string.char(IAC, 252, value))
+         -- Server echo and suppress-go-ahead enable character-at-a-time clients.
+         if parser.option_command == 253 and (value == 1 or value == 3) then
+            if value == 1 then parser.echo=true end
+         elseif parser.option_command == 254 and value == 1 then parser.echo=false
+         elseif parser.option_command == 251 and value == 3 then
+            event("reply",string.char(IAC,253,value))
+         elseif parser.option_command == 253 then event("reply", string.char(IAC, 252, value))
          elseif parser.option_command == 251 then event("reply", string.char(IAC, 254, value)) end
          parser.state = 0
       else

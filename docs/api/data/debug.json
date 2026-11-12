@@ -1,0 +1,367 @@
+{
+  "system": "业务调试工具",
+  "module": "ws.debug",
+  "description": "业务回调只实现一次；Telnet和Web统一发现、校验与执行，页面为声明式描述。",
+  "intro": {
+    "entry": "local tools = require(\"ws.debug\")",
+    "when": [
+      "注册业务诊断命令",
+      "为Web后台增加业务工具页面"
+    ],
+    "requires": [
+      "框架业务VM；查询和跨VM调用要求管理权限"
+    ],
+    "related": [
+      "telnet_debug",
+      "http_debug",
+      "module",
+      "admin"
+    ]
+  },
+  "entries": [
+    {
+      "id": "debug-register",
+      "name": "debug.register",
+      "signature": "debug.register(spec) → true",
+      "category": "业务调试扩展",
+      "summary": "注册一次业务功能，由Telnet和Web共用。",
+      "description": [
+        "在module init或任务中注册；每VM最多16个工具，整个元数据目录wire最多128KiB。定义被校验并复制，后续修改原表不影响已注册项；回调仍保留自己的业务闭包。",
+        "注册与撤销不yield、不走MQ；目录独立于调试服务，调试服务稍后加载也能发现。失败保留旧目录。"
+      ],
+      "status": "implemented",
+      "language": "Lua（兼容入口）",
+      "params": [
+        {
+          "name": "spec",
+          "type": "table",
+          "description": "普通无metatable定义表；未知字段拒绝。",
+          "required": true
+        },
+        {
+          "name": "spec.name",
+          "type": "string",
+          "description": "必填工具名，1..64字节，ASCII字母开头，后接字母/数字/_/-。同VM不能重复。",
+          "required": true
+        },
+        {
+          "name": "spec.title",
+          "type": "string",
+          "description": "可选标题，默认name，最多256字节。",
+          "required": false
+        },
+        {
+          "name": "spec.commands",
+          "type": "table[]",
+          "description": "必填非空连续数组，最多32项；每项name唯一且沿工具名的ASCII/64字节规则，handler函数必填。",
+          "required": true
+        },
+        {
+          "name": "spec.commands[].summary",
+          "type": "string",
+          "description": "默认空串，最多1024字节。",
+          "required": false
+        },
+        {
+          "name": "spec.commands[].handler",
+          "type": "function(args) → value",
+          "description": "所属VM回调，可yield，返回一个codec可复制值；nil允许。不是跨VM函数。",
+          "required": true
+        },
+        {
+          "name": "spec.commands[].mutating",
+          "type": "boolean",
+          "description": "默认false；true时两端要求确认，原生call需confirmed=true。",
+          "required": false
+        },
+        {
+          "name": "spec.commands[].confirm",
+          "type": "string",
+          "description": "可选确认提示，最多256字节。",
+          "required": false
+        },
+        {
+          "name": "spec.commands[].params",
+          "type": "table[]",
+          "description": "默认空；最多16项{name,type,required?,description?}，名称规则同工具名，type为string/integer/number/boolean；required默认false，description默认空、最多1024字节。不支持隐式类型转换；未知参数拒绝，字符串值最多16384字节，数字必须有限。 confirm为终端确认保留名，不能用作参数名。",
+          "required": false
+        },
+        {
+          "name": "spec.page",
+          "type": "table",
+          "description": "可选{title?,sections?}；title默认工具标题。sections最多32项{type,command}，type=table/metrics/form/json，command必须存在；未定义页面也有自动表单及JSON输出。仅声明式页面，不执行自定义JS/HTML。 每个command最多一个section，用于选择展示布局；全部命令始终提供操作表单，未指定布局的结果显示JSON。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "true",
+          "type": "boolean",
+          "description": "注册成功；不会执行handler。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_* / ADMIN_*",
+          "description": "非法定义、参数、权限、预算或生命周期失败抛异常；已接纳执行的失败返回result.ok=false。安全ERROR限流记录，不输出参数或原始异常。"
+        }
+      ],
+      "notes": [
+        "注册项属于当前VM，关闭自动撤销；不启动调试监听、不自动开启统计。"
+      ],
+      "examples": [
+        {
+          "title": "调用示意；完整可运行WS见examples/debug_tools",
+          "language": "lua",
+          "code": "local tools=require(\"ws.debug\")\ntools.register({name=\"cache\",commands={{name=\"stats\",handler=function(args) return {entries=12} end}}})"
+        }
+      ],
+      "source": "src/diagnostics/debug_tools.inc"
+    },
+    {
+      "id": "debug-unregister",
+      "name": "debug.unregister",
+      "signature": "debug.unregister(name) → removed",
+      "category": "业务调试扩展",
+      "summary": "撤销当前VM自己的工具。",
+      "description": [
+        "不yield；不影响其它实例同名工具。已进入回调的调用可能继续，尚未开始的调用会因工具缺失失败。"
+      ],
+      "status": "implemented",
+      "language": "Lua（兼容入口）",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "注册时的工具名。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "removed",
+          "type": "boolean",
+          "description": "存在并撤销返回true；不存在返回false，属于正常控制流。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_* / ADMIN_*",
+          "description": "非法定义、参数、权限、预算或生命周期失败抛异常；已接纳执行的失败返回result.ok=false。安全ERROR限流记录，不输出参数或原始异常。"
+        }
+      ],
+      "notes": [
+        "注册项属于当前VM，关闭自动撤销；不启动调试监听、不自动开启统计。"
+      ],
+      "examples": [
+        {
+          "title": "调用示意；完整可运行WS见examples/debug_tools",
+          "language": "lua",
+          "code": "local tools=require(\"ws.debug\"); tools.unregister(\"cache\")"
+        }
+      ],
+      "source": "src/diagnostics/debug_tools.inc"
+    },
+    {
+      "id": "debug-list",
+      "name": "debug.list",
+      "signature": "debug.list(instance?) → providers",
+      "category": "业务调试扩展",
+      "summary": "管理端查询当前READY实例的工具快照。",
+      "description": [
+        "仅真实内置调试模块或显式admin_modules授权实例可调用。同步、不yield、不读FS；总目录wire超过1MiB拒绝，使用instance过滤。",
+        "incarnation必须随点击快照交给call；不共享业务对象或回调指针。"
+      ],
+      "status": "implemented",
+      "language": "Lua（兼容入口）",
+      "params": [
+        {
+          "name": "instance",
+          "type": "string|nil",
+          "description": "可选精确实例名；默认所有READY实例。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "providers",
+          "type": "table[]",
+          "description": "连续数组；每项{instance:string,incarnation:integer,tools:table[]}；tools为复制的定义，移除handler。无匹配返回空数组，未READY不返回。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_* / ADMIN_*",
+          "description": "非法定义、参数、权限、预算或生命周期失败抛异常；已接纳执行的失败返回result.ok=false。安全ERROR限流记录，不输出参数或原始异常。"
+        }
+      ],
+      "notes": [
+        "注册项属于当前VM，关闭自动撤销；不启动调试监听、不自动开启统计。"
+      ],
+      "examples": [
+        {
+          "title": "调用示意；完整可运行WS见examples/debug_tools",
+          "language": "lua",
+          "code": "local tools=require(\"ws.debug\"); local providers=tools.list(\"cache#3\")"
+        }
+      ],
+      "source": "src/diagnostics/debug_tools.inc"
+    },
+    {
+      "id": "debug-call",
+      "name": "debug.call",
+      "signature": "debug.call(instance, tool, command, args, options) → result",
+      "category": "业务调试扩展",
+      "summary": "在精确业务实例VM中执行已注册功能。",
+      "description": [
+        "调用yield等待管理任务完成；复用原生管理执行预算，不经过业务dispatch，不解析/编译执行源码。回调在所属VM运行，可yield；单次返回一个可复制值，禁止循环表/函数/原生对象。",
+        "调用前权限、世代、容量失败抛异常；执行失败返回ok=false。TIMEOUT/取消/页面离开不保证撤销副作用，不自动重试；任务时间/指令限制对长期阻塞C存在原管理执行限制。",
+        "注册业务工具不授予业务ws.admin权限；列表和调用都必须经管理入口认证。失败日志为ws.debug安全摘要，按实例每秒最多一条，附累计失败计数；普通缺失撤销不记ERROR。"
+      ],
+      "status": "implemented",
+      "language": "Lua（兼容入口）",
+      "params": [
+        {
+          "name": "instance",
+          "type": "string",
+          "description": "精确实例名，必须READY；仅管理授权调用方。",
+          "required": true
+        },
+        {
+          "name": "tool",
+          "type": "string",
+          "description": "工具名。",
+          "required": true
+        },
+        {
+          "name": "command",
+          "type": "string",
+          "description": "已注册命令名。",
+          "required": true
+        },
+        {
+          "name": "args",
+          "type": "table",
+          "description": "普通参数表，按定义逐项检查；快照wire<=64KiB，不传函数或userdata。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "table",
+          "description": "必填预算与世代选项。",
+          "required": true
+        },
+        {
+          "name": "options.expected_incarnation",
+          "type": "integer",
+          "description": "必填目标世代，>=1；不匹配ADMIN_INSTANCE_CHANGED，未执行。",
+          "required": true
+        },
+        {
+          "name": "options.confirmed",
+          "type": "boolean",
+          "description": "默认false；有副作用命令必须true。",
+          "required": false
+        },
+        {
+          "name": "options.timeout_ms",
+          "type": "integer",
+          "description": "默认1000，1..60000毫秒。",
+          "required": false
+        },
+        {
+          "name": "options.instruction_limit",
+          "type": "integer",
+          "description": "默认1000000，1000..100000000。",
+          "required": false
+        },
+        {
+          "name": "options.memory_limit_bytes",
+          "type": "integer",
+          "description": "默认8388608，65536..67108864；活动分配增长预算，不是整个VM堆大小。",
+          "required": false
+        },
+        {
+          "name": "options.max_output_bytes",
+          "type": "integer",
+          "description": "默认65536，1024..1048576；结构化返回wire预算。",
+          "required": false
+        },
+        {
+          "name": "options.echo_print",
+          "type": "boolean",
+          "description": "默认false；工具回调使用原VM print，沿业务原输出规则，本参数不捕获也不改变回调print。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "result.ok",
+          "type": "boolean",
+          "description": "回调与结果复制全部成功为true。",
+          "required": true
+        },
+        {
+          "name": "result.data",
+          "type": "any",
+          "description": "ok=true时的单个结构化结果；nil时字段缺失。",
+          "required": true
+        },
+        {
+          "name": "result.error",
+          "type": "string|nil",
+          "description": "失败诊断，调用方不得将原始错误写入日志。",
+          "required": true
+        },
+        {
+          "name": "result.incarnation",
+          "type": "integer",
+          "description": "已绑定目标世代。",
+          "required": true
+        },
+        {
+          "name": "result.output",
+          "type": "string",
+          "description": "兼容管理执行结果字段，工具调用为空字符串。",
+          "required": true
+        },
+        {
+          "name": "result.values",
+          "type": "string[]",
+          "description": "兼容字段，工具调用为空数组。",
+          "required": true
+        },
+        {
+          "name": "result.truncated",
+          "type": "boolean",
+          "description": "工具结果不截断：超预算失败；通常false。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "ADMIN_FORBIDDEN / NO_INSTANCE / MODULE_NOT_READY / ADMIN_INSTANCE_CHANGED / BACKPRESSURE",
+          "description": "接纳前权限、实例状态、世代或容量检查失败，抛异常，不执行回调。"
+        },
+        {
+          "code": "DEBUG_* / ADMIN_OPTIONS / OUT_OF_MEMORY",
+          "description": "非法定义、参数或预算选项抛异常；已接纳任务的参数校验、回调异常、超时、指令/内存耗尽及结果不可复制返回ok=false。结果不可复制或超大小为DEBUG_RESULT_INVALID，超时/取消不证明撤销副作用。"
+        }
+      ],
+      "notes": [
+        "注册项属于当前VM，关闭自动撤销；不启动调试监听、不自动开启统计。"
+      ],
+      "examples": [
+        {
+          "title": "调用示意；完整可运行WS见examples/debug_tools",
+          "language": "lua",
+          "code": "local tools=require(\"ws.debug\")\nlocal p=tools.list(\"cache#3\")[1]\nlocal result=tools.call(p.instance,\"cache\",\"stats\",{}, {expected_incarnation=p.incarnation})"
+        }
+      ],
+      "source": "src/diagnostics/debug_tools.inc"
+    }
+  ]
+}
