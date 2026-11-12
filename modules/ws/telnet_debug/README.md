@@ -137,3 +137,7 @@ ws> exec room#7
 上下键切换当前连接历史，支持恢复输入草稿；最多100条/64KiB，不保存auth或exec源码，
 `history clear` 清空，断开释放。支持Telnet ECHO/SGA协商；客户端需支持字符模式才能即时操作方向键。
 完整示例见 `examples/debug_tools/README.md`。
+
+`start NAME [INSTANCE]` 只查已登记的定义（启动配置modules或此前module.load），不搜索源码。
+多例可用 `start worker worker-east` 指定全局唯一名称；省略时自动编号，停止/失败记录也保留名称。
+单例仍使用定义名；精确命名的实例可直接status/stop/restart。示例见 `examples/named_instances/README.md`。

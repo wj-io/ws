@@ -6,7 +6,8 @@ typedef struct LifecycleLogRecord {
     const char *phase, *error;
     uint64_t old_incarnation, new_incarnation;
     const char *target;
-    uint64_t task_id;
+    const char *operation;
+    uint64_t task_id,failures;
 } LifecycleLogRecord;
 
 static int lifecycle_log_context(lua_State *L, void *context, WsLogContext *out) {
@@ -37,11 +38,12 @@ static int lifecycle_log_protected(lua_State *L) {
     lua_pushliteral(L, "error"); lua_pushstring(L, record->error);
     int arguments = 15;
     if (record->target) {
-        lua_pushliteral(L,"operation"); lua_pushliteral(L,"module.load");
+        lua_pushliteral(L,"operation"); lua_pushstring(L,record->operation?record->operation:"module.load");
         lua_pushliteral(L,"target"); lua_pushstring(L,record->target);
         lua_pushliteral(L,"code"); lua_pushstring(L,record->error);
         arguments += 6;
     }
+    if(record->failures){lua_pushliteral(L,"failures");lua_pushinteger(L,(lua_Integer)record->failures);arguments+=2;}
     lua_call(L, arguments, 2);
     /* false is an intentional configured filter. nil,error is a sink failure. */
     if (lua_isnil(L, -2)) return lua_error(L);
@@ -95,5 +97,16 @@ static void load_request_error(Module *m, const char *target, const char *code, 
     LifecycleLogRecord record = {.module=m, .phase="load", .error=code,
         .old_incarnation=m->incarnation, .new_incarnation=m->incarnation,
         .target=target, .task_id=task_id};
+    lifecycle_write(&record);
+}
+
+static void start_request_error(Module *m,const char *target,const char *code,uint64_t task_id){
+    if(m->start_failures<INT64_MAX)++m->start_failures;
+    uint64_t now=runtime_clock_ms(m->rt);
+    if(m->start_log_at && now<m->start_log_at)return;
+    m->start_log_at=deadline_after(now,1000);
+    LifecycleLogRecord record={.module=m,.phase="start",.error=code,.failures=m->start_failures,
+        .old_incarnation=m->incarnation,.new_incarnation=m->incarnation,
+        .target=target,.operation="module.start",.task_id=task_id};
     lifecycle_write(&record);
 }

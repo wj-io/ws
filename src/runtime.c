@@ -113,6 +113,8 @@ struct Module {
     bool loading, closing, desired, fatal, restart_pending, paused, has_startup, prefer_group;
     bool restart_preparing, restart_starting, ever_ready;
     bool signal_debug_start;
+    bool custom_name;
+    uint64_t start_log_at,start_failures;
     bool shutdown_pending, shutdown_started, shutdown_complete;
     char failure[2048];
     char restart_error[2048];
@@ -571,8 +573,8 @@ static Module *route_push(Runtime *rt, Definition *d, size_t bytes) {
 
 static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
     Definition *d = find_definition(rt, target);
-    Module *m = NULL;
-    if (d && (d->multiple || d->pull)) {
+    Module *m = find_module(rt,target);
+    if (d && (d->multiple || d->pull) && !(m && m->custom_name)) {
         if (d->pull) {
             if (!queue_accepts(&d->group, d, ws_payload_charge(&msg->payload)) ||
                 d->group.count + d->group_inflight >= d->mq_capacity ||
@@ -594,7 +596,7 @@ static const char *enqueue(Runtime *rt, const char *target, Message *msg) {
                 return "INVALID_INSTANCE_NUMBER";
             return "NO_INSTANCE";
         }
-        if (m->def->multiple && !strchr(target, '#')) return "INSTANCE_TARGET_REQUIRED";
+        if (m->def->multiple && !m->custom_name && !strchr(target, '#')) return "INSTANCE_TARGET_REQUIRED";
         if (m->state != M_READY) return "MODULE_NOT_READY";
         if (!queue_accepts(&m->mq, m->def, ws_payload_charge(&msg->payload))) return "BACKPRESSURE";
         d = m->def;
@@ -1067,18 +1069,52 @@ static int module_boot(Module *m);
 static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, const WsPayload *args,
                                char *error, size_t error_cap);
 
-static int api_start(lua_State *L) {
+static Module *create_instance_named(Runtime *rt, Definition *d, uint64_t requested,
+                                     const char *custom_name,const WsPayload *args,char *error,size_t error_cap);
+static void start_request_error(Module *m,const char *target,const char *code,uint64_t task_id);
+static int api_start_impl(lua_State *L) {
     Module *caller = api_module(L);
     test_async_guard(L, caller);
     if (caller->shutdown_pending || caller->state==M_QUIESCING) return luaL_error(L,"MODULE_STOPPING");
     Definition *d = find_definition(caller->rt, checked_name(L, 1));
     if (!d) return luaL_error(L, "NO_MODULE");
-    if (d->multiple) return luaL_error(L, "INSTANCE_TARGET_REQUIRED: use module.spawn");
+    const char *name=lua_isnoneornil(L,2)?NULL:checked_name(L,2);
+    if(name){
+        char base[96];uint64_t number;
+        if(!(strchr(name,'#')?(number_from_name(name,base,sizeof base,&number) && valid_definition_name(base)):valid_definition_name(name)))
+            return luaL_error(L,"INVALID_INSTANCE_NAME");
+        if(!d->multiple && strcmp(name,d->name))return luaL_error(L,"SINGLETON_NAME_FIXED");
+    }
     char error[256];
-    Module *m = create_instance(caller->rt, d, 0, &d->startup_args, error, sizeof error);
+    Module *m = create_instance_named(caller->rt, d, 0, d->multiple?name:NULL, &d->startup_args, error, sizeof error);
     if (!m) return luaL_error(L, "%s", error);
     lua_pushstring(L, m->name);
     return 1;
+}
+
+static int start_logged_result(lua_State *L,int status,lua_KContext context){
+    (void)context;
+    if(status==LUA_OK || status==LUA_YIELD)return 1;
+    Module *caller=lua_touserdata(L,lua_upvalueindex(1));
+    const char *code=status==LUA_ERRMEM?"OUT_OF_MEMORY":"MODULE_START_FAILED";
+    const char *message=lua_type(L,-1)==LUA_TSTRING?lua_tostring(L,-1):"";
+    static const char *codes[]={"NO_MODULE","INVALID_MODULE_NAME","INVALID_INSTANCE_NAME",
+        "SINGLETON_NAME_FIXED","INSTANCE_NAME_CONFLICT","INSTANCE_ID_CONFLICT","INSTANCE_RESERVED",
+        "INSTANCE_BUDGET_EXCEEDED","INSTANCE_ID_EXHAUSTED","MODULE_STOPPING","PREPARE_EFFECT_FORBIDDEN",
+        "OUT_OF_MEMORY",NULL};
+    for(const char **item=codes;*item;++item)if(strstr(message,*item)){code=*item;break;}
+    const char *target="<invalid>";
+    if(lua_type(L,1)==LUA_TSTRING && lua_rawlen(L,1)==strlen(lua_tostring(L,1)) && valid_definition_name(lua_tostring(L,1)))
+        target=lua_tostring(L,1);
+    Task *task=*(Task **)lua_getextraspace(L);
+    start_request_error(caller,target,code,task && task->module==caller?task->id:0);
+    return lua_error(L);
+}
+static int api_start(lua_State *L){
+    lua_settop(L,2);lua_pushvalue(L,lua_upvalueindex(2));
+    lua_pushvalue(L,1);lua_pushvalue(L,2);
+    int status=lua_pcallk(L,2,1,0,0,start_logged_result);
+    return start_logged_result(L,status,0);
 }
 
 static int api_spawn(lua_State *L) {
@@ -1163,6 +1199,7 @@ static int api_restart(lua_State *L) {
     return 1;
 }
 
+static int api_start(lua_State *L);
 static int api_load(lua_State *L);
 static int api_load_impl(lua_State *L);
 static int push_module_api(lua_State *L, Module *m) {
@@ -1185,6 +1222,9 @@ static int push_module_api(lua_State *L, Module *m) {
     lua_pushcclosure(L, api_load_impl, 1);
     lua_pushcclosure(L, api_load, 2);
     lua_setfield(L, -2, "load");
+    lua_pushlightuserdata(L,m);
+    lua_pushlightuserdata(L,m);lua_pushcclosure(L,api_start_impl,1);
+    lua_pushcclosure(L,api_start,2);lua_setfield(L,-2,"start");
     return 1;
 }
 
@@ -1449,19 +1489,32 @@ failed:
     return 0;
 }
 
+static bool instance_number_reserved(Runtime *rt,Definition *d,uint64_t number){
+    for(Module *m=rt->modules;m;m=m->next)
+        if(m->def==d && m->number==number)return true;
+    return false;
+}
 static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, const WsPayload *args,
                                char *error, size_t error_cap) {
+    return create_instance_named(rt,d,requested,NULL,args,error,error_cap);
+}
+static Module *create_instance_named(Runtime *rt, Definition *d, uint64_t requested,
+                                     const char *custom_name,const WsPayload *args,char *error,size_t error_cap) {
     char name[128];
     uint64_t number = requested;
     if (!d->multiple) {
         Module *existing = find_module(rt, d->name);
         if (existing) {
+            if(existing->def!=d){copy_error(error,error_cap,"INSTANCE_NAME_CONFLICT");return NULL;}
             if (existing->state != M_CLOSED && existing->state != M_FAILED) return existing;
             copy_error(error, error_cap, "INSTANCE_RESERVED: use module.restart");
             return NULL;
         }
         snprintf(name, sizeof name, "%s", d->name);
     } else {
+        if(custom_name && find_module(rt,custom_name)){
+            copy_error(error,error_cap,"INSTANCE_NAME_CONFLICT");return NULL;
+        }
         if (!number) {
             if (!d->next_number || d->next_number > INT64_MAX) {
                 copy_error(error, error_cap, "INSTANCE_ID_EXHAUSTED"); return NULL;
@@ -1469,9 +1522,10 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
             do {
                 number = d->next_number++;
                 snprintf(name, sizeof name, "%s#%" PRIu64, d->name, number);
-            } while (find_module(rt, name) && d->next_number <= INT64_MAX);
+            } while ((find_module(rt, name) || instance_number_reserved(rt,d,number)) && d->next_number <= INT64_MAX);
         } else snprintf(name, sizeof name, "%s#%" PRIu64, d->name, number);
-        if (find_module(rt, name)) { copy_error(error, error_cap, "INSTANCE_ID_CONFLICT"); return NULL; }
+        if (find_module(rt, name) || instance_number_reserved(rt,d,number)) { copy_error(error, error_cap, "INSTANCE_ID_CONFLICT"); return NULL; }
+        if(custom_name)snprintf(name,sizeof name,"%s",custom_name);
     }
     if (rt->instance_count >= rt->max_instances) { copy_error(error, error_cap, "INSTANCE_BUDGET_EXCEEDED"); return NULL; }
     Module *m = calloc(1, sizeof *m);
@@ -1484,6 +1538,7 @@ static Module *create_instance(Runtime *rt, Definition *d, uint64_t requested, c
     m->test_api_ref = LUA_NOREF;
 #endif
     m->number = number;
+    m->custom_name=custom_name!=NULL;
     m->serial = ++rt->next_serial;
     m->desired = true;
     m->exports_ref = m->consumer_ref = m->shutdown_ref = LUA_NOREF;

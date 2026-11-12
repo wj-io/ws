@@ -1,5 +1,7 @@
 # WS 语言参考
 
+生成的 `index.html` 和 `assets/style.css` 不纳入 Git；维护 `data/`、`assets/extra.css`、`assets/app.js` 和生成器，运行 `make docs` 重新生成。
+
 离线入口为 [index.html](index.html)。按语言基础、类型系统、框架规则、编译产物、SDK和编辑器分章；右侧只挂载所选章节，支持检索、状态筛选、目录折叠和样例复制。
 
 内容来源：

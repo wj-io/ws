@@ -896,6 +896,10 @@
         [
           "definition_name",
           "string"
+        ],
+        [
+          "instance_name",
+          "string|nil"
         ]
       ],
       "returns": [
@@ -904,7 +908,7 @@
           "instance_name"
         ]
       ],
-      "documented_signature": "module.start(definition_name) → instance_name"
+      "documented_signature": "module.start(definition_name [, instance_name]) → instance_name"
     },
     "module.spawn": {
       "module": "module",

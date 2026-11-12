@@ -177,7 +177,7 @@ def build(binary: Path, build_root: Path, initialize_contracts: bool = False) ->
         if stale:
             raise ValueError("native example contracts are stale: " + ", ".join(stale)
                              + f"; review the exported generation at {exported} and update the four authored files together")
-    subprocess.run([sys.executable, str(ROOT / "tools/build_web_assets.py"), "--check"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(ROOT / "tools/build_web_assets.py")], cwd=ROOT, check=True)
     for name in ("counter", "telnet_debug", "http_server", "http_debug"):
         subprocess.run([str(binary), "build", "--project", str(ROOT / "modules/ws" / name),
                         "--out", str(build_root / "modules/ws" / name), "main.ws"],

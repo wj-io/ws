@@ -7,6 +7,11 @@
 - 运行时版本、编译器语言版本、SDK、API/语言手册与测试报告使用同一 WS 发布版本。修改版本应进入相应构建/生成身份并使旧产物检查失败；发布文档路径使用 `<VERSION>`，Shell 示例通过 `make -s print-version` 查询。
 - Lua/Teal 来源、自维护 `core_version`、ABI、profile、schema、原生 provider/module 实现版本与内容哈希保留各自兼容性含义，不为统一产品发布版本而伪造这些值。
 
+## 生成文件的 Git 范围
+
+- SDK声明/索引、编辑器stubs、API/语言HTML及合成CSS、Web嵌入assets.ws为本地生成物，由.gitignore排除，不提交；生成器、API/语言JSON、类型映射、手写assets及README继续跟踪。新checkout先运行make（或make native stubs docs）；检查命令仍负责识别缺失/过期产物，不把生成文件移出索引当作删除源码。
+- HTTP Web的dist离线资源及manifest继续提交，保证普通make/native无npm/网络依赖；assets.ws可由这些已校验离线字节自动嵌入。编译核心inventory内的precompiled/default_env.lua和显式gen示例generated.ws作为固定构建/回归输入保留，不按文件名或Generated标记全局忽略源码。
+
 ## API 文档必须与实现同步
 
 - WS及兼容Lua框架模块统一使用 `ws.*` 命名空间，例如 `ws.module`、`ws.shared`、`ws.log`、`ws.conf`；新增接口沿用此命名约定。
@@ -81,8 +86,8 @@
 - HTTP `/exec` 与 `/exec-file` 的 `options.echo_print` 默认 true，原生 `admin.exec/exec_file` 默认 false；print 继续有界捕获供页面显示，只把同预算内新增安全 print 字节尽力回显至进程 stdout，不额外打印返回值、不经 `ws.log` 路由。stdout 满、关闭、部分写或错误只能停止本次后续回显，不能改变脚本结果、丢弃页面捕获或重执行；关闭回显不关闭捕获。
 - 工作台单/全部执行携带点击快照的 `name/incarnation/state`，通过 HTTP body 顶层 `expected_incarnation`（1..9007199254740991）交给原生入口原子检查并绑定目标世代，不能只在 Web 层预查后无条件提交。换代 `ADMIN_INSTANCE_CHANGED`、不存在 `NO_INSTANCE`、不就绪 `MODULE_NOT_READY` 及生命周期忙 `INSTANCE_ACTION_BUSY` 返回 HTTP409、`uncertain=false`，明确本次未执行；不得改投同名新 VM。
 - 全部 module 执行只对点击快照中的 READY 实例各提交一次，包含系统/C/单例/多例的每个实例，非 READY 明确跳过；不新增自动广播/重试语义。最多 4 并发，单目标失败继续；每 VM 时间/指令/内存预算独立。批次捕获/保留文本总预算 1MiB，READY 数 N>0 时每实例 `max_output_bytes=min(用户设定,max(1024,floor(1048576/N)))`，N=0 不提交；逐实例展示结果、错误、截断及跳过/未知状态。停止调度、离开工作台或页面卸载只停止尚未开始目标和浏览器等待，在途任务/副作用可能继续，不承诺撤销或跨 module 事务。
-- React 源码与其依赖、测试、预构建资源统一放在该 module 的 `modules/ws/http_debug/web/` 下，源码入口为 `web/src/`，锁定依赖及 `dist/` 预构建资源一同维护；`dist/manifest.json` 记录完整源码输入与资源输出 SHA-256。普通 `make` / `make native` 只验证并使用已提交的离线资源，不能执行 npm 安装、联网或隐式重建前端。修改前端后显式安装锁定依赖，执行 `make web-debug` 重建并生成 `modules/ws/http_debug/assets.ws`；运行 `make check-web-debug test-web-debug`。不要只手改 dist、manifest 或嵌入 WS；资源随捕获的 module 构建代发布，不在运行时读取源码树或 CDN。
-- 页面生命周期控制必须符合运行时前提：`module.start` 只接受单例定义；重启可直接接纳 READY/STARTING/QUIESCING/CLOSED/FAILED 精确实例，不要求先停止，LOADING/closing 拒绝。重启返回名称或 HTTP accepted 只表示接纳，结合 `restart_pending/restart_error/state/incarnation` 观察准备和新初始化完成；pending 时禁止重复提交，准备失败允许旧 READY 继续工作。保护当前 Web Debug 实例，不能通过页面停止或重启自身。CPU 历史按 `stats_generation` 与 VM `incarnation` 建立基线，统计关闭或不可用显示未采集，不伪造 0；页面隐藏时暂停轮询，每实例最多保留 120 点。
+- React 源码与其依赖、测试、预构建资源统一放在该 module 的 `modules/ws/http_debug/web/` 下，源码入口为 `web/src/`，锁定依赖及 `dist/` 预构建资源一同维护；`dist/manifest.json` 记录完整源码输入与资源输出 SHA-256。普通 `make` / `make native` 只验证并使用已提交的离线资源，不能执行 npm 安装、联网或隐式重建前端。修改前端后显式安装锁定依赖，执行 `make web-debug` 重建并生成不纳入Git的 `modules/ws/http_debug/assets.ws`；运行 `make check-web-debug test-web-debug`。不要只手改 dist、manifest 或嵌入 WS；资源随捕获的 module 构建代发布，不在运行时读取源码树或 CDN。
+- 页面生命周期控制必须符合运行时前提：`module.start` 接受已登记定义，多例可指定全局唯一实例名称；页面start按钮仍限制单例，精确实例重启走restart；重启可直接接纳 READY/STARTING/QUIESCING/CLOSED/FAILED 精确实例，不要求先停止，LOADING/closing 拒绝。重启返回名称或 HTTP accepted 只表示接纳，结合 `restart_pending/restart_error/state/incarnation` 观察准备和新初始化完成；pending 时禁止重复提交，准备失败允许旧 READY 继续工作。保护当前 Web Debug 实例，不能通过页面停止或重启自身。CPU 历史按 `stats_generation` 与 VM `incarnation` 建立基线，统计关闭或不可用显示未采集，不伪造 0；页面隐藏时暂停轮询，每实例最多保留 120 点。
 - 热更新与 Web 性能采集按 `ws.admin.runtime_info` 的真实能力公布。当前完整保留状态/旧协程的代码热更新与 Web 函数级采集接口未实现；保留明确的不可用状态和未来接口，不用重启、重新运行初始化、CPU 曲线或现有 CLI 采集冒充已实现能力。HTTP、调试端点、配置或公开结构变更同步 API/语言文档、SDK 及对应 HTTP/前端测试。
 
 - `module.load`仅对真实系统catalog的`telnet_debug/http_debug/http_server`短别名在定义/实例查找前原子归一为对应`ws.`全名，别名与全名共享定义/编号空间且返回canonical精确名；必须继续可信来源/固定模式检查，未知短业务名仍`INVALID_EXTENSION_NAME`。加载实际失败（含pcall恢复与READY等待TIMEOUT）写`ws.module` ERROR，`operation=module.load`、`phase=load`、安全target/code及调用方module/task/incarnation；不记录raw args、原始错误、源码或token，不增加Runtime.errors、不改变原异常/等待超时副作用，写日志失败用已有有界stderr兜底。

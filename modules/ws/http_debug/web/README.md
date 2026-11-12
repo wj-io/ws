@@ -1,5 +1,7 @@
 # WS HTTP 调试控制台前端
 
+`dist/` 和 `dist/manifest.json` 作为离线构建输入继续纳入 Git；派生的 `../assets.ws` 不纳入 Git，普通 native 构建用 Python 校验并嵌入 dist，不运行 npm 或联网。
+
 React 静态页面由内置 `ws.http_debug` 直接使用 `ws.http` 基础组件提供，浏览器与 API 同源。页面及字体不依赖 CDN；生产部署无需 Node.js。产品版本从当前运行时 `/api/v1/meta` 和 `/api/v1/state` 读取。 module加载表单也接受系统短名`telnet_debug/http_debug/http_server`，归一后的精确名称与`ws.`全名一致；未知业务短名仍拒绝，普通扩展继续使用`c.`/`ws.`前缀。
 
 `ws --mod http_debug`在无配置覆盖时默认监听`http://127.0.0.1:32324`；基础HTTP组件的默认端口仍为8080，Web Debug示例显式使用8081。全局`http_debug`段可覆盖原加载参数与默认值，访问实际地址以启动日志为准。

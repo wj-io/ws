@@ -31,7 +31,7 @@
       "category": "实例身份与诊断",
       "summary": "取得当前实际 module 实例的完整名称。",
       "description": [
-        "返回绑定当前 VM 的实际实例名称，不根据负载均衡策略选择实例。单例返回定义名，例如 config；多例返回带编号的名称，例如 room#17。",
+        "返回绑定当前 VM 的实际实例名称，不根据负载均衡策略选择实例。单例返回定义名，例如 config；多例返回自动编号名称（如room#17）或module.start指定的精确名称（如worker-east）。",
         "不产生消息、不挂起当前任务，也不创建新的 VM。"
       ],
       "status": "implemented",
@@ -86,7 +86,7 @@
           "name": "target",
           "type": "string",
           "required": true,
-          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+          "description": "业务目标。单例可用 config；多例可用精确名称room#17/worker-east，或未被自定义实例同名占用的定义名room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
         },
         {
           "name": "protocol",
@@ -178,7 +178,8 @@
         "pull 组请求在领取前尚未绑定消费者；没有就绪消费者时仍可能成功排队，最终由领取或超时决定结果。",
         "对同一实例的 call 也走 MQ，并在当前处理器让出后执行新请求；同步内部函数调用直接写普通 Lua 函数调用。",
         "目标必须已 READY；init 中对当前仍在 STARTING 的自身调用不会作为同步内部调用执行。",
-        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。",
+        "自定义实例名称由module.start登记；精确自定义名优先于同名Definition的组路由，名称不存在不会猜测所属定义或回退其它实例。"
       ],
       "examples": [
         {
@@ -218,7 +219,7 @@
           "name": "target",
           "type": "string",
           "required": true,
-          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+          "description": "业务目标。单例可用 config；多例可用精确名称room#17/worker-east，或未被自定义实例同名占用的定义名room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
         },
         {
           "name": "protocol",
@@ -339,7 +340,7 @@
           "name": "target",
           "type": "string",
           "required": true,
-          "description": "业务目标。单例可用 config；多例可用精确名称 room#17，或裸定义名 room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
+          "description": "业务目标。单例可用 config；多例可用精确名称room#17/worker-east，或未被自定义实例同名占用的定义名room 让框架按该定义的 push/pull 配置分配。必须是非空、不含 NUL、少于 128 字节的字符串。"
         },
         {
           "name": "protocol",
@@ -399,7 +400,8 @@
         "true 不是业务成功确认；目标的 EVENT 处理器异常不会通过返回值发给发送者。",
         "被接纳的单向事件不会仅因发送者退出而自动取消。",
         "对已接纳事件进行应用重试可能重复业务效果；框架不承诺恰好一次。",
-        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。"
+        "max_payload与MQ预算包含编码元数据、sidecar描述符和ByteBuf可读逻辑长度；接纳拒绝/超时/取消/队列清理/解码OOM释放对应pin。零拷贝仍占原生pool和owner预算。",
+        "自定义实例名称由module.start登记；精确自定义名优先于同名Definition的组路由，名称不存在不会猜测所属定义或回退其它实例。"
       ],
       "examples": [
         {
@@ -545,12 +547,14 @@
     {
       "id": "module-start",
       "name": "module.start",
-      "signature": "module.start(definition_name) → instance_name",
+      "signature": "module.start(definition_name [, instance_name]) → instance_name",
       "category": "实例生命周期",
-      "summary": "启动已配置的单例 module。",
+      "summary": "启动已登记的单例或多例定义，多例可指定全局唯一实例名。",
       "description": [
-        "只接受启动配置 modules 中声明的 singleton 定义名。构建源码捕获与 VM，入口加载成功后运行可选 init；没有 init 时直接进入 READY。",
-        "返回名称不表示 init 已执行结束。若已存在未 CLOSED/FAILED 的同名单例，直接返回该实例名称，不创建第二个 VM。"
+        "只查当前Runtime已登记的Definition：启动配置modules的键或此前module.load成功登记的目录/系统定义；不按名称搜索磁盘、不隐式执行module.load。NO_MODULE表示定义未登记，模块源码修改仍按原捕获/重启规则。",
+        "instance_mode在启动配置modules[定义名]中指定，缺省singleton；目录module由首次module.load(options.instance_mode)登记并固定，内置系统catalog固定模式优先。package.wd描述编译期归属和权限，不替代运行时定义登记。",
+        "singleton省略名称或名称等于定义名时沿原去重规则返回；multiple每次创建新实例，省略instance_name生成定义名#N，指定时使用原样名称。实例名在整个Runtime全局唯一，包含其它定义和CLOSED/FAILED保留记录；冲突拒绝，不覆盖或改投。",
+        "返回名称表示接纳，不表示init完成；init参数沿该定义startup_args，不增加参数覆盖语义。number为该定义内自动分配的独立数字身份，不从自定义名称解析；spawn显式编号仍尊重这些已保留编号。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -559,14 +563,21 @@
           "name": "definition_name",
           "type": "string",
           "required": true,
-          "description": "已配置的单例定义名，例如 config。不能传裸多例定义替代 spawn。"
+          "description": "已登记的定义名；配置modules的键。无文件搜索。"
+        },
+        {
+          "name": "instance_name",
+          "type": "string|nil",
+          "required": false,
+          "default": "单例定义名；多例自动生成定义名#N",
+          "description": "多例可选精确名称：普通名1..80字节，由ASCII字母/数字/_/-/.组成；也接受现有base#正整数形式（总长<128字节、编号<=INT64_MAX）。不要求以所属定义名为前缀。单例只允许原定义名。"
         }
       ],
       "returns": [
         {
           "name": "instance_name",
           "type": "string",
-          "description": "单例完整名称，等于定义名；可能仍处于 STARTING 或已有实例的其他存活状态。"
+          "description": "实际精确实例名；可能仍处于STARTING。自定义名称可用于call/send/status/list结果、stop/restart及管理接口。"
         }
       ],
       "errors": [
@@ -583,10 +594,6 @@
           "description": "没有对应的 module 定义。"
         },
         {
-          "code": "INSTANCE_TARGET_REQUIRED",
-          "description": "定义是 multiple，应使用 module.spawn。"
-        },
-        {
           "code": "INSTANCE_RESERVED",
           "description": "同名记录已 CLOSED/FAILED，名称保留；需要 module.restart。"
         },
@@ -601,6 +608,18 @@
         {
           "code": "源码加载/启动错误",
           "description": "源码捕获、归属、编译或入口导出校验失败时透传错误字符串。"
+        },
+        {
+          "code": "INVALID_INSTANCE_NAME / SINGLETON_NAME_FIXED",
+          "description": "非法实例名称，或试图为单例改名。"
+        },
+        {
+          "code": "INSTANCE_NAME_CONFLICT",
+          "description": "自定义名已由任意定义的实例保留；不得覆盖或复活，关闭/失败实例用restart。"
+        },
+        {
+          "code": "INSTANCE_ID_EXHAUSTED / INSTANCE_ID_CONFLICT",
+          "description": "定义的数字身份耗尽或冲突。"
         }
       ],
       "notes": [
@@ -608,13 +627,20 @@
         "下面的错误通过 Lua error 抛出，除非该条明确说明为 nil, error 返回；需要恢复处理时使用 pcall。",
         "本函数不 yield 等待 READY；可用 module.status 查询并在当前任务内 sleep 让启动任务运行。",
         "对 QUIESCING 的现有单例调用 start 仍返回该记录，不撤销已请求的停止。",
-        "进入 VM 启动后失败可能保留 FAILED 名称记录；不会把失败当作未发生。"
+        "进入 VM 启动后失败可能保留 FAILED 名称记录；不会把失败当作未发生。",
+        "消息路由优先命中自定义精确实例名；没有该命中时，原定义名继续用于多例组路由。若自定义实例名等于某定义名，该名称指向精确实例，避免用同名方式访问原组路由；不存在的自定义名不回退到其它实例。",
+        "start实际失败使用ws.module ERROR，operation=module.start、phase=start、安全target/code与调用方任务/世代；每调用方每秒最多一条，failures为饱和累计计数，保留原异常，不记录启动参数或原始异常。"
       ],
       "examples": [
         {
           "title": "Lua兼容片段：启动并等待单例就绪",
           "language": "lua",
           "code": "local module = require \"ws.module\"\nreturn {\n    init = function()\n        local name = module.start(\"config\")\n        while true do\n            local info = module.status(name)\n            if info.state == \"READY\" then break end\n            assert(info.state ~= \"FAILED\" and info.state ~= \"CLOSED\", info.state)\n            module.sleep(1)\n        end\n        print(\"ready:\", name)\n    end,\n}"
+        },
+        {
+          "title": "多例自定义名称（Lua兼容；完整WS见examples/named_instances）",
+          "language": "lua",
+          "code": "local module=require(\"ws.module\")\nreturn {init=function()\n local east=module.start(\"worker\",\"worker-east\")\n local west=module.start(\"worker\",\"worker-west\")\n while module.status(east).state==\"STARTING\" do module.sleep(1) end\n print(module.call(east,\"lua\",\"who\"))\nend}"
         }
       ],
       "source": "src/runtime.c"

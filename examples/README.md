@@ -53,3 +53,4 @@ HTTP handler 是普通业务回调，不经额外 module 的 MQ。`http_debug` �
 独立脚本示例见 [scripts](scripts/README.md)：`ws run examples/scripts/hello.ws -- Alice`。支持源码内 `--ws:gen` 命令，只有显式 `ws gen` 会执行；同目录可运行 `ws gen --project examples/scripts`。
 
 - [debug_tools](debug_tools/README.md)：一次注册业务回调，同时提供Telnet命令和Web声明式调试页面；含上下键历史说明。
+- [named_instances](named_instances/README.md)：启动配置定义单/多例；module.start指定全局唯一实例名，精确调用与停止。

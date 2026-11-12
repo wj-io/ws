@@ -136,6 +136,7 @@ static int signal_debug_activate(lua_State *L) {
     Definition *definition = find_definition(rt, builtin->name);
     Module *existing = find_module(rt, builtin->name);
     if (definition && definition->system_role != builtin->role) return luaL_error(L, "MODULE_NAME_CONFLICT");
+    if (existing && existing->def->system_role != builtin->role) return luaL_error(L,"MODULE_NAME_CONFLICT");
     if (existing) {
         if (existing->restart_pending || existing->state == M_READY || existing->state == M_STARTING || existing->state == M_LOADING)
             return 0;

@@ -24,3 +24,20 @@ __pycache__/
 !/clib/
 /clib/**/build*/
 /modules/ws/http_debug/web/node_modules/
+
+# Reproducible developer outputs; source JSON/maps/assets and READMEs stay tracked.
+/docs/api/index.html
+/docs/language/index.html
+/docs/language/assets/style.css
+/language/sdk/index.json
+/language/sdk/**/*.wd
+/stubs/**/*.lua
+/modules/ws/http_debug/assets.ws
+
+# Packaged/linked binaries outside the standard build directory.
+*.vsix
+*.dylib
+*.so
+*.so.*
+*.dll
+*.exe

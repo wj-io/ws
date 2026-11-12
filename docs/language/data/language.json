@@ -1297,7 +1297,7 @@
         "HTTP options.echo_print默认true，工作台“同时将 print 输出到进程终端”默认勾选；有界print捕获仍在页面显示，并尽力写WS进程stdout。设false只关闭终端回显。原生admin.exec默认false；回显不额外输出返回值、不经过ws.log，stdout错误/满/关闭不影响捕获或脚本结果。多个VM的终端输出可能交错，页面按目标分别展示。",
         "全部执行最多4并发，单目标失败继续其它目标。时间、指令和内存仍是每VM独立预算；批次文本输出总预算1MiB。N为快照READY数，每目标max_output_bytes=min(用户设定,max(1024,floor(1048576/N)))；N=0不发请求。当前实例列表最多1000项。页面保留的output/values/error文本也总计限1MiB，按UTF-8边界截断，逐实例显示结果/错误/跳过/未知。",
         "点击“停止调度”、离开工作台或卸载页面只停止未开始目标并结束浏览器等待；在途目标标为结果未知，服务器任务和副作用可能继续，不回滚已完成目标。所有POST均不自动重试，整批不是事务或跨module一致性快照。",
-        "Module页面允许直接重启运行中实例；请求仅接纳后台准备，准备时旧READY继续工作，结合restart_pending/restart_error和incarnation追踪切换。失败准备保留旧VM，成功后按原实例args新建VM；新init失败无法回滚。start仍是单例定义操作，当前后台不能通过页面自停/自重启。",
+        "Module页面允许直接重启运行中实例；请求仅接纳后台准备，准备时旧READY继续工作，结合restart_pending/restart_error和incarnation追踪切换。失败准备保留旧VM，成功后按原实例args新建VM；新init失败无法回滚。页面start按钮仍限单例；module.start支持已登记多例并可指定精确名称，当前后台不能通过页面自停/自重启。",
         "完整热更新与Web profiler适配当前均未实现，页面如实显示；hot-update接口返回501，不用重启冒充热更新。",
         "每次init先建立host=127.0.0.1、port=32324、max_clients=32、allowed_hosts空数组、token=nil的默认值，复制原load args，再用conf.load_section(\"http_debug\",对象)读取当前Runtime全局段，最后严格configured校验并bind；优先级为默认值 < load args < [http_debug]。CLI --mod没有module参数，但同样读取全局段。",
         "只有CONF_SECTION_NOT_FOUND可忽略并沿用默认值/原args；其它读取错误、未知字段、非法类型/范围或Host/token安全检查失败均拒绝启动。仅init读取一次，文件reload或后续缓存更新不会在线修改监听地址、端口、token或allowed_hosts；对已READY单例重复load不重新初始化。restart保留最初原args并重新读取最新缓存；段不存在时回到原args/default，若其它文件仍有同名段则按缓存整段回退规则选择。",
@@ -1486,6 +1486,33 @@
         "../../src/diagnostics/debug_tools.inc",
         "../../src/diagnostics/debug_tools.lua",
         "../../examples/debug_tools/README.md"
+      ]
+    },
+    {
+      "id": "framework-named-instances",
+      "title": "定义名、实例模式与具名多例",
+      "section": "框架与 module",
+      "status": "implemented",
+      "summary": "module.start接受已登记的定义，多例可指定全局唯一名称。",
+      "description": [
+        "启动配置modules的键是运行时定义名；instance_mode省略为singleton，multiple允许多VM。entry_script相对source_root选择入口，package.wd管理编译归属与导入权限，不自动登记运行时定义。目录库由首次module.load登记，系统catalog可固定模式。",
+        "module.start(definition_name,instance_name?)不搜索磁盘、不隐式load。多例省略名称生成定义名#N，指定名称不要求定义名前缀，但必须满足名称格式、全Runtime唯一（关闭/失败记录也保留）；单例不能改名。数字number独立于文本名称。",
+        "call/send精确自定义实例名优先于同名Definition的组路由；建议区分命名以保留组入口。返回名称仅接纳，不等于READY。stop/restart使用精确名称，重启保留名称与原启动参数，不保留VM状态。"
+      ],
+      "examples": [
+        {
+          "title": "在init中启动具名多例（worker须在运行配置登记）",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local m=require(\"ws.module\")\nlocal type T=require(\"ws.types\")\nreturn {init=function()\n local name=m.start(\"worker\",\"worker-east\")\n while true do\n  local s=assert(m.status(name)) as T.WsModuleStatus\n  if s.state==\"READY\" then break end\n  assert(s.state~=\"FAILED\",s.state)\n  m.sleep(1)\n end\n print(name)\nend}"
+        }
+      ],
+      "notes": [
+        "完整配置、模块源码和构建/执行命令见examples/named_instances。静态shared.publisher仍按其既有配置校验规则，不从任意自定义实例名推导数字发布者。"
+      ],
+      "sources": [
+        "../../examples/named_instances/README.md",
+        "../api/index.html#module-start"
       ]
     }
   ]

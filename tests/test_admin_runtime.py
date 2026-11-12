@@ -297,13 +297,15 @@ module.sleep(1)
 assert(admin.status("app").state=="CLOSED")
 ''')
 
-    def test_native_module_vm_has_builtins_without_project_import_permission(self):
+    def test_native_module_vm_has_builtins_without_business_source_capture(self):
         self.success('''local target=module.load("c.counter",{args={initial=2}})
 local result=admin.exec(target,'local m=require("ws.module"); print(m.self()); return m.self()')
 assert(result.ok,result.error)
 assert(result.output==target.."\\n")
 local denied=admin.exec(target,'local state=require("app.state"); return state.value')
-assert(not denied.ok and string.find(denied.error,"ADMIN_IMPORT_FORBIDDEN",1,true))
+-- Native Lua require retains its own searchers; the native VM has no app capture.
+assert(not denied.ok and (string.find(denied.error,"no matching module in WS capture/catalog",1,true)
+ or string.find(denied.error,"ADMIN_IMPORT_FORBIDDEN",1,true)))
 local no_privilege=admin.exec("app",'local a=require("ws.admin"); return a.modules()')
 assert(not no_privilege.ok and string.find(no_privilege.error,"ADMIN_FORBIDDEN",1,true))
 assert(module.call(target,"lua","add",3)==5)

@@ -634,7 +634,7 @@
     {
       "id": "http-debug-lifecycle",
       "name": "POST /api/v1/modules/start|stop|restart",
-      "signature": "POST /api/v1/modules/{start|stop|restart} {name}",
+      "signature": "POST /api/v1/modules/{start|stop|restart} {name, instance_name?}",
       "category": "Web 调试管理",
       "summary": "管理精确实例生命周期。",
       "status": "implemented",
@@ -653,6 +653,12 @@
           "required": true,
           "default": "无",
           "description": "1..127字节精确实例名，例如room#7。"
+        },
+        {
+          "name": "instance_name",
+          "type": "string",
+          "required": false,
+          "description": "仅start使用：对已登记的多例定义指定全局唯一实例名。此时name是定义名，返回data.name为实际新实例名；冲突不覆盖、不改为restart。省略时保留已有关闭记录的restart兼容行为，其余调用module.start并返回实际名称。"
         }
       ],
       "returns": [
@@ -684,7 +690,7 @@
       ],
       "notes": [
         "stop/restart属于生命周期操作，不是保留状态热更新；HTTP仍禁止停止或重启当前Web后台自身，以保留当前管理入口。底层module.restart可自重启，不代表该HTTP管理动作开放此操作。",
-        "start仅用于未启动/关闭失败的单例定义，已保留记录依框架规则使用restart；多例按精确#id重启。页面允许运行中直接restart，pending时禁用重复提交；QUIESCING也可请求，LOADING/原生closing拒绝。",
+        "页面start按钮仍用于单例；HTTP start可为已登记多例创建具名实例。已保留实例使用restart；多例按精确数字或自定义名称重启。页面允许运行中直接restart，pending时禁用重复提交；QUIESCING也可请求，LOADING/原生closing拒绝。",
         "stop取消未提交候选时restart_pending立即false、restart_error=RESTART_CANCELLED，后台编译可能继续收尾但结果不会稍后复活实例；新init开始后的副作用无法靠stop回滚。",
         "源码/编译失败写有界restart_error，准备失败可仍state=READY且旧incarnation不变；新VM启动失败则FAILED。仅当pending=false、无错误且READY/新世代符合预期时才显示完成。"
       ],

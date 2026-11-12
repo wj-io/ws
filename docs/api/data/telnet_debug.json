@@ -245,7 +245,7 @@
       "description": [
         "list枚举当前进程已创建的实例，可按定义名过滤；status接受精确实例名。状态、active、queued和sessions来自框架；sessions是RPC等待数。",
         "memory在统计开启时显示Lua堆、ByteBuf配额计费、MQ和网络计费，不能将共享块重复计费求和当RSS。cpu默认等待1000ms后取第二次快照，以Δtask_cpu_ns/Δmonotonic_ns计算一个核心100%的区间占比。",
-        "load按c./ws.目录module机制加载，可指定多例编号，返回时目标READY；start用于定义单例，stop接纳排空请求并取消未提交重启。restart可对运行中或已关闭/失败的精确实例直接提交，返回名称只表示后台准备已接纳；无需先stop，旧READY准备时继续工作。load超时不会回放或取消公共初始化。",
+        "load按c./ws.目录module机制加载，可指定多例编号，返回时目标READY；start用于已登记定义，支持start NAME [INSTANCE]，多例可指定全局唯一名称，stop接纳排空请求并取消未提交重启。restart可对运行中或已关闭/失败的精确实例直接提交，返回名称只表示后台准备已接纳；无需先stop，旧READY准备时继续工作。load超时不会回放或取消公共初始化。",
         "基础命令错误只影响本次响应，不关闭整个进程。未知命令给出help提示；quit只关闭本连接。",
         "重启按restart_sources可信配置编译原WS入口，或刷新原source_root/catalog/current中的最新发布代；保留原实例args、name/#id，成功后新建VM/incarnation并取消旧任务/MQ/RPC/net，不保留Lua状态。终端不能指定project_root/build_root、替换入口或重新传入args。",
         "status显示restart_pending和restart_error。pending涵盖退避、准备、提交及新init；准备失败保留旧VM，error最多2047字节。只有新世代进入READY并结束pending才是完成；新init失败无法回滚。每Runtime最多一个准备任务，同目标重复RESTART_PENDING，其它占位RESTART_BUSY。",

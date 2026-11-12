@@ -1067,6 +1067,93 @@ end}
         self.assert_success(result, "ROUTE_NAMES_OK")
 
 
+    def test_named_start_routing_reservations_and_restart(self):
+        result=self.run_fixture({
+            'worker/main.lua': 'local m=require("ws.module");return {dispatch=function() return m.self() end}',
+            'other/main.lua': 'return {dispatch=function() return "other" end}',
+            'client/main.lua': r'''
+local m=require("ws.module")
+local function ready(name,old)
+ for i=1,1000 do
+  local s=assert(m.status(name))
+  if s.state=="READY" and not s.restart_pending and (not old or s.incarnation~=old) then return s end
+  assert(s.state~="FAILED",s.restart_error);m.sleep(1)
+ end
+ error("not ready")
+end
+return {init=function()
+ local east=m.start("worker","east")
+ local west=m.start("worker","west")
+ assert(east=="east" and west=="west")
+ ready(east);ready(west)
+ assert(m.call(east,"lua","who")==east and m.call(west,"lua","who")==west)
+ local list=m.list("worker");assert(#list==2)
+ local ok,err=pcall(m.start,"other","east")
+ assert(not ok and tostring(err):find("INSTANCE_NAME_CONFLICT",1,true))
+ local collision=m.start("worker","worker")
+ ready(collision)
+ assert(m.call("worker","lua","who")=="worker") -- exact custom name wins
+ local old=m.status(east).incarnation
+ assert(m.restart(east)==east);ready(east,old)
+ assert(m.call(east,"lua","who")==east)
+ m.stop(west)
+ while m.status(west).state~="CLOSED" do m.sleep(1) end
+ ok,err=pcall(m.start,"worker",west)
+ assert(not ok and tostring(err):find("INSTANCE_NAME_CONFLICT",1,true))
+ ok,err=pcall(m.call,"missing-name","lua","who")
+ assert(not ok and tostring(err):find("NO_INSTANCE",1,true))
+ print("NAMED_START_OK")
+end}
+'''},[module_definition('worker',mode='multiple'),module_definition('other',mode='multiple'),module_definition('client')],'{name="client"}')
+        self.assert_success(result,'NAMED_START_OK')
+
+    def test_named_start_number_identity_and_global_singleton_collision(self):
+        result=self.run_fixture({
+            'worker/main.lua': 'local m=require("ws.module");return {dispatch=function() return m.self() end}',
+            'solo/main.lua': 'return {dispatch=function() return "solo" end}',
+            'client/main.lua': r'''
+local m=require("ws.module")
+return {init=function()
+ assert(m.start("worker","worker#17")=="worker#17")
+ for _,id in ipairs({1,17}) do
+  local ok,err=pcall(m.spawn,"worker",{id=id})
+  assert(not ok and tostring(err):find("INSTANCE_ID_CONFLICT",1,true))
+ end
+ assert(m.start("worker")=="worker#2")
+ assert(m.start("worker","solo")=="solo")
+ local ok,err=pcall(m.start,"solo")
+ assert(not ok and tostring(err):find("INSTANCE_NAME_CONFLICT",1,true))
+ ok,err=pcall(m.start,"solo","renamed")
+ assert(not ok and tostring(err):find("SINGLETON_NAME_FIXED",1,true))
+ for _,name in ipairs({"bad name","bad#0","bad#-1","bad\n#2",string.rep("x",81)}) do
+  ok,err=pcall(m.start,"worker",name)
+  assert(not ok and tostring(err):find("INVALID_INSTANCE_NAME",1,true))
+ end
+ ok,err=pcall(m.start,"not_registered")
+ assert(not ok and tostring(err):find("NO_MODULE",1,true))
+ print("NAMED_IDENTITY_OK")
+end}
+'''},[module_definition('worker',mode='multiple'),module_definition('solo'),module_definition('client')],'{name="client"}')
+        self.assert_success(result,'NAMED_IDENTITY_OK')
+
+    def test_named_start_cannot_impersonate_builtin_debug_module(self):
+        result=self.run_fixture({
+            'worker/main.lua': 'return {dispatch=function() return pcall(require,"ws.admin") end}',
+            'client/main.lua': r'''
+local m=require("ws.module")
+return {init=function()
+ local name=m.start("worker","ws.telnet_debug")
+ while m.status(name).state~="READY" do m.sleep(1) end
+ local allowed=m.call(name,"lua","probe");assert(not allowed)
+ local ok,err=pcall(m.load,"ws.telnet_debug")
+ assert(not ok and (tostring(err):find("INSTANCE_NAME_CONFLICT",1,true) or tostring(err):find("MODULE_NAME_CONFLICT",1,true)))
+ assert(m.call(name,"lua","probe")==false)
+ print("NAMED_BUILTIN_TRUST_OK")
+end}
+'''},[module_definition('worker',mode='multiple'),module_definition('client')],'{name="client"}')
+        self.assert_success(result,'NAMED_BUILTIN_TRUST_OK')
+
+
 def main() -> int:
     global BINARY
     parser = argparse.ArgumentParser(description=__doc__)

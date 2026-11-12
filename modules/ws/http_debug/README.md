@@ -217,3 +217,7 @@ make test-http
 支持metrics/table/form/json声明式布局。执行走 `POST /api/v1/tools/call`，
 绑定目录快照的实例incarnation，副作用操作需确认，不自动重试。业务回调与Telnet共用，
 没有自定义HTML/JS注入。完整示例见 `examples/debug_tools/README.md`。
+
+`POST /api/v1/modules/start` 可传 `{name:"worker",instance_name:"worker-east"}`，
+为已登记的多例定义创建全局唯一名称；返回实际 `data.name`。省略instance_name时保留既有关闭记录的restart兼容行为。
+页面现有start按钮仍限制单例；具名多例也可从WS工作台调用module.start，或在Telnet使用start NAME INSTANCE。

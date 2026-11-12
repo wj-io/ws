@@ -10,7 +10,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ("config", "debugging", "demo", "generation", "log_controls", "logging", "monitoring",
             "test_loading", "testing", "ws_language", "network", "wcp", "native_module", "lualib", "telnet_debug",
-            "http_server", "http_debug", "mysql", "redis")
+            "http_server", "http_debug", "mysql", "redis", "named_instances")
 NATIVE_EXAMPLES = {"mysql", "redis"}
 TEST_EXAMPLES = {"test_loading", "testing"}
 

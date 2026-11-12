@@ -607,6 +607,10 @@ static int api_load_impl(lua_State *L) {
         else
             snprintf(exact, sizeof exact, "%s", name);
         target = find_module(caller->rt, exact);
+        if(target && (target->def!=d || (multiple && target->number!=(uint64_t)id))){
+            ws_payload_clear(&arguments);
+            return luaL_error(L,"INSTANCE_NAME_CONFLICT");
+        }
         if (target &&
             (target->state == M_CLOSED || target->state == M_FAILED)) {
             ws_payload_clear(&arguments);
@@ -645,7 +649,7 @@ static const char *load_error_code(lua_State *L, int status) {
         "INVALID_EXTENSION_NAME", "INVALID_LOAD_OPTIONS", "INVALID_MODULE_NAME",
         "INVALID_INSTANCE_NUMBER", "SYSTEM_MODULE_MODE_CONFLICT", "MODULE_NAME_CONFLICT",
         "MODULE_MODE_CONFLICT", "SINGLETON_INSTANCE_NUMBER", "SYSTEM_MODULE_NOT_BUILT",
-        "EXTENSION_NOT_FOUND", "EXTENSION_NOT_BUILT", "INSTANCE_RESERVED",
+        "EXTENSION_NOT_FOUND", "EXTENSION_NOT_BUILT", "INSTANCE_RESERVED", "INSTANCE_NAME_CONFLICT",
         "MODULE_DEPENDENCY_CYCLE", "MODULE_START_FAILED", "MODULE_STOPPING",
         "PREPARE_EFFECT_FORBIDDEN", "NOT_YIELDABLE", "NO_MANAGED_TASK",
         "TEST_MICRO_ASYNC", "TEST_PREDICATE_YIELD", "OUT_OF_MEMORY", "TIMEOUT", NULL

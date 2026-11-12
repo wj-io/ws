@@ -1,5 +1,7 @@
 # WS language SDK
 
+生成的 `.wd` 和 `index.json` 不纳入 Git；此 README 继续跟踪。新 checkout 运行 `make` 或 `make language-sdk`，声明与索引由 API 数据、类型映射及类库 catalog 重建。
+
 `ws/*.wd` 是编译器专用声明，wd 表示 WS declaration，不是业务代码，不生成 Lua，也不加入业务源码路径。`ws.types` 仅供 `local type T = require("ws.types")` 使用，运行时没有同名模块。旧 `.d.ws` 后缀不再接受，应改名为 `.wd`。
 
 `.wd` 可以描述 SDK、受支持的原生实现和项目类型，本身不是 C FFI 实现。原生 module 使用版本化`WsNativeModuleV1`与host函数表：可信配置`native_library`或`module.load("c.counter")`在运行时装载共享库，跨module仍通过MQ。显式`ws native export`从实际descriptor生成`interface.wd`、`client.ws`和schema；typed client先握手校验契约，再调用目标。普通`ws check/build`不会加载动态库。单独写一个`.wd`仍不能调用任意C ABI；普通`require`只能访问已经登记并提供实现的类库，不能任意装载外部动态库，也不提供动态卸载。内部`ws_loader_set_native`仍是宿主resolver接点，项目声明不能代替缺失的`.ws`值实现。完整用法见[原生module示例](../../examples/native_module/README.md)。

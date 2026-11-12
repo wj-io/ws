@@ -17,7 +17,7 @@ jobs:
       - name: Record the native runner platform
         run: make -s print-platform
       - name: Build this runner's native distribution
-        run: make -j4 native
+        run: make -j4 native stubs docs
       - name: Install locked Web Debug test dependencies
         run: npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund
       - name: Test this runner's native reactor and service runtime

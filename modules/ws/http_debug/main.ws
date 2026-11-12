@@ -384,9 +384,13 @@ local function execute(path: string, body: {string:any}): any
       if name == module.self() then error("DEBUG_SELF_ACTION_FORBIDDEN") end
       if path == "/api/v1/modules/start" and actions[name] then error("INSTANCE_ACTION_BUSY") end
       if path == "/api/v1/modules/start" then
-         local current=module.status(name)
-         if current is T.WsModuleStatus and (current.state == "CLOSED" or current.state == "FAILED") then module.restart(name)
-         else module.start(name) end
+         local instance_name=body.instance_name
+         if instance_name ~= nil then name=module.start(name,text(instance_name,"instance_name",127))
+         else
+            local current=module.status(name)
+            if current is T.WsModuleStatus and (current.state == "CLOSED" or current.state == "FAILED") then module.restart(name)
+            else name=module.start(name) end
+         end
       elseif path == "/api/v1/modules/stop" then module.stop(name)
       else module.restart(name) end
       return {name=name,accepted=true,status=module.status(name)}

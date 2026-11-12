@@ -668,6 +668,19 @@ return true'''
         self.assertNotEqual(self.api('/tools/call',body)[0],200)
 
 
+    def test_start_named_multiple_returns_actual_instance(self):
+        self.start()
+        status,result=self.api('/modules/load',{'name':'c.counter','instance_mode':'multiple','args':{'initial':5}})
+        self.assertEqual(status,200,result)
+        status,result=self.api('/modules/start',{'name':'c.counter','instance_name':'counter-east'})
+        self.assertEqual(status,200,result)
+        self.assertEqual(result['data']['name'],'counter-east')
+        self.assertEqual(result['data']['status']['name'],'counter-east')
+        result=self.execute_in_app('local m=require("ws.module");return m.call("counter-east","lua","get")')
+        self.assertEqual(result['values'],['5'])
+        self.assertNotEqual(self.api('/modules/start',{'name':'c.counter','instance_name':'counter-east'})[0],200)
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--binary',type=Path,default=BINARY)
     args,rest=parser.parse_known_args();BINARY=args.binary.resolve()

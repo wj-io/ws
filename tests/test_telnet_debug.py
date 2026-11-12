@@ -546,6 +546,17 @@ end}
         self.assertNotIn('SECRET',receive(other))
 
 
+    def test_start_named_native_multiple_uses_registered_definition(self):
+        self.start()
+        client=self.connect()
+        self.assertIn('c.counter#1',client.command('exec app -- local m=require("ws.module"); return m.load("c.counter",{instance_mode="multiple"})'))
+        self.assertIn('start accepted counter-east',client.command('start c.counter counter-east'))
+        self.assertIn('READY',client.command('status counter-east'))
+        self.assertIn('7',client.command('exec app -- local m=require("ws.module"); return m.call("counter-east","lua","add",7)'))
+        self.assertIn('0',client.command('exec app -- local m=require("ws.module"); return m.call("c.counter#1","lua","get")'))
+        self.assertIn('INSTANCE_NAME_CONFLICT',client.command('start c.counter counter-east'))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, default=BINARY)

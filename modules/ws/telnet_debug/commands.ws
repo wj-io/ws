@@ -402,11 +402,12 @@ ID 可省略，遵循已登记的实例模式；多例省略 ID 自动编号。�
 成功返回 READY 加精确实例名；可 yield 等待初始化。默认等待预算为运行配置 call_timeout_ms。
 超时结束等待，不保证取消已开始初始化；不会重放。同名单例重复加载复用；CLOSED/FAILED 记录请用 restart。
 示例：load ws.counter；load ws.counter 7；load c.counter。]]},
-   {name="start",syntax="start NAME",summary="请求启动已定义的单例。",public=false,
-      details=[[NAME 必填，为已定义的单例名称；不接受多例组来自动创建新编号。
+   {name="start",syntax="start NAME [INSTANCE]",summary="启动已定义模块；多例可指定实例名称。",public=false,
+      details=[[NAME 必填，为已登记的定义名；不搜索文件系统。支持单例与多例。
 返回 start accepted 只表示接纳，不等待 init 完成；已保留的 CLOSED/FAILED 实例请用 restart。
+多例省略INSTANCE自动生成NAME#N；指定名称必须全局唯一，不能覆盖已保留记录。
 使用原定义参数，不接受新源码路径、编号或启动参数；需要创建目录 module 时使用 load。
-示例：start config；status config。
+示例：start config；start worker worker-east；status worker-east。
 启动失败需从后续 state/failure 观察，不能把 accepted 当作 READY。]]},
    {name="stop",syntax="stop INSTANCE",summary="请求停止精确实例，取消尚未提交的重启准备。",public=false,
       details=[[INSTANCE 必填，如 room#7。返回 stop accepted 只表示接纳，不代表已排空或关闭。
@@ -554,8 +555,8 @@ local function handle(session: P.Session, line: string, options: P.Options): str
       else loaded = module.load(arguments[2]) end
       return "READY " .. loaded .. "\n", false
    elseif verb == "start" then
-      arity(arguments, 2, 2, "start NAME")
-      return "start accepted " .. module.start(arguments[2]) .. "\n", false
+      arity(arguments, 2, 3, "start NAME [INSTANCE]")
+      return "start accepted " .. module.start(arguments[2],arguments[3]) .. "\n", false
    elseif verb == "stop" then
       arity(arguments, 2, 2, "stop INSTANCE")
       module.stop(arguments[2])

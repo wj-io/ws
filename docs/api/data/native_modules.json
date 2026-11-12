@@ -151,6 +151,10 @@
         {
           "code": "SYSTEM_MODULE_NOT_BUILT",
           "description": "二进制相邻固定根内的系统module代/原生库缺失或无效；WS系统module的来源不被业务module_paths.ws替换。"
+        },
+        {
+          "code": "INSTANCE_NAME_CONFLICT",
+          "description": "目标精确名称已被其它定义的自定义实例占用，或其文本#id与实际数字身份不一致；不复用冒名实例，不授予系统管理权限。"
         }
       ],
       "notes": [

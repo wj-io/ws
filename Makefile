@@ -141,7 +141,11 @@ web-debug:
 	cd modules/ws/http_debug/web && npm run build
 	$(PYTHON) tools/build_web_assets.py
 
-check-web-debug:
+# Embedding verified, committed dist bytes needs only Python, never npm/network.
+modules/ws/http_debug/assets.ws:
+	$(PYTHON) tools/build_web_assets.py
+
+check-web-debug: | modules/ws/http_debug/assets.ws
 	$(PYTHON) tools/build_web_assets.py --check
 
 test-web-debug: check-web-debug
@@ -448,14 +452,19 @@ language-sdk: version-sync
 check-language-sdk: check-version
 	$(PYTHON) tools/build_ws_language_sdk.py --check
 
-language-docs: language-sdk
+# The language reference validates links to the API page; create it first on a
+# source-only checkout. Both pages remain reproducible local outputs.
+.PHONY: api-docs
+api-docs: language-sdk
+	$(PYTHON) tools/build_api_docs.py
+
+language-docs: api-docs
 	$(PYTHON) tools/build_ws_language_docs.py
 
 check-language-docs: check-language-sdk
 	$(PYTHON) tools/build_ws_language_docs.py --check
 
 docs: language-docs
-	$(PYTHON) tools/build_api_docs.py
 
 check-docs: check-language-docs
 	$(PYTHON) tools/build_api_docs.py --check

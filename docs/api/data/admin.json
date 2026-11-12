@@ -45,7 +45,7 @@
         {
           "name": "info.name",
           "type": "string",
-          "description": "精确实例名，多例包含#id。"
+          "description": "精确实例名，多例使用#id或已登记的自定义名称。"
         },
         {
           "name": "info.definition",
@@ -392,7 +392,7 @@
           "name": "instance_name",
           "type": "string",
           "required": true,
-          "description": "精确实例名（多例含 #id），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
+          "description": "精确实例名（多例可为 #id 或自定义名称），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
         },
         {
           "name": "source",
@@ -534,7 +534,7 @@
           "name": "instance_name",
           "type": "string",
           "required": true,
-          "description": "精确实例名（多例含 #id），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
+          "description": "精确实例名（多例可为 #id 或自定义名称），必须存在且 READY；不使用定义组名、裸 base 或负载均衡。"
         },
         {
           "name": "filename",

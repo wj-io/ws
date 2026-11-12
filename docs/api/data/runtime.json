@@ -840,7 +840,7 @@
           "type": "string[]",
           "required": false,
           "default": "{}",
-          "description": "自定义管理module的ws.admin精确实例名数组；多例需带#id，不接受组名授权全部实例。最多128个，重复或非数组拒绝；只能由可信启动配置授权。真实内置ws.telnet_debug自动授权，不依赖此名单；业务不能通过同名或load选项冒充。"
+          "description": "自定义管理module的ws.admin精确实例名数组；多例使用精确#id或自定义名称，不接受组名授权全部实例。最多128个，重复或非数组拒绝；只能由可信启动配置授权。真实内置ws.telnet_debug自动授权，不依赖此名单；业务不能通过同名或load选项冒充。"
         },
         {
           "name": "admin_script_root",
@@ -919,7 +919,7 @@
       "category": "启动配置",
       "summary": "定义一个 module 的入口、实例模式、预算和路由。",
       "description": [
-        "单例直接使用定义名，多例使用 definition#正整数。每个具名实例拥有独立 Lua state、对象和 MQ；同定义实例不共享 Lua 表或闭包。",
+        "单例直接使用定义名，多例默认使用 definition#正整数，也可由module.start指定全局唯一名称。每个具名实例拥有独立 Lua state、对象和 MQ；同定义实例不共享 Lua 表或闭包。",
         "定义仅在进程启动解析，实例保留各自原startup_args。手动/自动重启重新准备新来源：有restart_sources则严格编译原WS入口，无则刷新保存发布选择路径；原READY在后台准备期间继续服务，失败保留旧VM。切换成功新VM重新初始化，不保留旧Lua堆。",
         "可选shutdown回调在旧VM中执行；新实例init必须等旧回调返回或超时、旧任务取消、Lua VM与原生资源关闭全部完成后才开始。关闭异常有独立shutdown_error并写入框架日志，按强制关闭后继续启动的策略处理，不伪装成保状态热更新。"
       ],
