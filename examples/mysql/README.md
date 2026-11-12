@@ -142,6 +142,11 @@ local created, create_err = module.call(db, "lua", "create_table", "users", {
 `update` 的 `conditions` 必须非空，避免误更新整表。复杂 SQL（JOIN、ORDER BY、
 LIKE、聚合、enum/set 等）继续使用 `query` / `execute`。
 
+页面新增“结构化 API”面板：选择 `insert` / `update` / `select` / `create_table`，
+编辑 JSON 参数数组即可测试。二进制值写成
+`{"type":"binary","value":"\u0000\u0001"}` 或 `{"type":"blob","value":"..."}`。
+`select` 的返回值仍以表格显示（最多 500 行）。
+
 ## 连接与安全
 
 - 连接信息只随本次 HTTP 请求发送到本机 module，不写入浏览器 localStorage。

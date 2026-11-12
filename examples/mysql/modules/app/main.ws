@@ -51,6 +51,9 @@ thead th { position: sticky; top: 0; z-index: 1; background: #fff; white-space: 
 th { position: sticky; top: 0; background: #f8fafc; z-index: 1; }
 td.null { color: #94a3b8; font-style: italic; }
 tr:last-child td { border-bottom: 0; }
+h2 { margin: 0 0 10px; font-size: 16px; }
+.api-args { min-height: 120px; }
+.hint.small { font-size: 12px; margin: 8px 0 0; }
 </style>
 </head>
 <body>
@@ -70,6 +73,20 @@ tr:last-child td { border-bottom: 0; }
 <div class="actions">
 <button onclick="ping()">测试连接</button>
 <button class="secondary" onclick="stats()">连接池统计</button>
+</div>
+</section>
+<section class="panel">
+<h2>结构化 API</h2>
+<div class="grid">
+<label>Method<select id="api-method" onchange="fillTemplate()">
+<option>insert</option><option>update</option><option>select</option><option>create_table</option>
+</select></label>
+<label>Args (JSON array)<textarea id="api-args" class="api-args"></textarea></label>
+</div>
+<p class="hint small">二进制值写成 {"type":"binary","value":"\u0000\u0001"}；普通字符串直接传。</p>
+<div class="actions">
+<button onclick="callAPI()">执行结构化 API</button>
+<button class="secondary" onclick="fillTemplate()">填入示例</button>
 </div>
 </section>
 <section class="panel">
@@ -124,7 +141,18 @@ function showJSON(value) {
 function text(value) {
   if (value === null || value === undefined) return 'NULL';
   if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
+  const string = String(value);
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(string)) {
+    let escaped = '';
+    for (const ch of string) {
+      const code = ch.codePointAt(0);
+      escaped += (code < 32 || code === 127)
+        ? '\\x' + code.toString(16).padStart(2, '0')
+        : ch;
+    }
+    return escaped;
+  }
+  return string;
 }
 function showTable(value) {
   const result = value.result;
@@ -165,6 +193,38 @@ function show(value) {
     return;
   }
   showJSON(value);
+}
+const apiTemplates = {
+  insert: ['users', [
+    {column: 'name', value: 'alice'},
+    {column: 'data', type: 'blob', value: '\u0000\u0001'},
+    {column: 'note', type: 'null'},
+  ]],
+  update: ['users', [
+    {column: 'name', value: 'bob'},
+  ], [
+    {column: 'id', value: 1},
+  ]],
+  select: ['users', ['id', 'name'], [{column: 'id', value: 1}], {max_rows: 100}],
+  create_table: ['users_demo', [
+    {name: 'id', type: 'bigint', primary: true, auto_increment: true},
+    {name: 'name', type: 'varchar(64)', null: false},
+    {name: 'data', type: 'blob'},
+    {name: 'kind', type: 'varchar(16)', default: 'normal'},
+  ], {if_not_exists: true}],
+};
+function fillTemplate() {
+  const method = $('api-method').value;
+  $('api-args').value = JSON.stringify(apiTemplates[method] || [], null, 2);
+}
+fillTemplate();
+async function callAPI() {
+  try {
+    let args;
+    try { args = JSON.parse($('api-args').value || '[]'); }
+    catch (error) { show({ok: false, error: 'ARGS_JSON: ' + String(error)}); return; }
+    show(await post('/api/call', {config: config(), method: $('api-method').value, args: args}));
+  } catch (error) { show({ok: false, error: String(error)}); }
 }
 async function ping() {
   try { show(await post('/api/ping', {config: config()})); }
@@ -216,6 +276,33 @@ local function call2(target: string, protocol: T.WsProtocol, method: string, fir
    return value, problem
 end
 
+local function call3(target: string, protocol: T.WsProtocol, method: string, first: T.WsCodecValue,
+                    second: T.WsCodecValue, third: T.WsCodecValue): any, any
+   local ok, value, problem = pcall(module.call, target, protocol, method, first, second, third)
+   if not ok then return nil, tostring(value) end
+   return value, problem
+end
+
+local function call4(target: string, protocol: T.WsProtocol, method: string, first: T.WsCodecValue,
+                    second: T.WsCodecValue, third: T.WsCodecValue, fourth: T.WsCodecValue): any, any
+   local ok, value, problem = pcall(module.call, target, protocol, method, first, second, third, fourth)
+   if not ok then return nil, tostring(value) end
+   return value, problem
+end
+
+local function call_args(target: string, protocol: T.WsProtocol, method: string,
+                         args: {T.WsCodecValue}): any, any
+   local count = #args
+   if count == 0 then return call0(target, protocol, method) end
+   if count == 1 then return call1(target, protocol, method, args[1]) end
+   if count == 2 then return call2(target, protocol, method, args[1], args[2]) end
+   if count == 3 then return call3(target, protocol, method, args[1], args[2], args[3]) end
+   if count == 4 then return call4(target, protocol, method, args[1], args[2], args[3], args[4]) end
+   return nil, "TOO_MANY_ARGS"
+end
+
+local API_METHODS: {string:boolean} = {insert=true, update=true, select=true, create_table=true}
+
 local function normalize(result: any): any
    local value = result as {string: any}
    local columns = value.columns as {string} | nil
@@ -262,6 +349,43 @@ local function handle_inner(request: H.Request): H.Response
    if request.method == "GET" and request.path == "/api/stats" then
       local stats = call0(database, "lua", "stats")
       return json_response(200, {ok=true, stats=stats})
+   end
+   if request.method == "POST" and request.path == "/api/call" then
+      local decoded, problem = pcall(json.decode, request.body)
+      if not decoded or not (problem is table) then
+         return json_response(400, {ok=false, stage="json", error="INVALID_JSON"})
+      end
+      local body = problem as {string: any}
+      local method = body.method
+      if not (method is string) or API_METHODS[method] ~= true then
+         return json_response(400, {ok=false, stage="call", error="METHOD_NOT_ALLOWED"})
+      end
+      local raw_args = body.args
+      local args: {T.WsCodecValue}
+      if raw_args == nil then
+         args = {}
+      elseif raw_args is {any} then
+         args = raw_args as {T.WsCodecValue}
+      else
+         return json_response(400, {ok=false, stage="call", error="ARGS_ARRAY_REQUIRED"})
+      end
+      if #args > 8 then
+         return json_response(400, {ok=false, stage="call", error="ARGS_ARRAY_REQUIRED"})
+      end
+      local config = body.config as {string: any} | nil
+      if config == nil then
+         return json_response(400, {ok=false, stage="config", error="CONFIG_REQUIRED"})
+      end
+      local configured, configure_error = call1(database, "lua", "configure", config)
+      if configured == nil then
+         return json_response(400, {ok=false, stage="configure", error=configure_error})
+      end
+      local value, call_error = call_args(database, "lua", method, args)
+      if value == nil and call_error ~= nil then
+         return json_response(400, {ok=false, stage="call", error=call_error})
+      end
+      if value ~= nil and (value is table) then value = normalize(value) end
+      return json_response(200, {ok=true, method=method, result=value})
    end
    if request.method == "POST" and (request.path == "/api/query" or request.path == "/api/execute" or
       request.path == "/api/ping" or request.path == "/api/stats") then

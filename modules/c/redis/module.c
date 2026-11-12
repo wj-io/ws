@@ -39,11 +39,25 @@ typedef struct Stats {
 } Stats;
 
 enum JobKind { JOB_COMMAND, JOB_PING, JOB_STATS, JOB_CLOSE };
-enum ReplyShape { REPLY_RAW, REPLY_BOOL, REPLY_NUMBER, REPLY_HASH_PAIRS };
+enum ReplyShape { REPLY_RAW, REPLY_BOOL, REPLY_NUMBER, REPLY_HASH_PAIRS,
+                  REPLY_HGET_TTL, REPLY_HASH_PAIRS_TTL };
+enum TtlMode { TTL_NONE, TTL_GET, TTL_HGET, TTL_HGETALL, TTL_HSET };
+enum TtlUnit { TTL_SECONDS, TTL_MILLISECONDS, TTL_UNIX_SECONDS, TTL_UNIX_MILLISECONDS };
+
+typedef struct TtlField {
+    char *field;
+    size_t length;
+    int64_t value;
+    enum TtlUnit unit;
+} TtlField;
 
 typedef struct Job {
     enum JobKind kind;
     enum ReplyShape shape;
+    enum TtlMode ttl_mode;
+    TtlField *ttl_fields;
+    size_t ttl_count;
+    valkeyReply *ttl_reply;
     char **argv;
     size_t *argvlen;
     int argc;
@@ -200,6 +214,9 @@ static void job_release(Job *job) {
     free(job->argv);
     free(job->argvlen);
     free_reply(job->reply);
+    free_reply(job->ttl_reply);
+    for (size_t index = 0; index < job->ttl_count; ++index) free(job->ttl_fields[index].field);
+    free(job->ttl_fields);
     pthread_mutex_destroy(&job->lock);
     pthread_cond_destroy(&job->cv);
     free(job);
@@ -267,7 +284,16 @@ static bool standalone_setup(Instance *instance, valkeyContext *context) {
         const char *argv[] = {"HELLO", "3"};
         size_t lengths[] = {5, 1};
         valkeyReply *reply = single_command(context, 2, argv, lengths);
-        if (reply) freeReplyObject(reply);
+        if (!reply) {
+            set_error(instance->stats.last_error, sizeof instance->stats.last_error,
+                      context->errstr[0] ? context->errstr : "HELLO 3 failed");
+            return false;
+        }
+        bool ok = reply->type != VALKEY_REPLY_ERROR;
+        if (!ok) set_error(instance->stats.last_error, sizeof instance->stats.last_error,
+                           reply->str ? reply->str : "HELLO 3 rejected");
+        freeReplyObject(reply);
+        if (!ok) return false;
     }
     if (config->database > 0) {
         char database[32];
@@ -450,43 +476,194 @@ static void pool_close_all(Instance *instance) {
     if (instance->cluster) { valkeyClusterFree(instance->cluster); instance->cluster = NULL; }
 }
 
-static bool execute_command(Instance *instance, Job *job) {
+static valkeyReply *execute_argv(Instance *instance, int argc, char **argv,
+                                size_t *argvlen, char *error,
+                                size_t error_capacity) {
+    if (error_capacity) error[0] = 0;
     if (!strcmp(instance->config.mode, "cluster") && !instance->cluster) {
-        set_error(job->error, sizeof job->error, "REDIS_CLUSTER");
-        return false;
+        set_error(error, error_capacity, "REDIS_CLUSTER");
+        return NULL;
     }
     if (instance->cluster) {
-        valkeyReply *reply = valkeyClusterCommandArgv(instance->cluster, job->argc,
-            (const char **)job->argv, job->argvlen);
+        valkeyReply *reply = valkeyClusterCommandArgv(instance->cluster, argc,
+            (const char **)argv, argvlen);
         if (!reply) {
-            set_error(job->error, sizeof job->error, instance->cluster->errstr[0] ? instance->cluster->errstr : "cluster command failed");
-            return false;
+            set_error(error, error_capacity,
+                      instance->cluster->errstr[0] ? instance->cluster->errstr
+                                                   : "cluster command failed");
+            return NULL;
         }
         if (reply->type == VALKEY_REPLY_ERROR) {
-            set_error(job->error, sizeof job->error, reply->str ? reply->str : "cluster command failed");
+            set_error(error, error_capacity, reply->str ? reply->str : "cluster command failed");
             freeReplyObject(reply);
-            return false;
+            return NULL;
         }
-        job->reply = reply;
-        return true;
+        return reply;
     }
     Conn *conn = NULL;
     if (!pool_acquire(instance, &conn)) {
-        set_error(job->error, sizeof job->error, instance->stats.last_error);
-        return false;
+        set_error(error, error_capacity, instance->stats.last_error);
+        return NULL;
     }
-    valkeyReply *reply = valkeyCommandArgv(conn->context, job->argc, (const char **)job->argv, job->argvlen);
+    valkeyReply *reply = valkeyCommandArgv(conn->context, argc, (const char **)argv, argvlen);
     if (!reply) {
-        set_error(job->error, sizeof job->error, conn->context->errstr);
+        set_error(error, error_capacity, conn->context->errstr);
         pool_release(instance, conn, false);
+        return NULL;
+    }
+    bool failed = reply->type == VALKEY_REPLY_ERROR;
+    if (failed) set_error(error, error_capacity, reply->str);
+    pool_release(instance, conn, true);
+    if (failed) {
+        freeReplyObject(reply);
+        return NULL;
+    }
+    return reply;
+}
+
+static bool execute_get_ttl(Instance *instance, Job *job) {
+    if (job->argc < 2) {
+        set_error(job->error, sizeof job->error, "REDIS_TTL");
         return false;
     }
-    bool error = reply->type == VALKEY_REPLY_ERROR;
-    if (error) set_error(job->error, sizeof job->error, reply->str);
-    pool_release(instance, conn, true);
-    if (error) { freeReplyObject(reply); return false; }
-    job->reply = reply;
+    char *argv[] = {"TTL", job->argv[1]};
+    size_t lengths[] = {3, job->argvlen[1]};
+    job->ttl_reply = execute_argv(instance, 2, argv, lengths, job->error,
+                                  sizeof job->error);
+    return job->ttl_reply != NULL;
+}
+
+static bool execute_hget_ttl(Instance *instance, Job *job) {
+    if (job->argc < 3) {
+        set_error(job->error, sizeof job->error, "REDIS_TTL");
+        return false;
+    }
+    char *argv[] = {"HTTL", job->argv[1], "FIELDS", "1", job->argv[2]};
+    size_t lengths[] = {4, job->argvlen[1], 6, 1, job->argvlen[2]};
+    job->ttl_reply = execute_argv(instance, 5, argv, lengths, job->error,
+                                  sizeof job->error);
+    return job->ttl_reply != NULL;
+}
+
+static bool execute_hgetall_ttl(Instance *instance, Job *job) {
+    valkeyReply *reply = job->reply;
+    if (reply->type != VALKEY_REPLY_MAP && reply->type != VALKEY_REPLY_ATTR &&
+        reply->type != VALKEY_REPLY_ARRAY) {
+        set_error(job->error, sizeof job->error, "REDIS_TTL");
+        return false;
+    }
+    size_t count = reply->elements / 2;
+    if (!count) return true;
+    if (job->argc < 2) {
+        set_error(job->error, sizeof job->error, "REDIS_TTL");
+        return false;
+    }
+    char count_text[32];
+    snprintf(count_text, sizeof count_text, "%zu", count);
+    int argc = (int)(5 + count);
+    char **argv = calloc((size_t)argc, sizeof *argv);
+    size_t *lengths = calloc((size_t)argc, sizeof *lengths);
+    if (!argv || !lengths) {
+        free(argv); free(lengths);
+        set_error(job->error, sizeof job->error, "out of memory");
+        return false;
+    }
+    argv[0] = "HTTL"; lengths[0] = 4;
+    argv[1] = job->argv[1]; lengths[1] = job->argvlen[1];
+    argv[2] = "FIELDS"; lengths[2] = 6;
+    argv[3] = count_text; lengths[3] = strlen(count_text);
+    for (size_t index = 0; index < count; ++index) {
+        valkeyReply *field = reply->element[index * 2];
+        if ((field->type != VALKEY_REPLY_STRING && field->type != VALKEY_REPLY_STATUS &&
+             field->type != VALKEY_REPLY_BIGNUM && field->type != VALKEY_REPLY_VERB) ||
+            !field->str) {
+            free(argv); free(lengths);
+            set_error(job->error, sizeof job->error, "REDIS_TTL");
+            return false;
+        }
+        argv[4 + index] = field->str;
+        lengths[4 + index] = field->len;
+    }
+    job->ttl_reply = execute_argv(instance, argc, argv, lengths, job->error,
+                                  sizeof job->error);
+    free(argv); free(lengths);
+    return job->ttl_reply != NULL;
+}
+
+static bool execute_hset_ttl(Instance *instance, Job *job) {
+    if (!job->ttl_count) return true;
+    if (job->argc < 2) {
+        set_error(job->error, sizeof job->error, "REDIS_TTL");
+        return false;
+    }
+    bool *used = calloc(job->ttl_count, sizeof *used);
+    if (!used) {
+        set_error(job->error, sizeof job->error, "out of memory");
+        return false;
+    }
+    for (size_t index = 0; index < job->ttl_count; ++index) {
+        if (used[index]) continue;
+        const TtlField *first = &job->ttl_fields[index];
+        size_t group = 0;
+        for (size_t other = index; other < job->ttl_count; ++other)
+            if (!used[other] && job->ttl_fields[other].unit == first->unit &&
+                job->ttl_fields[other].value == first->value)
+                ++group;
+        const char *command = "HEXPIRE";
+        if (first->unit == TTL_MILLISECONDS) command = "HPEXPIRE";
+        else if (first->unit == TTL_UNIX_SECONDS) command = "HEXPIREAT";
+        else if (first->unit == TTL_UNIX_MILLISECONDS) command = "HPEXPIREAT";
+        char value_text[32], count_text[32];
+        snprintf(value_text, sizeof value_text, "%lld", (long long)first->value);
+        snprintf(count_text, sizeof count_text, "%zu", group);
+        int argc = (int)(5 + group);
+        char **argv = calloc((size_t)argc, sizeof *argv);
+        size_t *lengths = calloc((size_t)argc, sizeof *lengths);
+        if (!argv || !lengths) {
+            free(argv); free(lengths); free(used);
+            set_error(job->error, sizeof job->error, "out of memory");
+            return false;
+        }
+        argv[0] = (char *)command; lengths[0] = strlen(command);
+        argv[1] = job->argv[1]; lengths[1] = job->argvlen[1];
+        argv[2] = value_text; lengths[2] = strlen(value_text);
+        argv[3] = "FIELDS"; lengths[3] = 6;
+        argv[4] = count_text; lengths[4] = strlen(count_text);
+        size_t position = 0;
+        for (size_t other = index; other < job->ttl_count; ++other) {
+            if (used[other] || job->ttl_fields[other].unit != first->unit ||
+                job->ttl_fields[other].value != first->value)
+                continue;
+            used[other] = true;
+            argv[5 + position] = job->ttl_fields[other].field;
+            lengths[5 + position] = job->ttl_fields[other].length;
+            ++position;
+        }
+        valkeyReply *reply = execute_argv(instance, argc, argv, lengths,
+                                          job->error, sizeof job->error);
+        free(argv); free(lengths);
+        if (!reply) { free(used); return false; }
+        freeReplyObject(reply);
+    }
+    free(used);
     return true;
+}
+
+static bool execute_ttl(Instance *instance, Job *job) {
+    if (job->ttl_mode == TTL_GET) return execute_get_ttl(instance, job);
+    if (job->ttl_mode == TTL_HGET) return execute_hget_ttl(instance, job);
+    if (job->ttl_mode == TTL_HGETALL) return execute_hgetall_ttl(instance, job);
+    if (job->ttl_mode == TTL_HSET) return execute_hset_ttl(instance, job);
+    return false;
+}
+
+static bool execute_command(Instance *instance, Job *job) {
+    valkeyReply *reply = execute_argv(instance, job->argc, job->argv, job->argvlen,
+                                      job->error, sizeof job->error);
+    if (!reply) return false;
+    job->reply = reply;
+    if (job->ttl_mode == TTL_NONE) return true;
+    return execute_ttl(instance, job);
 }
 
 static void execute_job(Instance *instance, Job *job) {
@@ -639,8 +816,19 @@ static void push_reply(const WsNativeHostV1 *host, WsNativeCall *call, valkeyRep
 }
 
 
+static int64_t ttl_at(valkeyReply *reply, size_t index) {
+    if (!reply) return -2;
+    if (reply->type == VALKEY_REPLY_INTEGER) return index == 0 ? (int64_t)reply->integer : -2;
+    if ((reply->type != VALKEY_REPLY_ARRAY && reply->type != VALKEY_REPLY_SET) ||
+        index >= reply->elements)
+        return -2;
+    valkeyReply *value = reply->element[index];
+    return value && value->type == VALKEY_REPLY_INTEGER ? (int64_t)value->integer : -2;
+}
+
 static void push_hash_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
-                            valkeyReply *reply) {
+                            valkeyReply *reply, valkeyReply *ttl_reply,
+                            bool with_ttl) {
     if (reply->type != VALKEY_REPLY_MAP && reply->type != VALKEY_REPLY_ATTR &&
         reply->type != VALKEY_REPLY_ARRAY) {
         push_reply(host, call, reply);
@@ -658,13 +846,33 @@ static void push_hash_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
         host->set_field(call, pair, "field");
         push_reply(host, call, value);
         host->set_field(call, pair, "value");
+        if (with_ttl) {
+            host->push_integer(call, ttl_at(ttl_reply, count));
+            host->set_field(call, pair, "ttl");
+        }
         host->set_index(call, result, (int64_t)++count);
         index += 2;
     }
 }
 
+static void push_hget_ttl(const WsNativeHostV1 *host, WsNativeCall *call,
+                          valkeyReply *reply, valkeyReply *ttl_reply) {
+    host->new_table(call);
+    int result = host->top(call);
+    bool has_value = reply->type != VALKEY_REPLY_NIL;
+    host->push_boolean(call, has_value ? 1 : 0);
+    host->set_field(call, result, "has_value");
+    if (has_value) {
+        push_reply(host, call, reply);
+        host->set_field(call, result, "value");
+    }
+    host->push_integer(call, ttl_at(ttl_reply, 0));
+    host->set_field(call, result, "ttl");
+}
+
 static void push_shaped_reply(const WsNativeHostV1 *host, WsNativeCall *call,
-                              valkeyReply *reply, enum ReplyShape shape) {
+                              valkeyReply *reply, valkeyReply *ttl_reply,
+                              enum ReplyShape shape) {
     if (shape == REPLY_BOOL && reply->type == VALKEY_REPLY_INTEGER) {
         host->push_boolean(call, reply->integer != 0);
         return;
@@ -689,7 +897,15 @@ static void push_shaped_reply(const WsNativeHostV1 *host, WsNativeCall *call,
         }
     }
     if (shape == REPLY_HASH_PAIRS) {
-        push_hash_pairs(host, call, reply);
+        push_hash_pairs(host, call, reply, NULL, false);
+        return;
+    }
+    if (shape == REPLY_HASH_PAIRS_TTL) {
+        push_hash_pairs(host, call, reply, ttl_reply, true);
+        return;
+    }
+    if (shape == REPLY_HGET_TTL) {
+        push_hget_ttl(host, call, reply, ttl_reply);
         return;
     }
     push_reply(host, call, reply);
@@ -714,7 +930,7 @@ static int poll_job(const WsNativeHostV1 *host, WsNativeCall *call, int status, 
         return 2;
     }
     if (job->kind == JOB_COMMAND && job->reply) {
-        push_shaped_reply(host, call, job->reply, job->shape);
+        push_shaped_reply(host, call, job->reply, job->ttl_reply, job->shape);
         job_release(job);
         return 1;
     }
@@ -901,11 +1117,79 @@ static bool read_optional_integer(const WsNativeHostV1 *host, WsNativeCall *call
     return found;
 }
 
+static bool copy_value_bytes(const WsNativeHostV1 *host, WsNativeCall *call,
+                             int index, char **out, size_t *out_length) {
+    int top = host->top(call);
+    enum WsNativeValueKind kind = host->kind(call, index);
+    if (kind == WS_NATIVE_STRING) {
+        size_t length = 0;
+        const char *value = host->get_string(call, index, &length);
+        char *copy = malloc(length ? length + 1 : 1);
+        if (!copy) return false;
+        if (length) memcpy(copy, value, length);
+        copy[length] = 0;
+        *out = copy;
+        *out_length = length;
+        return true;
+    }
+    if (kind != WS_NATIVE_TABLE) return false;
+    host->get_field(call, index, "type");
+    if (host->kind(call, -1) != WS_NATIVE_STRING) { host->set_top(call, top); return false; }
+    size_t type_length = 0;
+    const char *type = host->get_string(call, -1, &type_length);
+    bool string_type = (type_length == 6 && !strncasecmp(type, "string", 6)) ||
+                       (type_length == 6 && !strncasecmp(type, "binary", 6)) ||
+                       (type_length == 4 && !strncasecmp(type, "blob", 4));
+    host->set_top(call, top);
+    if (!string_type) return false;
+    host->get_field(call, index, "value");
+    if (host->kind(call, -1) != WS_NATIVE_STRING) { host->set_top(call, top); return false; }
+    size_t length = 0;
+    const char *value = host->get_string(call, -1, &length);
+    char *copy = malloc(length ? length + 1 : 1);
+    if (!copy) { host->set_top(call, top); return false; }
+    if (length) memcpy(copy, value, length);
+    copy[length] = 0;
+    host->set_top(call, top);
+    *out = copy;
+    *out_length = length;
+    return true;
+}
+
+/* Returns -1 for an invalid combination, 0 when absent, 1 when found. */
+static int read_ttl_option(const WsNativeHostV1 *host, WsNativeCall *call,
+                           int table, TtlField *out) {
+    static const struct { const char *name; enum TtlUnit unit; } options[] = {
+        {"ttl", TTL_SECONDS}, {"pttl", TTL_MILLISECONDS},
+        {"expire_at", TTL_UNIX_SECONDS}, {"pexpire_at", TTL_UNIX_MILLISECONDS}
+    };
+    int top = host->top(call), found = 0;
+    bool invalid = false;
+    for (size_t index = 0; index < sizeof options / sizeof options[0]; ++index) {
+        host->get_field(call, table, options[index].name);
+        enum WsNativeValueKind kind = host->kind(call, -1);
+        if (kind == WS_NATIVE_INTEGER) {
+            if (found) invalid = true;
+            else {
+                out->value = host->get_integer(call, -1);
+                out->unit = options[index].unit;
+                found = 1;
+            }
+        } else if (kind != WS_NATIVE_NIL) {
+            invalid = true;
+        }
+        host->set_top(call, top);
+    }
+    return invalid ? -1 : found;
+}
+
 static bool argv_add_field_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
-                                 int index, RedisArgv *args) {
+                                 int index, RedisArgv *args, TtlField *ttls,
+                                 size_t capacity, size_t *ttl_count,
+                                 bool has_default, const TtlField *default_ttl) {
     if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
     size_t count = host->length(call, index);
-    if (!count || count > 256) return false;
+    if (!count || count > capacity) return false;
     int base = host->top(call);
     for (size_t item = 0; item < count; ++item) {
         host->get_index(call, index, (int64_t)item + 1);
@@ -914,14 +1198,34 @@ static bool argv_add_field_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
             host->set_top(call, base);
             return false;
         }
+        char *field = NULL;
+        size_t field_length = 0;
         host->get_field(call, record, "field");
-        bool ok = argv_add_value_at(host, call, host->top(call), args);
+        bool ok = copy_value_bytes(host, call, host->top(call), &field, &field_length);
         host->set_top(call, record);
-        if (!ok) { host->set_top(call, base); return false; }
-        host->get_field(call, record, "value");
-        ok = argv_add_value_at(host, call, host->top(call), args);
+        if (ok) ok = argv_add_bytes(args, field, field_length);
+        if (ok) {
+            host->get_field(call, record, "value");
+            ok = argv_add_value_at(host, call, host->top(call), args);
+            host->set_top(call, record);
+        }
+        TtlField ttl = {0};
+        int ttl_state = ok ? read_ttl_option(host, call, record, &ttl) : 0;
+        if (!ok || ttl_state < 0) {
+            free(field);
+            host->set_top(call, base);
+            return false;
+        }
+        if (ttl_state || has_default) {
+            TtlField *target = &ttls[(*ttl_count)++];
+            target->field = field;
+            target->length = field_length;
+            target->value = ttl_state ? ttl.value : default_ttl->value;
+            target->unit = ttl_state ? ttl.unit : default_ttl->unit;
+        } else {
+            free(field);
+        }
         host->set_top(call, base);
-        if (!ok) return false;
     }
     return true;
 }
@@ -970,18 +1274,34 @@ static int submit_job(const WsNativeHostV1 *host, WsNativeCall *call, Job *job) 
                         (uintptr_t)job);
 }
 
-static int submit_argv(const WsNativeHostV1 *host, WsNativeCall *call,
-                       RedisArgv *args, enum ReplyShape shape) {
+static void free_ttl_fields(TtlField *fields, size_t count) {
+    for (size_t index = 0; index < count; ++index) free(fields[index].field);
+    free(fields);
+}
+
+static int submit_argv_ex(const WsNativeHostV1 *host, WsNativeCall *call,
+                          RedisArgv *args, enum ReplyShape shape,
+                          enum TtlMode ttl_mode, TtlField *ttl_fields,
+                          size_t ttl_count) {
     Job *job = job_new(JOB_COMMAND, args->count, args->items, args->lengths);
     if (!job) {
         argv_clear(args);
+        free_ttl_fields(ttl_fields, ttl_count);
         return host->error(call, "out of memory");
     }
     job->shape = shape;
+    job->ttl_mode = ttl_mode;
+    job->ttl_fields = ttl_fields;
+    job->ttl_count = ttl_count;
     args->items = NULL;
     args->lengths = NULL;
     args->count = args->capacity = 0;
     return submit_job(host, call, job);
+}
+
+static int submit_argv(const WsNativeHostV1 *host, WsNativeCall *call,
+                       RedisArgv *args, enum ReplyShape shape) {
+    return submit_argv_ex(host, call, args, shape, TTL_NONE, NULL, 0);
 }
 
 static int submit_command(const WsNativeHostV1 *host, WsNativeCall *call, enum JobKind kind) {
@@ -1027,12 +1347,36 @@ static int redis_simple(const WsNativeHostV1 *host, WsNativeCall *call,
     return submit_argv(host, call, &args, shape);
 }
 
-static int get_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "GET", 1, REPLY_RAW); }
 static int del_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "DEL", 1, REPLY_RAW); }
 static int exists_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "EXISTS", 1, REPLY_RAW); }
 static int ttl_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "TTL", 1, REPLY_RAW); }
-static int hget_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "HGET", 2, REPLY_RAW); }
-static int hgetall_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "HGETALL", 1, REPLY_HASH_PAIRS); }
+static bool parse_read_options(const WsNativeHostV1 *host, WsNativeCall *call,
+                               int index, bool *with_ttl);
+
+static int hget_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    bool with_ttl = false;
+    RedisArgv args = {0};
+    bool ok = parse_read_options(host, call, 3, &with_ttl) &&
+              argv_add_cstr(&args, "HGET") &&
+              argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_at(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv_ex(host, call, &args,
+                          with_ttl ? REPLY_HGET_TTL : REPLY_RAW,
+                          with_ttl ? TTL_HGET : TTL_NONE, NULL, 0);
+}
+
+static int hgetall_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    bool with_ttl = false;
+    RedisArgv args = {0};
+    bool ok = parse_read_options(host, call, 2, &with_ttl) &&
+              argv_add_cstr(&args, "HGETALL") &&
+              argv_add_value_at(host, call, 1, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv_ex(host, call, &args,
+                          with_ttl ? REPLY_HASH_PAIRS_TTL : REPLY_HASH_PAIRS,
+                          with_ttl ? TTL_HGETALL : TTL_NONE, NULL, 0);
+}
 static int smembers_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SMEMBERS", 1, REPLY_RAW); }
 static int sismember_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SISMEMBER", 2, REPLY_BOOL); }
 static int scard_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SCARD", 1, REPLY_RAW); }
@@ -1117,11 +1461,59 @@ static int incr_key(const WsNativeHostV1 *host, WsNativeCall *call) {
     return submit_argv(host, call, &args, REPLY_RAW);
 }
 
-static int hset_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+static bool parse_read_options(const WsNativeHostV1 *host, WsNativeCall *call,
+                               int index, bool *with_ttl) {
+    if (host->kind(call, index) == WS_NATIVE_NIL) return true;
+    if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
+    bool found = false;
+    read_optional_boolean(host, call, index, "with_ttl", &found);
+    *with_ttl = found;
+    return true;
+}
+
+static int get_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    bool with_ttl = false;
     RedisArgv args = {0};
-    bool ok = argv_add_cstr(&args, "HSET") && argv_add_value_at(host, call, 1, &args) &&
-              argv_add_field_pairs(host, call, 2, &args);
+    bool ok = parse_read_options(host, call, 2, &with_ttl) &&
+              argv_add_cstr(&args, "GET") && argv_add_value_at(host, call, 1, &args);
     if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv_ex(host, call, &args,
+                          with_ttl ? REPLY_HGET_TTL : REPLY_RAW,
+                          with_ttl ? TTL_GET : TTL_NONE, NULL, 0);
+}
+
+static int hset_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    TtlField default_ttl = {0};
+    bool has_default = false, ok = true;
+    if (host->top(call) >= 3) {
+        enum WsNativeValueKind kind = host->kind(call, 3);
+        if (kind == WS_NATIVE_TABLE) {
+            int ttl_state = read_ttl_option(host, call, 3, &default_ttl);
+            if (ttl_state < 0) ok = false;
+            else has_default = ttl_state == 1;
+        } else if (kind != WS_NATIVE_NIL) {
+            ok = false;
+        }
+    }
+    size_t count = host->top(call) >= 2 && host->kind(call, 2) == WS_NATIVE_TABLE
+                       ? host->length(call, 2)
+                       : 0;
+    TtlField *ttls = ok && count <= 256 ? calloc(count ? count : 1, sizeof *ttls) : NULL;
+    if (ok && (!count || count > 256 || !ttls)) ok = false;
+    RedisArgv args = {0};
+    size_t ttl_count = 0;
+    if (ok) ok = argv_add_cstr(&args, "HSET") &&
+                 argv_add_value_at(host, call, 1, &args) &&
+                 argv_add_field_pairs(host, call, 2, &args, ttls, count,
+                                      &ttl_count, has_default, &default_ttl);
+    if (!ok) {
+        argv_clear(&args);
+        free_ttl_fields(ttls, count ? count : 0);
+        return redis_argument_error(host, call);
+    }
+    if (ttl_count)
+        return submit_argv_ex(host, call, &args, REPLY_RAW, TTL_HSET, ttls, ttl_count);
+    free_ttl_fields(ttls, count);
     return submit_argv(host, call, &args, REPLY_RAW);
 }
 
@@ -1133,6 +1525,68 @@ static int hdel_value(const WsNativeHostV1 *host, WsNativeCall *call) {
     if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
     return submit_argv(host, call, &args, REPLY_RAW);
 }
+
+static bool append_ttl_options(const WsNativeHostV1 *host, WsNativeCall *call,
+                               int index, RedisArgv *args) {
+    if (host->kind(call, index) == WS_NATIVE_NIL) return true;
+    if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
+    bool nx = false, xx = false, gt = false, lt = false;
+    read_optional_boolean(host, call, index, "nx", &nx);
+    read_optional_boolean(host, call, index, "xx", &xx);
+    read_optional_boolean(host, call, index, "gt", &gt);
+    read_optional_boolean(host, call, index, "lt", &lt);
+    if ((nx ? 1 : 0) + (xx ? 1 : 0) + (gt ? 1 : 0) + (lt ? 1 : 0) > 1)
+        return false;
+    if (nx) return argv_add_cstr(args, "NX");
+    if (xx) return argv_add_cstr(args, "XX");
+    if (gt) return argv_add_cstr(args, "GT");
+    if (lt) return argv_add_cstr(args, "LT");
+    return true;
+}
+
+static int hfield_expire(const WsNativeHostV1 *host, WsNativeCall *call,
+                         const char *command) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, command) &&
+              argv_add_value_at(host, call, 1, &args) &&
+              host->kind(call, 2) == WS_NATIVE_INTEGER;
+    if (ok) ok = argv_add_integer(&args, host->get_integer(call, 2));
+    if (ok) ok = append_ttl_options(host, call, 4, &args);
+    if (ok) {
+        size_t count = host->top(call) >= 3 && host->kind(call, 3) == WS_NATIVE_TABLE
+                           ? host->length(call, 3)
+                           : 0;
+        ok = count > 0 && count <= 256 && argv_add_cstr(&args, "FIELDS") &&
+             argv_add_integer(&args, (int64_t)count) &&
+             argv_add_value_array(host, call, 3, &args);
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int hexpire_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_expire(host, call, "HEXPIRE"); }
+static int hpexpire_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_expire(host, call, "HPEXPIRE"); }
+static int hexpireat_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_expire(host, call, "HEXPIREAT"); }
+static int hpexpireat_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_expire(host, call, "HPEXPIREAT"); }
+
+static int hfield_query(const WsNativeHostV1 *host, WsNativeCall *call,
+                        const char *command) {
+    RedisArgv args = {0};
+    size_t count = host->top(call) >= 2 && host->kind(call, 2) == WS_NATIVE_TABLE
+                       ? host->length(call, 2)
+                       : 0;
+    bool ok = count > 0 && count <= 256 && argv_add_cstr(&args, command) &&
+              argv_add_value_at(host, call, 1, &args) &&
+              argv_add_cstr(&args, "FIELDS") &&
+              argv_add_integer(&args, (int64_t)count) &&
+              argv_add_value_array(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int httl_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_query(host, call, "HTTL"); }
+static int hpttl_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_query(host, call, "HPTTL"); }
+static int hpersist_fields(const WsNativeHostV1 *host, WsNativeCall *call) { return hfield_query(host, call, "HPERSIST"); }
 
 static int push_values(const WsNativeHostV1 *host, WsNativeCall *call, const char *command) {
     RedisArgv args = {0};
@@ -1234,6 +1688,9 @@ static void read_config_values(const WsNativeHostV1 *host, WsNativeCall *call, I
     integer_option(host, call, table, "pool_connect_backoff_ms", 0, 60000, &config->pool_connect_backoff_ms);
     integer_option(host, call, table, "pool_connect_backoff_max_ms", 0, 60000, &config->pool_connect_backoff_max_ms);
     boolean_option(host, call, table, "pool_reset_on_release", &config->pool_reset_on_release);
+    /* libvalkey's cluster client does not expose RESP3 negotiation. Keep the
+     * effective protocol honest instead of reporting an unused requested value. */
+    if (!strcmp(config->mode, "cluster")) config->protocol = 2;
 }
 
 static int config_ready(const WsNativeHostV1 *host, WsNativeCall *call, int status, uintptr_t context) {
@@ -1392,6 +1849,7 @@ static int configure(const WsNativeHostV1 *host, WsNativeCall *call) {
         host->push_string(call, "REDIS_CONFIG", 12);
         return 2;
     }
+    if (!strcmp(next.mode, "cluster")) next.protocol = 2;
     /* The section is read only during init; configure must not pretend it
      * switched the source of the already loaded values. */
     if (strcmp(next.section, instance->config.section)) {
@@ -1448,13 +1906,27 @@ static const WsNativeFieldV1 key_options_parameter[] = {
     {"value", "any", "String, binary string, integer, number or boolean."},
     {"options", "any?", "Optional SET options."},
 };
+static const WsNativeFieldV1 key_read_options_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"options", "any?", "Optional {with_ttl=true}."},
+};
 static const WsNativeFieldV1 key_field_parameter[] = {
     {"key", "any", "Key or binary key."},
     {"field", "any", "Hash field or binary field."},
 };
+static const WsNativeFieldV1 key_field_options_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"field", "any", "Hash field or binary field."},
+    {"options", "any?", "Optional {with_ttl=true}."},
+};
 static const WsNativeFieldV1 key_fields_parameter[] = {
     {"key", "any", "Key or binary key."},
     {"fields", "any", "Array of field names or {field=,value=} records."},
+};
+static const WsNativeFieldV1 key_fields_options_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"fields", "any", "Array of field names or {field=,value=,ttl?} records."},
+    {"options", "any?", "Optional default TTL for fields without their own TTL."},
 };
 static const WsNativeFieldV1 key_members_parameter[] = {
     {"key", "any", "Key or binary key."},
@@ -1482,21 +1954,38 @@ static const WsNativeFieldV1 zadd_parameter[] = {
     {"key", "any", "Key or binary key."},
     {"members", "any", "Array of {score=, member=} records."},
 };
+static const WsNativeFieldV1 hfield_expire_parameter[] = {
+    {"key", "any", "Hash key or binary key."},
+    {"value", "integer", "Seconds or milliseconds/timestamp, depending on the method."},
+    {"fields", "any", "Non-empty array of hash fields."},
+    {"options", "any?", "Optional NX/XX/GT/LT options."},
+};
+static const WsNativeFieldV1 hfield_query_parameter[] = {
+    {"key", "any", "Hash key or binary key."},
+    {"fields", "any", "Non-empty array of hash fields."},
+};
 static const WsNativeMethodV1 methods[] = {
     {"config", "Read the current non-secret connection and pool settings.", NULL, 0, any_return, 1, get_config},
     {"configure", "Replace connection settings and restart the worker.", config_parameter, 1, config_returns, 2, configure},
     {"command", "Run one raw Redis command asynchronously.", command_parameters, 2, command_returns, 2, command},
-    {"get", "Get a string/binary value.", key_parameter, 1, command_returns, 2, get_value},
+    {"get", "Get a string/binary value, optionally with key TTL.", key_read_options_parameter, 2, command_returns, 2, get_value},
     {"set", "Set a string/binary value with optional NX/XX/EX/PX/KEEPTTL.", key_options_parameter, 3, command_returns, 2, set_value},
     {"del", "Delete one key.", key_parameter, 1, command_returns, 2, del_key},
     {"exists", "Check whether one key exists.", key_parameter, 1, command_returns, 2, exists_key},
     {"expire", "Set key expiration and return a boolean.", expire_parameter, 3, command_returns, 2, expire_key},
     {"ttl", "Read key TTL.", key_parameter, 1, command_returns, 2, ttl_key},
     {"incr", "Increment a key, optionally by delta.", incr_parameter, 2, command_returns, 2, incr_key},
-    {"hget", "Get one hash field.", key_field_parameter, 2, command_returns, 2, hget_value},
-    {"hset", "Set hash fields from {field=,value=} records.", key_fields_parameter, 2, command_returns, 2, hset_value},
-    {"hgetall", "Get all hash fields as an array of {field=,value=}.", key_parameter, 1, command_returns, 2, hgetall_value},
+    {"hget", "Get one hash field, optionally with field TTL.", key_field_options_parameter, 3, command_returns, 2, hget_value},
+    {"hset", "Set hash fields with optional field TTLs.", key_fields_options_parameter, 3, command_returns, 2, hset_value},
+    {"hgetall", "Get all hash fields, optionally with field TTLs.", key_read_options_parameter, 2, command_returns, 2, hgetall_value},
     {"hdel", "Delete hash fields.", key_fields_parameter, 2, command_returns, 2, hdel_value},
+    {"hexpire", "Set hash field TTL in seconds.", hfield_expire_parameter, 4, command_returns, 2, hexpire_fields},
+    {"hpexpire", "Set hash field TTL in milliseconds.", hfield_expire_parameter, 4, command_returns, 2, hpexpire_fields},
+    {"hexpireat", "Set hash field expiry as Unix seconds.", hfield_expire_parameter, 4, command_returns, 2, hexpireat_fields},
+    {"hpexpireat", "Set hash field expiry as Unix milliseconds.", hfield_expire_parameter, 4, command_returns, 2, hpexpireat_fields},
+    {"httl", "Read hash field TTL in seconds.", hfield_query_parameter, 2, command_returns, 2, httl_fields},
+    {"hpttl", "Read hash field TTL in milliseconds.", hfield_query_parameter, 2, command_returns, 2, hpttl_fields},
+    {"hpersist", "Remove hash field TTL.", hfield_query_parameter, 2, command_returns, 2, hpersist_fields},
     {"lpush", "Prepend list values.", key_members_parameter, 2, command_returns, 2, lpush_values},
     {"rpush", "Append list values.", key_members_parameter, 2, command_returns, 2, rpush_values},
     {"lpop", "Pop list values from the head.", pop_parameter, 2, command_returns, 2, lpop_value},

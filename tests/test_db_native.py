@@ -100,6 +100,28 @@ return {init=function(args:Startup)
  print("REDIS_LPOP_COUNT="..tostring(#(module.call(redis_name,"lua","lpop","l3",2) as {any})))
  module.call(redis_name,"lua","set",{type="binary",value="bin\0key"} as {string:any},"v")
  print("REDIS_BINARY_KEY="..tostring(module.call(redis_name,"lua","get",{type="binary",value="bin\0key"} as {string:any})))
+ local hexpire=module.call(redis_name,"lua","hexpire","h1",60,{"f"},{nx=true} as {string:any}) as {any}
+ print("REDIS_HEXPIRE="..tostring(#hexpire))
+ local httl=module.call(redis_name,"lua","httl","h1",{"f"}) as {any}
+ print("REDIS_HTTL="..tostring(httl[1]))
+ module.call(redis_name,"lua","hpexpire","h1",60000,{"f"})
+ module.call(redis_name,"lua","hexpireat","h1",2000000000,{"f"})
+ module.call(redis_name,"lua","hpexpireat","h1",2000000000000,{"f"})
+ local hpttl=module.call(redis_name,"lua","hpttl","h1",{"f"}) as {any}
+ print("REDIS_HPTTL="..tostring(hpttl[1]))
+ local hpersist=module.call(redis_name,"lua","hpersist","h1",{"f"}) as {any}
+ print("REDIS_HPERSIST="..tostring(hpersist[1]))
+ local get_ttl=module.call(redis_name,"lua","get","opt",{with_ttl=true} as {string:any}) as {string:any}
+ print("REDIS_GET_TTL="..tostring(get_ttl.has_value)..","..tostring(get_ttl.value)..","..tostring(get_ttl.ttl))
+ local hget_ttl=module.call(redis_name,"lua","hget","h1","f",{with_ttl=true} as {string:any}) as {string:any}
+ print("REDIS_HGET_TTL="..tostring(hget_ttl.has_value)..","..tostring(hget_ttl.ttl))
+ local hgetall_ttl=module.call(redis_name,"lua","hgetall","h1",{with_ttl=true} as {string:any}) as {any}
+ print("REDIS_HGETALL_TTL="..tostring((hgetall_ttl[1] as {string:any})["ttl"]))
+ local hset_ttl=module.call(redis_name,"lua","hset","h3",{
+   {field="a",value="1"},
+   {field="b",value="2",ttl=120},
+ } as {string:any},{ttl=60} as {string:any})
+ print("REDIS_HSET_TTL="..tostring(hset_ttl))
 
  local inserted=module.call(mysql_name,"lua","insert","users",{
    {column="name",value="a'b"},
@@ -462,6 +484,14 @@ class FakeRedis:
                 return self._array([self._bulk(value) for value in ordered[start_index:stop_index + 1]])
             if command == b"ZCARD":
                 return self._integer(len(self.zsets.get(args[1], {})))
+            if command in (b"HEXPIRE", b"HPEXPIRE", b"HEXPIREAT", b"HPEXPIREAT", b"HTTL", b"HPTTL", b"HPERSIST"):
+                try:
+                    marker = next(index for index, value in enumerate(args) if value.upper() == b"FIELDS")
+                    count = int(args[marker + 1])
+                except (StopIteration, IndexError, ValueError):
+                    return b"-ERR syntax\r\n"
+                value = 1 if command == b"HPERSIST" else (-1 if command in (b"HTTL", b"HPTTL") else 1)
+                return self._array([self._integer(value) for _ in range(count)])
             return b"-ERR unknown command\r\n"
 
     def _handle(self, client):
@@ -589,6 +619,14 @@ class NativeDatabaseTest(unittest.TestCase):
         self.assertEqual(runtime.lines_until("REDIS_SET_OPT="), "REDIS_SET_OPT=OK")
         self.assertEqual(runtime.lines_until("REDIS_LPOP_COUNT="), "REDIS_LPOP_COUNT=2")
         self.assertEqual(runtime.lines_until("REDIS_BINARY_KEY="), "REDIS_BINARY_KEY=v")
+        self.assertEqual(runtime.lines_until("REDIS_HEXPIRE="), "REDIS_HEXPIRE=1")
+        self.assertEqual(runtime.lines_until("REDIS_HTTL="), "REDIS_HTTL=-1")
+        self.assertEqual(runtime.lines_until("REDIS_HPTTL="), "REDIS_HPTTL=-1")
+        self.assertEqual(runtime.lines_until("REDIS_HPERSIST="), "REDIS_HPERSIST=1")
+        self.assertEqual(runtime.lines_until("REDIS_GET_TTL="), "REDIS_GET_TTL=true,1,123")
+        self.assertEqual(runtime.lines_until("REDIS_HGET_TTL="), "REDIS_HGET_TTL=true,-1")
+        self.assertEqual(runtime.lines_until("REDIS_HGETALL_TTL="), "REDIS_HGETALL_TTL=-1")
+        self.assertEqual(runtime.lines_until("REDIS_HSET_TTL="), "REDIS_HSET_TTL=2")
         self.assertEqual(runtime.lines_until("MYSQL_INSERT="), "MYSQL_INSERT=3")
         self.assertEqual(runtime.lines_until("MYSQL_UPDATE="), "MYSQL_UPDATE=3")
         self.assertEqual(runtime.lines_until("MYSQL_SELECT_ROWS="), "MYSQL_SELECT_ROWS=2")
@@ -616,6 +654,15 @@ class NativeDatabaseTest(unittest.TestCase):
         self.assertIn([b"SET", b"high", b"\x00\x01\x02"], redis_commands)
         self.assertIn([b"HSET", b"h1", b"f", b"\x00\x03"], redis_commands)
         self.assertIn([b"ZADD", b"z1", b"1.5", b"m"], redis_commands)
+        self.assertIn([b"HEXPIRE", b"h1", b"60", b"NX", b"FIELDS", b"1", b"f"], redis_commands)
+        self.assertIn([b"HTTL", b"h1", b"FIELDS", b"1", b"f"], redis_commands)
+        self.assertIn([b"HPEXPIREAT", b"h1", b"2000000000000", b"FIELDS", b"1", b"f"], redis_commands)
+        self.assertIn([b"GET", b"opt"], redis_commands)
+        self.assertIn([b"TTL", b"opt"], redis_commands)
+        self.assertIn([b"HGET", b"h1", b"f"], redis_commands)
+        self.assertIn([b"HTTL", b"h1", b"FIELDS", b"1", b"f"], redis_commands)
+        self.assertIn([b"HEXPIRE", b"h3", b"60", b"FIELDS", b"1", b"a"], redis_commands)
+        self.assertIn([b"HEXPIRE", b"h3", b"120", b"FIELDS", b"1", b"b"], redis_commands)
 
 
 def main():

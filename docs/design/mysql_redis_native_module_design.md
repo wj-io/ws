@@ -116,6 +116,7 @@ modules/c/mysql（原生 module，无 Lua VM）
 - 支持 `configure` / `command` / `ping` / `stats` / `close`，以及应用层高层方法：
   - 字符串/键：`get`、`set`、`del`、`exists`、`expire`、`ttl`、`incr`
   - 哈希：`hget`、`hset`、`hgetall`、`hdel`
+  - 哈希字段 TTL（Redis 7.4+）：`hexpire`、`hpexpire`、`hexpireat`、`hpexpireat`、`httl`、`hpttl`、`hpersist`
   - 列表：`lpush`、`rpush`、`lpop`、`rpop`、`lrange`、`llen`
   - 集合：`sadd`、`srem`、`smembers`、`sismember`、`scard`
   - 有序集合：`zadd`、`zrem`、`zscore`、`zrange`、`zcard`
@@ -124,6 +125,13 @@ modules/c/mysql（原生 module，无 Lua VM）
   多 key 命令继续使用 `command`，Cluster 下由调用方保证同 slot。
 - 值统一按字节传递：普通 Lua 字符串就是二进制安全的，可用
   `{type="binary",value=...}` 显式标记；返回的 bulk 字符串保留 NUL。
+- `hset` 可在字段记录中带 `ttl`/`pttl`/`expire_at`/`pexpire_at`，或用 options 提供默认
+  TTL；写入后自动执行字段 TTL 命令。HSET 与 TTL 命令顺序执行，不是 Redis 事务。
+- 字段级 TTL 也可单独使用 `hexpire`/`hpexpire`/`hexpireat`/`hpexpireat`，
+  读取用 `httl`/`hpttl`，移除用 `hpersist`（Redis 7.4+）。
+- `get`/`hget`/`hgetall` 支持 `{with_ttl=true}`：返回 `{has_value=,value=,ttl=}` 或带 ttl 的字段数组；
+  TTL 读取是第二次命令，组合结果不是事务快照。
+- 整个 hash key 的 TTL 仍使用 `expire`。
 - `hgetall` 统一返回 `{field=,value=}` 数组，避免二进制字段名作为 Lua 表 key；
   `expire`/`sismember` 返回 boolean，`zscore` 返回 number。
 - 大回复受调用方 `max_payload_bytes` 限制；Web 示例的 `app` 设为 8 MiB。
@@ -131,7 +139,12 @@ modules/c/mysql（原生 module，无 Lua VM）
   `command` 配合独立实例，避免污染池中连接。
 - `configure` 供 Web 表单更新连接/池参数并重启 worker；Cluster 失败返回错误。
 - `command(name, args?)`：`args` 是参数数组，元素支持 string/integer/boolean。
-- RESP2/RESP3：`protocol=3` 时连接后发送 `HELLO 3`；回复映射为 Lua 值。
+- standalone 支持 RESP2/RESP3：`protocol=3` 时连接后发送 `HELLO 3`，失败会使连接失败；
+  RESP3 需要 Redis/Valkey 6.0+。
+- cluster 当前由 libvalkey cluster 客户端固定使用 RESP2；配置 `protocol=3` 会按 2 生效，
+  `config()` 返回实际生效值。
+- 回复映射覆盖 RESP3 map/set/push/double/boolean/verbatim/bignum，以及 RESP2
+  array/string/integer/nil。
 - Cluster 模式下 `pool_*` 主要作用于 Cluster context 的创建/重连；节点连接由 libvalkey
   管理。
 - 第一版不提供专用 pipeline/pub-sub 方法；需要时使用独立实例。

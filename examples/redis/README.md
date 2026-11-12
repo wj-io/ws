@@ -109,6 +109,50 @@ module.call(redis, "lua", "zadd", "rank", {
 `hgetall` 返回 `{field=,value=}` 数组，二进制字段名不会作为 Lua 表 key 被截断。
 未封装的操作继续使用 `command`。
 
+协议说明：standalone 支持 RESP2/RESP3，`protocol=3` 会发送 `HELLO 3`；
+RESP3 需要 Redis/Valkey 6.0+。Cluster 当前固定使用 RESP2。
+
+`hset` 支持直接携带字段 TTL：
+
+```lua
+local n = module.call(redis, "lua", "hset", "session:1", {
+   {field="user", value="alice"},
+   {field="data", value={type="binary", value="\0\1"}, ttl=120},
+}, {ttl=60})
+
+local one = module.call(redis, "lua", "hget", "session:1", "user", {with_ttl=true})
+local all = module.call(redis, "lua", "hgetall", "session:1", {with_ttl=true})
+```
+
+字段自身 `ttl` 优先于 options 默认值。读取返回 `ttl`；`-1` 表示无过期，`-2` 表示缺失。
+`get` 也支持 `{with_ttl=true}`。
+
+也可以手动使用字段级 TTL 命令（Redis 7.4+）：
+
+```lua
+module.call(redis, "lua", "hexpire", "session:1", 3600, {"user", "data"})
+local ttls = module.call(redis, "lua", "httl", "session:1", {"user", "data"})
+module.call(redis, "lua", "hpersist", "session:1", {"data"})
+```
+
+返回数组与字段顺序对应：`1` 已设置、`0` 条件不满足、`-2` 字段/key 不存在；
+`httl`/`hpttl` 的 `-1` 表示无过期时间。
+
+如果只想设置整个 hash key 的过期时间：
+
+```lua
+module.call(redis, "lua", "hset", "session:1", {
+   {field="user", value="alice"},
+})
+module.call(redis, "lua", "expire", "session:1", 3600)
+```
+
+字段级 TTL 需要 Redis 7.4+；旧版本服务端会返回 unknown command。
+
+页面新增“高层 API”面板：选择方法、编辑 JSON 参数数组即可调用上述接口；
+“填入示例”会给出可直接执行的参数。二进制值写成
+`{"type":"binary","value":"\u0000\u0001"}`，普通字符串直接传。
+
 standalone 和 cluster 共用这些方法；单 key 方法天然满足 Cluster slot 约束。
 多 key 命令在 Cluster 下需要调用方保证同 slot。
 

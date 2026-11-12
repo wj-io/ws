@@ -100,6 +100,7 @@
       "summary": "初始化实例配置；读取单实例/Cluster、认证和池参数。",
       "description": [
         "section 来自 module.load args.section，缺省为 redis；只读取该实例选择的段。",
+        "standalone 支持 RESP2（protocol=2）和 RESP3（protocol=3，发送 HELLO 3）；RESP3 需要 Redis/Valkey 6.0+。cluster 当前由 libvalkey cluster 客户端固定使用 RESP2。",
         "mode=standalone 使用 host/port；mode=cluster 使用 initial_nodes。",
         "protocol=2 或 3；默认 3，连接后发送 HELLO 3。",
         "init 不建立连接；第一次 command 时按需连接。"
@@ -164,7 +165,7 @@
         {
           "name": "protocol",
           "type": "integer",
-          "description": "2 或 3；默认 3。",
+          "description": "standalone 为 2（RESP2）或 3（RESP3，HELLO 3）；默认 3。cluster 当前固定为 2。",
           "required": false,
           "default": "3"
         },
@@ -285,7 +286,8 @@
         }
       ],
       "notes": [
-        "config 不重新读取 ws.conf，也不连接数据库/Redis；返回的是实例当前内存配置。"
+        "config 不重新读取 ws.conf，也不连接数据库/Redis；返回的是实例当前内存配置。",
+        "cluster 模式的 protocol 返回 2；standalone 返回实际协商的 2 或 3。"
       ]
     },
     {
@@ -362,7 +364,7 @@
         {
           "name": "config.protocol",
           "type": "integer",
-          "description": "2 或 3。",
+          "description": "standalone 为 2 或 3；cluster 会按 2 生效，因为 libvalkey cluster 客户端不提供 RESP3 协商。",
           "required": false
         },
         {
@@ -451,7 +453,8 @@
       ],
       "notes": [
         "会重启 worker；不要在高频请求路径反复调用。",
-        "Cluster 模式由 libvalkey 管理节点/slot。"
+        "Cluster 模式由 libvalkey 管理节点/slot。",
+        "设置 protocol=3 后，HELLO 3 失败会使连接失败，不会静默退回 RESP2。"
       ]
     },
     {
@@ -522,12 +525,13 @@
     {
       "id": "redis-get",
       "name": "module.call(instance, get)",
-      "signature": "module.call(instance,\"lua\",\"get\",key): string|nil,error",
+      "signature": "module.call(instance,\"lua\",\"get\",key,options?): string|nil|table,error",
       "category": "字符串",
       "summary": "读取一个字符串/二进制值。",
       "description": [
         "读取一个字符串/二进制值。",
-        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。",
+        "with_ttl=true 时先 GET 再 TTL；ttl 为 key 剩余秒数，-1 表示无过期，-2 表示 key 不存在。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -537,7 +541,13 @@
           "name": "key",
           "type": "any",
           "required": true,
-          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+          "description": "Key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {with_ttl=true}；为 true 时返回 {has_value=,value=,ttl=}。"
         }
       ],
       "returns": [
@@ -564,6 +574,11 @@
       ],
       "examples": [
         {
+          "title": "读取值并带 TTL",
+          "language": "WS",
+          "code": "local r=module.call(instance,\"lua\",\"get\",\"k\",{with_ttl=true})\nif r.has_value then print(r.value,r.ttl) end"
+        },
+        {
           "title": "读取一个字符串/二进制值。",
           "language": "WS",
           "code": "local v=module.call(instance,\"lua\",\"get\",\"k\")"
@@ -573,7 +588,8 @@
         "GET 返回 bulk 字符串或 nil；NUL 字节保留。",
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
-        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。",
+        "GET 与 TTL 是两条命令，返回的是两次读取的组合快照，不是事务。"
       ]
     },
     {
@@ -826,7 +842,8 @@
         "返回 boolean；NX/XX/GT/LT 最多一个。",
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
-        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。",
+        "适用于任意 key，包括 hash/list/set/zset；hash 字段级 TTL 需 Redis 7.4+ 的 HEXPIRE。"
       ]
     },
     {
@@ -952,12 +969,13 @@
     {
       "id": "redis-hget",
       "name": "module.call(instance, hget)",
-      "signature": "module.call(instance,\"lua\",\"hget\",key,field): string|nil,error",
+      "signature": "module.call(instance,\"lua\",\"hget\",key,field,options?): string|nil|table,error",
       "category": "哈希",
       "summary": "读取一个 hash 字段。",
       "description": [
         "读取一个 hash 字段。",
-        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。",
+        "with_ttl=true 时先 HGET 再 HTTL；ttl 为字段剩余秒数，-1 表示无过期，-2 表示字段/key 不存在。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -974,6 +992,12 @@
           "type": "any",
           "required": true,
           "description": "Hash 字段；可为字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {with_ttl=true}；为 true 时返回 {has_value=,value=,ttl=}。"
         }
       ],
       "returns": [
@@ -999,6 +1023,11 @@
         }
       ],
       "examples": [
+        {
+          "title": "读取字段并带 TTL",
+          "language": "WS",
+          "code": "local r=module.call(instance,\"lua\",\"hget\",\"h\",\"f\",{with_ttl=true})\nif r.has_value then print(r.value,r.ttl) end"
+        },
         {
           "title": "读取一个 hash 字段。",
           "language": "WS",
@@ -1008,18 +1037,20 @@
       "notes": [
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
-        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。",
+        "HGET 与 HTTL 是两条命令，组合结果不是事务快照。"
       ]
     },
     {
       "id": "redis-hset",
       "name": "module.call(instance, hset)",
-      "signature": "module.call(instance,\"lua\",\"hset\",key,fields): integer,error",
+      "signature": "module.call(instance,\"lua\",\"hset\",key,fields,options?): integer,error",
       "category": "哈希",
       "summary": "写入一个或多个 hash 字段。",
       "description": [
         "写入一个或多个 hash 字段。",
-        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。",
+        "字段记录可带 ttl/pttl/expire_at/pexpire_at；未带时使用 options 的默认 TTL。写入后自动执行 HEXPIRE/HPEXPIRE 等命令。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -1029,13 +1060,19 @@
           "name": "key",
           "type": "any",
           "required": true,
-          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
         },
         {
           "name": "fields",
           "type": "table",
           "required": true,
-          "description": "非空数组：HDEL 为字段名；HSET 为 {field=,value=} 记录。"
+          "description": "非空数组，元素为 {field=,value=,ttl?/pttl?/expire_at?/pexpire_at?}。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选默认 TTL：{ttl=秒}、{pttl=毫秒}、{expire_at=Unix秒} 或 {pexpire_at=Unix毫秒}；字段自身 TTL 优先。"
         }
       ],
       "returns": [
@@ -1061,6 +1098,11 @@
         }
       ],
       "examples": [
+        {
+          "title": "写入字段并携带 TTL",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"hset\",\"session\",{\n  {field=\"user\",value=\"alice\"},\n  {field=\"data\",value={type=\"binary\",value=\"\\0\\1\"},ttl=120},\n},{ttl=60})"
+        },
         {
           "title": "写入一个或多个 hash 字段。",
           "language": "WS",
@@ -1071,18 +1113,21 @@
         "fields 为 {field=,value=} 记录数组；返回新增字段数。",
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
-        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。",
+        "HSET 本身没有 TTL 参数；TTL 是 key/字段属性。设置整个 hash key 的过期时间请调用 expire(key, seconds)。Redis 7.4+ 的字段级 TTL 使用 hexpire/hpexpire/hexpireat/hpexpireat。",
+        "HSET 与字段 TTL 命令在同一 module.call 内顺序执行，但不是 Redis 事务；TTL 命令失败时 HSET 已经生效，调用方应重试 TTL 或清理。"
       ]
     },
     {
       "id": "redis-hgetall",
       "name": "module.call(instance, hgetall)",
-      "signature": "module.call(instance,\"lua\",\"hgetall\",key): table,error",
+      "signature": "module.call(instance,\"lua\",\"hgetall\",key,options?): table,error",
       "category": "哈希",
       "summary": "读取全部 hash 字段。",
       "description": [
         "读取全部 hash 字段。",
-        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。",
+        "with_ttl=true 时会再执行 HTTL，返回元素为 {field=,value=,ttl=}；ttl 规则同 httl。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -1093,6 +1138,12 @@
           "type": "any",
           "required": true,
           "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {with_ttl=true}；为 true 时每个元素额外包含 ttl。"
         }
       ],
       "returns": [
@@ -1118,6 +1169,11 @@
         }
       ],
       "examples": [
+        {
+          "title": "读取全部字段并带 TTL",
+          "language": "WS",
+          "code": "local pairs=module.call(instance,\"lua\",\"hgetall\",\"h\",{with_ttl=true})\nfor _,pair in ipairs(pairs) do print(pair.field,pair.value,pair.ttl) end"
+        },
         {
           "title": "读取全部 hash 字段。",
           "language": "WS",
@@ -1129,7 +1185,8 @@
         "RESP2/RESP3 都归一为同一结构。",
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
-        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。",
+        "HGETALL 与 HTTL 是两条命令，组合结果不是事务快照。"
       ]
     },
     {
@@ -1193,6 +1250,488 @@
         "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
         "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
         "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-hexpire",
+      "name": "module.call(instance, hexpire)",
+      "signature": "module.call(instance,\"lua\",\"hexpire\",key,seconds,fields,options?): table,error",
+      "category": "哈希字段TTL",
+      "summary": "设置 hash 字段的 TTL（秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "设置 hash 字段的 TTL（秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "seconds",
+          "type": "integer",
+          "required": true,
+          "description": "相对秒数。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 NX/XX/GT/LT，最多一个。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "设置 hash 字段的 TTL（秒）。",
+          "language": "WS",
+          "code": "local s=module.call(instance,\"lua\",\"hexpire\",\"session\",3600,{\"user\",\"data\"})"
+        }
+      ],
+      "notes": [
+        "每个字段返回 1=已设置/更新，0=条件不满足，-2=字段或 key 不存在。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-hpexpire",
+      "name": "module.call(instance, hpexpire)",
+      "signature": "module.call(instance,\"lua\",\"hpexpire\",key,milliseconds,fields,options?): table,error",
+      "category": "哈希字段TTL",
+      "summary": "设置 hash 字段的 TTL（毫秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "设置 hash 字段的 TTL（毫秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "milliseconds",
+          "type": "integer",
+          "required": true,
+          "description": "相对毫秒数。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 NX/XX/GT/LT，最多一个。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "设置 hash 字段的 TTL（毫秒）。",
+          "language": "WS",
+          "code": "local s=module.call(instance,\"lua\",\"hpexpire\",\"session\",60000,{\"user\"})"
+        }
+      ],
+      "notes": [
+        "状态码与 hexpire 相同。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-hexpireat",
+      "name": "module.call(instance, hexpireat)",
+      "signature": "module.call(instance,\"lua\",\"hexpireat\",key,unix_seconds,fields,options?): table,error",
+      "category": "哈希字段TTL",
+      "summary": "设置 hash 字段的绝对过期时间（Unix 秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "设置 hash 字段的绝对过期时间（Unix 秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "unix_seconds",
+          "type": "integer",
+          "required": true,
+          "description": "Unix 时间戳，秒。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 NX/XX/GT/LT，最多一个。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "设置 hash 字段的绝对过期时间（Unix 秒）。",
+          "language": "WS",
+          "code": "local s=module.call(instance,\"lua\",\"hexpireat\",\"session\",2000000000,{\"user\"})"
+        }
+      ],
+      "notes": [
+        "时间戳已过期时字段立即删除。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-hpexpireat",
+      "name": "module.call(instance, hpexpireat)",
+      "signature": "module.call(instance,\"lua\",\"hpexpireat\",key,unix_milliseconds,fields,options?): table,error",
+      "category": "哈希字段TTL",
+      "summary": "设置 hash 字段的绝对过期时间（Unix 毫秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "设置 hash 字段的绝对过期时间（Unix 毫秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "unix_milliseconds",
+          "type": "integer",
+          "required": true,
+          "description": "Unix 时间戳，毫秒。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 NX/XX/GT/LT，最多一个。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "设置 hash 字段的绝对过期时间（Unix 毫秒）。",
+          "language": "WS",
+          "code": "local s=module.call(instance,\"lua\",\"hpexpireat\",\"session\",2000000000000,{\"user\"})"
+        }
+      ],
+      "notes": [
+        "时间戳已过期时字段立即删除。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-httl",
+      "name": "module.call(instance, httl)",
+      "signature": "module.call(instance,\"lua\",\"httl\",key,fields): table,error",
+      "category": "哈希字段TTL",
+      "summary": "读取 hash 字段剩余 TTL（秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "读取 hash 字段剩余 TTL（秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取 hash 字段剩余 TTL（秒）。",
+          "language": "WS",
+          "code": "local t=module.call(instance,\"lua\",\"httl\",\"session\",{\"user\"})"
+        }
+      ],
+      "notes": [
+        "-1 表示字段无过期时间，-2 表示字段或 key 不存在。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-hpttl",
+      "name": "module.call(instance, hpttl)",
+      "signature": "module.call(instance,\"lua\",\"hpttl\",key,fields): table,error",
+      "category": "哈希字段TTL",
+      "summary": "读取 hash 字段剩余 TTL（毫秒）。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "读取 hash 字段剩余 TTL（毫秒）。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取 hash 字段剩余 TTL（毫秒）。",
+          "language": "WS",
+          "code": "local t=module.call(instance,\"lua\",\"hpttl\",\"session\",{\"user\"})"
+        }
+      ],
+      "notes": [
+        "-1 表示无过期时间，-2 表示字段或 key 不存在。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
+      ]
+    },
+    {
+      "id": "redis-hpersist",
+      "name": "module.call(instance, hpersist)",
+      "signature": "module.call(instance,\"lua\",\"hpersist\",key,fields): table,error",
+      "category": "哈希字段TTL",
+      "summary": "移除 hash 字段的 TTL。",
+      "description": [
+        "Redis 7.4+ 的 hash 字段级 TTL；作用于一个 hash key 内的指定字段，不是整个 key。",
+        "返回数组与 fields 顺序对应，元素为 Redis 状态整数。",
+        "移除 hash 字段的 TTL。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Hash key；字符串或 {type=\"binary\",value=...}。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空 hash 字段数组；字符串支持二进制。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "statuses",
+          "type": "table",
+          "description": "与 fields 顺序对应的整数数组。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "key/fields/时间值非法或 fields 为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端错误文本；旧版本服务端可能返回 unknown command。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "移除 hash 字段的 TTL。",
+          "language": "WS",
+          "code": "local s=module.call(instance,\"lua\",\"hpersist\",\"session\",{\"user\"})"
+        }
+      ],
+      "notes": [
+        "1=已移除，0=字段本来没有 TTL，-2=字段或 key 不存在。",
+        "Redis 7.4 之前不支持 hash 字段级 TTL；整个 hash key 的 TTL 使用 expire。"
       ]
     },
     {
@@ -2294,7 +2833,8 @@
         "simple string/bulk/verbatim/bignum → string。",
         "integer → integer；double → number；boolean → boolean；nil → nil。",
         "array/set → 1-based 数组；map → string key 表；push → {push=数组}。",
-        "高层方法会进一步归一化：expire/sismember 返回 boolean，zscore 返回 number，hgetall 返回 {field=,value=} 数组。"
+        "高层方法会进一步归一化：expire/sismember 返回 boolean，zscore 返回 number，hgetall 返回 {field=,value=} 数组。",
+        "RESP3 类型包括 map/set/push/double/boolean/verbatim/bignum；RESP2 只有 array/string/integer/nil 等基础类型。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
