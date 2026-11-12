@@ -15,6 +15,7 @@
 #include "log/section_config.h"
 #include "debugger/debugger.h"
 #include "diagnostics/fault.h"
+#include "diagnostics/debug_signal.h"
 #include "conf/conf.h"
 #include "diagnostics/profiler.h"
 #include "diagnostics/monitor.h"
@@ -109,6 +110,7 @@ struct Module {
     enum ModuleState state;
     bool loading, closing, desired, fatal, restart_pending, paused, has_startup, prefer_group;
     bool restart_preparing, restart_starting, ever_ready;
+    bool signal_debug_start;
     bool shutdown_pending, shutdown_started, shutdown_complete;
     char failure[2048];
     char restart_error[2048];
@@ -217,6 +219,9 @@ struct Runtime {
     unsigned errors;
     WsProfiler *profiler;
     WsMonitor *monitor;
+    WsDebugSignal *debug_signal;
+    char run_directory[PATH_MAX];
+    uint64_t signal_debug_requests, signal_debug_failures, signal_debug_log_at;
     lua_State *diagnostic_stack[128];
     unsigned diagnostic_depth;
     char **admin_modules;
@@ -280,6 +285,7 @@ static uint64_t deadline_after(uint64_t now, uint64_t delay) {
 static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id);
 static void runtime_observe_vm_close(Module *m);
 static void runtime_monitor_poll(Runtime *rt);
+static void signal_debug_poll(Runtime *rt);
 static void runtime_debug_poll(Runtime *rt);
 static void runtime_debug_hook(Runtime *rt, lua_State *co, lua_Debug *event);
 static void runtime_debug_observe_coroutine(Module *m, lua_State *co, uint64_t task_id);
@@ -1547,6 +1553,7 @@ static void finish_task(Task *task, int status, int nresults) {
             lifecycle_error(m,m->restart_starting?"restart.init":"init",m->failure,m->previous_incarnation,m->incarnation);
         } else if (m->state == M_STARTING) {
             m->state = M_READY;
+            m->signal_debug_start = false;
             m->ever_ready = true;
             if (m->restart_starting) { m->restart_pending = false; m->restart_starting = false; m->restart_error[0] = 0; }
         }
@@ -1665,6 +1672,7 @@ static void schedule_restart(Module *m) {
 }
 
 static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
+    signal_debug_poll(rt);
     runtime_monitor_poll(rt);
     runtime_debug_poll(rt);
     bool progressed = false;
@@ -1780,7 +1788,8 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
             close_module(m, "MODULE_RESTARTED");
             if (candidate_owned || m->restart_preparing) { /* A prepared candidate already owns the next boot. */ }
             else if (m->def->auto_restart && m->desired) schedule_restart(m);
-            else report(rt, m->name, m->failure);
+            else if (!m->signal_debug_start) report(rt, m->name, m->failure);
+            m->signal_debug_start = false;
             progressed = true;
         }
         if (m->restart_pending && !m->restart_preparing && !m->restart_starting) {
@@ -1860,6 +1869,7 @@ static bool field_boolean(lua_State *L, int table, const char *field, bool fallb
 #include "restart/runtime_adapter.inc"
 #include "restart/shutdown.inc"
 #include "restart/log.inc"
+#include "diagnostics/signal_debug.inc"
 
 static void configure_conf_files(lua_State *L, Runtime *rt, int config) {
     lua_getfield(L,config,"conf_files");
@@ -2162,6 +2172,7 @@ static void runtime_destroy(Runtime *rt) {
     rt->buffers = NULL;
     for (size_t i = 0; i < rt->admin_module_count; ++i) free(rt->admin_modules[i]);
     free(rt->admin_modules); rt->admin_modules = NULL; rt->admin_module_count = 0;
+    ws_debug_signal_destroy(rt->debug_signal); rt->debug_signal = NULL;
 }
 
 #ifndef WS_RUNTIME_TESTING
@@ -2190,6 +2201,18 @@ int ws_runtime_run_options(const char *configuration_path, unsigned long long ma
     if (!rt.shared || !rt.configuration || !rt.logger || !control) {
         ws_fault_write("OUT_OF_MEMORY\n", sizeof "OUT_OF_MEMORY\n" - 1);
         outcome = 1; goto cleanup;
+    }
+    if (!rt.options.disable_signal_debug) {
+        char signal_error[128];
+        if (!getcwd(rt.run_directory, sizeof rt.run_directory)) {
+            signal_debug_error(&rt, "install", "DEBUG_SIGNAL_CWD", NULL, 0);
+            outcome = 2; goto cleanup;
+        }
+        rt.debug_signal = ws_debug_signal_create(rt.options.debug_signal, signal_error, sizeof signal_error);
+        if (!rt.debug_signal) {
+            signal_debug_error(&rt, "install", signal_error, NULL, 0);
+            outcome = 2; goto cleanup;
+        }
     }
     if (rt.options.admin_socket) {
         char error[256];

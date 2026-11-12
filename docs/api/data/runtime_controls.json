@@ -22,6 +22,103 @@
   },
   "entries": [
     {
+      "id": "signal-debug-startup",
+      "name": "信号按需加载 debug module",
+      "signature": "ws [--debug-signal USR1|USR2] [--no-signal-debug] CONFIG.ws; kill -USR1 PID",
+      "category": "按需调试",
+      "summary": "默认 SIGUSR1 触发；在初始工作目录读取 debug.conf，选择加载 Telnet 或 HTTP Debug。",
+      "status": "implemented",
+      "language": "CLI / INI",
+      "source": "src/diagnostics/signal_debug.inc",
+      "description": [
+        "服务进程默认开启，信号默认 SIGUSR1；可用 --debug-signal USR2 改选，仅接受 USR1/SIGUSR1、USR2/SIGUSR2。--no-signal-debug 优先关闭整个入口，保留原信号处置；关闭后不要把相应信号当成调试请求。",
+        "处理器只写一个 无锁原子标记，不执行 Lua、不分配内存、不读文件、不写日志。重复通知合并；Runtime 在 owner 调度器每轮的 VM 外边界消费标记并加载真实系统 catalog 的固定 debug module。现有正常调度空闲等待最多10毫秒，不新建后台线程、socket 或常驻 debug module，也不安装额外 COUNT hook。纯 Lua 长循环不 yield、不可返回 C 调用、同步配置/源码准备期间均可能延迟处理，不承诺抢占。",
+        "读取进程启动时 cwd 下的 debug.conf，路径不随 CONFIG 所在目录或后续宿主 chdir 改变。仅文件真正不存在时选择 telnet_debug；文件不可读、类型不为普通文件（可解析到普通文件的符号链接沿 ws.conf 规则）、超过64KiB、解析/校验失败均拒绝本次请求，不静默回退、不终止原业务。文件内容为 INI 数据，绝不作为源码执行。",
+        "[debug] 的唯一字段 module 可为 telnet_debug/ws.telnet_debug 或 http_debug/ws.http_debug；省略模块选择时为 telnet_debug。允许缺少 [debug]，此时也使用默认选择。拒绝业务 module、http_server、源码根、脚本或任意库装载参数，不能借本入口改变系统可信来源与管理权限。",
+        "存在的 debug.conf 通过 ws.conf.open(section=\"debug\",defaults={module=\"telnet_debug\"},max_bytes=65536,validate=固定选择校验) 接受并关闭，所有命名段按统一缓存规则保留。对应 [telnet_debug]/[http_debug] 在其 init 中覆盖默认/原加载参数；原生传入空 args，监听、Host/Origin/token、未知字段和类型/范围检查继续由真实模块执行。控制 Lua 堆32MiB，配置阶段20000000指令/1000ms；临时控制状态及其转移资源在完整关闭后释放。",
+        "无 debug.conf 时默认选择 Telnet，其内置默认127.0.0.1:32323；如已接受全局 [telnet_debug] 段，仍按原模块规则覆盖默认。读取缺失文件不会删除此前已接受的配置源；删除磁盘文件不撤销缓存，不声称重置整个进程配置。",
+        "READY/STARTING/LOADING 或 restart_pending 的同一实例不重复初始化；新信号会再检查当前文件选择，但 READY listener/token 不在线变更。已关闭/失败的实例通过既有异步 module.restart 路径重新启动，保留其最初参数并读取最新缓存；QUIESCING/closing 拒绝本次请求。改选另一类 debug 时不会自动停止已运行的另一类。配置源接受与实例准备/新初始化不是跨模块事务，后续失败不撤销已接受配置。",
+        "启动信号入口的系统调用/占用冲突属于启动失败；运行中本次配置/准备/初始化失败不终止原业务，也不作为进程致命错误计入 Runtime.errors。配置及接纳失败使用 ws.debug_signal ERROR：event=operation_failed、operation=debug.load、安全phase/code、canonical target、request_id、failures和可用incarnation；同一Runtime每秒最多一条，累计计数饱和。异步初始化/重启失败由既有 ws.module 生命周期边界记录，按目标及世代关联。不会记录配置正文、token、原始异常或任意业务对象；遵守日志筛选，日志失败使用有界宿主诊断。"
+      ],
+      "params": [
+        {
+          "name": "signal",
+          "type": "USR1|USR2",
+          "required": false,
+          "default": "USR1",
+          "description": "仅对应已更新、已启用入口的目标服务进程；PID 使用真实 WS 服务 PID。"
+        },
+        {
+          "name": "debug.conf [debug].module",
+          "type": "string",
+          "required": false,
+          "default": "telnet_debug",
+          "description": "精确白名单：telnet_debug/ws.telnet_debug/http_debug/ws.http_debug；[debug] 其它字段拒绝。"
+        },
+        {
+          "name": "debug.conf [telnet_debug]",
+          "type": "mapping",
+          "required": false,
+          "default": "沿用该模块已接受段，否则内置默认",
+          "description": "host/port/token/max_clients 等字段、类型、范围、默认值和错误行为见 ws.telnet_debug 配置。INI 嵌套/自动类型转换沿 ws.conf 规则，token请显式加双引号。"
+        },
+        {
+          "name": "debug.conf [http_debug]",
+          "type": "mapping",
+          "required": false,
+          "default": "沿用该模块已接受段，否则内置默认",
+          "description": "host/port/token/max_clients/allowed_hosts 等字段规则见 ws.http_debug。非loopback token要求等安全检查不变；INI 空数组转换限制不因本入口放宽。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "activation",
+          "type": "asynchronous operation",
+          "description": "OS signal 没有同步结果；根据系统模块的 listening 日志、真实管理连接及状态观察 READY。信号已送达/被合并不证明加载完成或本次一定初始化。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_SIGNAL_INVALID / DEBUG_SIGNAL_BUSY / DEBUG_SIGNAL_IN_USE / DEBUG_SIGNAL_SETUP / DEBUG_SIGNAL_CWD",
+          "description": "信号无效、进程已有所有者、宿主已有非默认处置、登记/屏蔽位设置或初始cwd获取失败，拒绝启动。"
+        },
+        {
+          "code": "DEBUG_CONFIG_SELECTOR / DEBUG_CONFIG_MODULE / DEBUG_CONFIG_PATH / DEBUG_CONFIG_IO / DEBUG_CONFIG_TYPE / DEBUG_CONFIG_LIMIT",
+          "description": "本次调试配置选择、路径、输入类型或预算失败；保持业务运行。只有真正无文件才按默认选择。"
+        },
+        {
+          "code": "CONF_* / SYSTEM_MODULE_NOT_BUILT / MODULE_BUSY / RESTART_BUSY / OUT_OF_MEMORY / DEBUG_MODULE_LOAD_FAILED",
+          "description": "统一配置接受、可信模块准备或生命周期失败。实际异常不原样写入信号日志，按稳定安全code归类。"
+        }
+      ],
+      "notes": [
+        "默认不启动调试监听、不自动开启CPU/内存或profiler采集；功能本身不延长已经没有任务/等待的进程寿命。调试 module 加载后的 accept 等待按正常框架语义保持服务。",
+        "信号处理器在 Runtime 退出时恢复；未开启入口的进程或旧二进制收到 SIGUSR1 可能直接退出，不能把 kill 当成可探测能力的无害命令。无需重启现有业务 VM，也不会替换业务代码或承诺完整热更新。"
+      ],
+      "examples": [
+        {
+          "title": "按需开启 Telnet（没有 debug.conf 时）",
+          "language": "sh",
+          "code": "ws runtime.ws &\nservice_pid=$!\n# 仅对已更新且没有 --no-signal-debug 的 WS 服务：\nkill -USR1 \"$service_pid\"\n# 默认未配置全局覆盖时：telnet 127.0.0.1 32323"
+        },
+        {
+          "title": "初始 cwd/debug.conf：选择 HTTP Debug",
+          "language": "ini",
+          "code": "[debug]\nmodule=http_debug\n\n[http_debug]\nhost=127.0.0.1\nport=32324\nmax_clients=32\ntoken=\"debug-session-token-123456\"\n"
+        },
+        {
+          "title": "选择 Telnet 与自定义端口",
+          "language": "ini",
+          "code": "[debug]\nmodule=telnet_debug\n[telnet_debug]\nhost=127.0.0.1\nport=2323\nmax_clients=16\n"
+        },
+        {
+          "title": "改用 SIGUSR2 或显式关闭",
+          "language": "sh",
+          "code": "ws --debug-signal USR2 runtime.ws &\nservice_pid=$!\nkill -USR2 \"$service_pid\"\n\n# 另一次独立启动；不再处理信号调试请求：\nws --no-signal-debug runtime.ws"
+        }
+      ]
+    },
+    {
       "id": "native-runtime-options",
       "name": "WsRuntimeOptions",
       "signature": "typedef struct WsRuntimeOptions { ... } WsRuntimeOptions",
@@ -96,6 +193,20 @@
           "required": false,
           "default": "0",
           "description": "0..128；非零必须提供数组和非空有效路径。列表自身不放宽configuration_path=NULL的前提，仍须至少一个startup_module。"
+        },
+        {
+          "name": "disable_signal_debug",
+          "type": "int",
+          "required": false,
+          "default": "0：开启",
+          "description": "非0关闭服务信号调试入口；保留宿主既有信号处置。不创建信号控制器。"
+        },
+        {
+          "name": "debug_signal",
+          "type": "int",
+          "required": false,
+          "default": "0：SIGUSR1",
+          "description": "0/SIGUSR1 或 SIGUSR2（平台 signal.h 常量）。仅在入口开启时登记；不支持其它信号。登记时保存 owner 线程此信号的屏蔽位并解除屏蔽，关闭时恢复；其它信号位不受影响。"
         }
       ],
       "returns": [],
@@ -109,7 +220,9 @@
           "description": "无效预载数组/路径，或读取、解析、全局缓存接受失败，保护边界中报告，run_options返回1。"
         }
       ],
-      "notes": [],
+      "notes": [
+        "同一进程最多一个信号调试 Runtime 所有者，已有非默认信号处置拒绝启动 DEBUG_SIGNAL_IN_USE；嵌入多个 Runtime 可显式关闭该功能或管理唯一所有者。宿主在登记之后显式替换处置时，退出不覆盖该新处置。"
+      ],
       "examples": [
         {
           "title": "统一预载日志配置段",
@@ -659,6 +772,171 @@
           "title": "内部宿主调用",
           "language": "c",
           "code": "return ws_log_config_push_state(L,config);"
+        }
+      ]
+    },
+    {
+      "id": "signal-debug-type",
+      "name": "WsDebugSignal",
+      "signature": "typedef struct WsDebugSignal WsDebugSignal;",
+      "category": "内部信号入口",
+      "summary": "信号注册的独占宿主句柄。",
+      "status": "internal",
+      "language": "C",
+      "source": "src/diagnostics/debug_signal.h",
+      "description": [
+        "仅在 owner 线程调用。信号处理器只更新静态无锁原子通知标记，所有配置读取、日志和模块操作由外层调度器处理；不持有业务 VM 或Lua对象。进程最多一个所有者。"
+      ],
+      "params": [],
+      "returns": [
+        {
+          "name": "ownership",
+          "type": "opaque handle",
+          "description": "由create创建、owner线程destroy释放；寿命覆盖所有take调用。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "登记选中的SIGUSR1/SIGUSR2；已有非默认处置不被覆盖。不要在 signal handler 中调用本组管理函数。"
+      ],
+      "examples": [
+        {
+          "title": "宿主调用",
+          "language": "c",
+          "code": "WsDebugSignal *trigger=NULL;"
+        }
+      ]
+    },
+    {
+      "id": "signal-debug-create",
+      "name": "ws_debug_signal_create",
+      "signature": "WsDebugSignal *ws_debug_signal_create(int number, char *error, size_t capacity)",
+      "category": "内部信号入口",
+      "summary": "登记默认或选定的用户信号并保存旧处置/屏蔽位。",
+      "status": "internal",
+      "language": "C",
+      "source": "src/diagnostics/debug_signal.h",
+      "description": [
+        "仅在 owner 线程调用。信号处理器只更新静态无锁原子通知标记，所有配置读取、日志和模块操作由外层调度器处理；不持有业务 VM 或Lua对象。进程最多一个所有者。"
+      ],
+      "params": [
+        {
+          "name": "number",
+          "type": "int",
+          "required": true,
+          "description": "0/SIGUSR1/SIGUSR2。0选择SIGUSR1，选中信号在owner线程解除屏蔽。"
+        },
+        {
+          "name": "error",
+          "type": "char *",
+          "required": true,
+          "description": "调用方借用错误缓冲，capacity=0可为NULL。"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t",
+          "required": true,
+          "description": "错误缓冲字节数。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "trigger",
+          "type": "WsDebugSignal *|NULL",
+          "description": "成功句柄由调用方独占；失败返回NULL并写稳定有界code，不启动调试module。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "DEBUG_SIGNAL_INVALID / DEBUG_SIGNAL_BUSY / DEBUG_SIGNAL_IN_USE / DEBUG_SIGNAL_SETUP / OUT_OF_MEMORY",
+          "description": "无效信号、已有控制器/非默认处置、系统调用或分配失败。"
+        }
+      ],
+      "notes": [
+        "登记选中的SIGUSR1/SIGUSR2；已有非默认处置不被覆盖。不要在 signal handler 中调用本组管理函数。"
+      ],
+      "examples": [
+        {
+          "title": "宿主调用",
+          "language": "c",
+          "code": "WsDebugSignal *trigger=ws_debug_signal_create(0,error,sizeof error);"
+        }
+      ]
+    },
+    {
+      "id": "signal-debug-take",
+      "name": "ws_debug_signal_take",
+      "signature": "int ws_debug_signal_take(WsDebugSignal *signal)",
+      "category": "内部信号入口",
+      "summary": "消费并合并当前待处理通知。",
+      "status": "internal",
+      "language": "C",
+      "source": "src/diagnostics/debug_signal.h",
+      "description": [
+        "仅在 owner 线程调用。信号处理器只更新静态无锁原子通知标记，所有配置读取、日志和模块操作由外层调度器处理；不持有业务 VM 或Lua对象。进程最多一个所有者。"
+      ],
+      "params": [
+        {
+          "name": "signal",
+          "type": "WsDebugSignal *|NULL",
+          "required": true,
+          "description": "存活句柄，NULL不处理。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "pending",
+          "type": "int",
+          "description": "有通知返回1并清除标记，无通知/NULL返回0；重复到达可合并为一个请求。不分配、读配置或执行Lua。"
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "登记选中的SIGUSR1/SIGUSR2；已有非默认处置不被覆盖。不要在 signal handler 中调用本组管理函数。"
+      ],
+      "examples": [
+        {
+          "title": "宿主调用",
+          "language": "c",
+          "code": "if(ws_debug_signal_take(trigger)){ /* owner scheduling boundary */ }"
+        }
+      ]
+    },
+    {
+      "id": "signal-debug-destroy",
+      "name": "ws_debug_signal_destroy",
+      "signature": "void ws_debug_signal_destroy(WsDebugSignal *signal)",
+      "category": "内部信号入口",
+      "summary": "恢复信号处置与选中屏蔽位并释放句柄。",
+      "status": "internal",
+      "language": "C",
+      "source": "src/diagnostics/debug_signal.h",
+      "description": [
+        "仅在 owner 线程调用。信号处理器只更新静态无锁原子通知标记，所有配置读取、日志和模块操作由外层调度器处理；不持有业务 VM 或Lua对象。进程最多一个所有者。"
+      ],
+      "params": [
+        {
+          "name": "signal",
+          "type": "WsDebugSignal *|NULL",
+          "required": true,
+          "description": "owner线程独占句柄；NULL无操作。"
+        }
+      ],
+      "returns": [],
+      "errors": [
+        {
+          "code": "restore_failed",
+          "description": "恢复系统调用失败仅走有界宿主诊断，不递归调用日志。"
+        }
+      ],
+      "notes": [
+        "登记选中的SIGUSR1/SIGUSR2；已有非默认处置不被覆盖。不要在 signal handler 中调用本组管理函数。"
+      ],
+      "examples": [
+        {
+          "title": "宿主调用",
+          "language": "c",
+          "code": "ws_debug_signal_destroy(trigger);"
         }
       ]
     }

@@ -270,6 +270,26 @@ C 扩展使用 [WS C SDK](src/native/ws_native.h)，不包含 Lua 头文件、�
 
 业务 module VM 开放 Lua 标准库，包括 `io/os/package/debug/load/loadfile/dofile/string.dump`。全局 `require` 保留 Lua 原生缓存和搜索器，原生搜索未命中时才进入 WS 加载器；可自行修改 `package.path/cpath/searchers`、使用 preload 或装载 Lua/C 库。原生路径由调用方负责，不经过 WS 编译、来源捕获或测试隔离，也不自动适配框架调度与预算。WS 静态导入和 WS 回退路径继续执行各自的归属与类型检查；独立 run/gen 和启动配置使用各自的 profile。
 
+运行中的服务默认还可通过 **SIGUSR1** 临时开启调试，无需启动时加载 debug module。信号到达后，在调度器安全边界检查**进程启动时的工作目录**中的 `debug.conf`；缺文件默认选择 `telnet_debug`。例如：
+
+```ini
+[debug]
+module=http_debug
+[http_debug]
+host=127.0.0.1
+port=32324
+```
+
+```sh
+ws runtime.ws &
+service_pid=$!
+kill -USR1 "$service_pid"
+# 可选：ws --debug-signal USR2 runtime.ws，随后使用 kill -USR2 PID
+# 禁用：ws --no-signal-debug runtime.ws
+```
+
+只接受 `telnet_debug` / `http_debug`（或对应 `ws.` 全名），重复触发不会重复初始化 READY 实例；停止后可再次触发。文件为最多64KiB的INI，存在但无效时记录安全错误并保持业务运行，不静默回退。模块参数仍按已接受全局段合并；配置文件不是Lua脚本。信号处理器只置标记，不执行Lua或读文件；不强抢不yield的Lua长循环或阻塞C调用，不自动开启统计。关闭入口后信号遵循原处置，默认可能终止进程，不能向禁用入口或旧二进制试探性发送信号。详见 [信号调试 API](docs/api/index.html#signal-debug-startup)。
+
 `ws.telnet_debug`是按需启动的内置系统管理module，默认监听`127.0.0.1:32323`。无需配置文件即可启动：
 
 ```sh

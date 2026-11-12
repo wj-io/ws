@@ -1,7 +1,7 @@
 {
   "format_version": 1,
-  "ws_version": "0.3.1-dev",
-  "digest": "b61f132fd5720e4817a28c37b062b55ed0dc7e1738b6f3c6157bccae3a418596",
+  "ws_version": "0.4.1-dev",
+  "digest": "bac45511e57021365fc12c793a626ed3d0aacb000515ef9688e280ae983d195c",
   "api_count": 152,
   "catalog_digest": "10b0fe862659e66e8b2149d22a78531e8357a103e90c83c2f3a67af100f31946",
   "catalog_files": [
@@ -158,15 +158,15 @@
     },
     {
       "path": "ws/admin.wd",
-      "sha256": "1642c86390d50d7f0edc7e97f62da368d20c2cb88974140a2a6c18d0bceb941e"
+      "sha256": "e7621c58ce923554c1de7f4bf96df29948057c18f9bd573b78cc689d933c2ec4"
     },
     {
       "path": "ws/bytebuf.wd",
-      "sha256": "0d1e1e4d5e97c26d9e2b1602fe46860bf6269200df8f06a03ff216f2dd7cfde1"
+      "sha256": "83701b5bc33ac1b908b220d5c14a82868203e558e0cc3e1da4bccd2a14bc4b0f"
     },
     {
       "path": "ws/conf.wd",
-      "sha256": "9044efe7248d68a1930c8a5b686e1afaf2f696697aa5234dbd475452dcae7d07"
+      "sha256": "593a414da260aaa5d732c292f3c2206618cd7b244c555f372244884ef7523e77"
     },
     {
       "path": "ws/http.wd",
@@ -174,31 +174,31 @@
     },
     {
       "path": "ws/log.wd",
-      "sha256": "0073d9ff6b361f978cfbb2c42e71dd239c6c0ee1744f298bef2f98f41bd5a19e"
+      "sha256": "62c8d0edfbba4aac4eac310ccd313285ed57b7024b3fe68a8030a8d33b0fee57"
     },
     {
       "path": "ws/module.wd",
-      "sha256": "92303733287e8efc25af0c86478aeb44096d71904bd5bc6f629fb9091e0ae6e9"
+      "sha256": "f69b99078b059bf6f5c18b7215e20067e228e381030bcaf5fc632b156a9bd3f9"
     },
     {
       "path": "ws/net.wd",
-      "sha256": "e7a6e8ce5308533cb2e6dd87d29be7d981faea5bf81da3610979475ec24f545f"
+      "sha256": "254e6bf9999f9348bcf0dd8f6adfd4130236b5d3dd79ba8545f201c4604e70de"
     },
     {
       "path": "ws/shared.wd",
-      "sha256": "f001befaac0c52b953ae767d3f4003d4d092f6cec176ea69d82c3fda7a125fce"
+      "sha256": "8f2ed413798d9b8dcf61a0004966e70ae62ff265dc2f31c44b4013518c13cfb3"
     },
     {
       "path": "ws/test.wd",
-      "sha256": "10d3404a450357f6397df28f4496a8143a56431e1daf6fbeda7c58f10f744684"
+      "sha256": "f932266c71904b9844caf4045227af459d3ef2ad5d8df51522b183ef2191a71a"
     },
     {
       "path": "ws/types.wd",
-      "sha256": "69bfebdfd5e33628180b0dcf3ec205b6d2eeeceea1decdddc609dd18d58539b9"
+      "sha256": "8e4d777d13cda4b6d824b04a83464642e5e467859717b0ac8ec39bdf39614923"
     },
     {
       "path": "ws/wcp.wd",
-      "sha256": "a50d005dde6880800c349b1d46cb2c74944d0cb1910c6e9d61afc82241cef0de"
+      "sha256": "00698549b3f224fe9cd10a1f034c5e2c427a4b8cb20d6378f898f0e3a25883d2"
     }
   ],
   "modules": [

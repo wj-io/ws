@@ -63,7 +63,7 @@ NATIVE_SUFFIX = dylib
 endif
 LUA_NAMES = $(filter-out lua luac,$(basename $(notdir $(wildcard vendor/lua/5.5.1/src/*.c))))
 LUA_OBJS = $(addprefix $(BUILD)/obj/lua/,$(addsuffix .o,$(LUA_NAMES)))
-RUNTIME_NAMES = runtime main native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/section_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
+RUNTIME_NAMES = runtime main native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/section_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/debug_signal diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
 RUNTIME_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(RUNTIME_NAMES)))
 YAML_NAMES = api reader scanner parser writer emitter loader dumper
 YAML_OBJS = $(addprefix $(BUILD)/obj/yaml/,$(addsuffix .o,$(YAML_NAMES)))
@@ -380,6 +380,7 @@ test-admin: $(BUILD)/bin/ws framework-modules $(BUILD)/tests/test_runtime_faults
 	$(PYTHON) tests/test_telnet_parser.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_telnet_debug.py --binary $(BUILD)/bin/ws --build $(BUILD)
 	$(PYTHON) tests/test_system_modules.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_signal_debug.py --binary $(BUILD)/bin/ws
 
 $(BUILD)/tests/test_runtime_faults: $(WSIO_LIBRARY) tests/test_runtime_faults.c $(filter-out $(BUILD)/obj/main.o,$(RUNTIME_OBJS)) $(BUILD)/lualib/.ready $(BUILD)/lualib/link.rsp $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a
 	@mkdir -p $(@D)
@@ -389,7 +390,12 @@ $(BUILD)/tests/test_system_startup: $(WSIO_LIBRARY) tests/test_system_startup.c 
 	@mkdir -p $(@D)
 	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) tests/test_system_startup.c $(filter-out $(BUILD)/obj/main.o,$(RUNTIME_OBJS)) @$(BUILD)/lualib/link.rsp $(BUILD)/lib/liblua.a $(BUILD)/lib/libyaml.a $(LIBS) -o $@
 
-test-unit: $(BUILD)/tests/test_system_startup $(BUILD)/tests/test_admin_compiler $(BUILD)/tests/test_lua_oom $(BUILD)/tests/test_native_library $(BUILD)/tests/native_fixture.$(NATIVE_SUFFIX) $(BUILD)/tests/native_missing.$(NATIVE_SUFFIX) $(BUILD)/tests/test_bytebuf $(BUILD)/tests/test_codec_buffers $(BUILD)/tests/test_reactor $(BUILD)/tests/test_net_native $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_source_maps $(BUILD)/tests/test_log $(BUILD)/tests/test_conf_native $(BUILD)/tests/test_profiler
+$(BUILD)/tests/test_debug_signal: tests/test_debug_signal.c $(BUILD)/obj/diagnostics/debug_signal.o $(BUILD)/obj/diagnostics/fault.o $(BUILD)/lib/liblua.a
+	@mkdir -p $(@D)
+	$(CC) $(COMMON) $(CPPFLAGS) $(CFLAGS) $(WARN) $(INCLUDES) $(LDFLAGS) $^ $(LIBS) -o $@
+
+test-unit: $(BUILD)/tests/test_debug_signal $(BUILD)/tests/test_system_startup $(BUILD)/tests/test_admin_compiler $(BUILD)/tests/test_lua_oom $(BUILD)/tests/test_native_library $(BUILD)/tests/native_fixture.$(NATIVE_SUFFIX) $(BUILD)/tests/native_missing.$(NATIVE_SUFFIX) $(BUILD)/tests/test_bytebuf $(BUILD)/tests/test_codec_buffers $(BUILD)/tests/test_reactor $(BUILD)/tests/test_net_native $(BUILD)/tools/lua $(BUILD)/tests/test_shared $(BUILD)/tests/test_loader $(BUILD)/tests/test_source_maps $(BUILD)/tests/test_log $(BUILD)/tests/test_conf_native $(BUILD)/tests/test_profiler
+	$(BUILD)/tests/test_debug_signal
 	$(BUILD)/tests/test_system_startup
 	$(BUILD)/tests/test_admin_compiler
 	$(BUILD)/tests/test_lua_oom

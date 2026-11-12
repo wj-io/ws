@@ -538,7 +538,7 @@
     {
       "id": "cli-run",
       "name": "ws",
-      "signature": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
+      "signature": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] [--debug-signal USR1|USR2] [--no-signal-debug] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
       "category": "命令行",
       "summary": "运行单worker、多独立VM的框架进程，可按需启动内置系统module。",
       "description": [
@@ -552,7 +552,8 @@
         "无CONFIG时使用内存中的空业务定义和启动列表；配置基目录为调用cwd，不捕获cwd为业务源码根。日志配置等相对配置路径与默认execfile根据此定位，系统module单独捕获自己的真实构建代。",
         "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。",
         "CONFIG.conf_files先于CLI --conf预载，所有接受在module VM创建前完成；后接受的文件同名段整段优先。预载即注册open/close，不保留业务File或启动watch；需要持续更新时由业务File:reload/watch重新管理。",
-        "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。"
+        "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。",
+        "普通服务运行默认登记 SIGUSR1 的按需调试触发器；仅登记信号，不预加载 debug module、不创建调试端口或配置 watcher。可用 --debug-signal USR2 改选，或 --no-signal-debug 关闭。check/build/run/gen/test/bench/report 子命令不因此启用此服务信号入口。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -584,6 +585,20 @@
           "required": false,
           "default": "不追加预载文件",
           "description": "最多128个配置数据路径，在CONFIG.conf_files之后按CLI出现顺序接受至全局缓存，模块创建前完成。相对CONFIG真实目录；无CONFIG时cwd。扩展名选择YAML/INI，失败启动非零，不自动watch；仍需CONFIG或至少一个--mod。"
+        },
+        {
+          "name": "--debug-signal NAME",
+          "type": "string",
+          "required": false,
+          "default": "USR1",
+          "description": "选择服务进程的按需调试触发信号，仅 USR1/SIGUSR1 或 USR2/SIGUSR2；收到后在调度边界读取初始 cwd/debug.conf。详见信号调试入口。"
+        },
+        {
+          "name": "--no-signal-debug",
+          "type": "flag",
+          "required": false,
+          "default": "不指定：默认开启",
+          "description": "完全关闭本功能，不安装/占用信号处理器，也不因信号读取 debug.conf；原信号处置仍生效，默认 SIGUSR1/SIGUSR2 可能终止进程。"
         }
       ],
       "returns": [
@@ -722,7 +737,7 @@
       "summary": "查询 ws、Lua 基线、补丁和构建身份。",
       "description": [
         "与配置文件分开使用。版本信息区分运行时版本、LuaBase、PatchSetID（上游修复）、LocalPatchSetID（WS 本地修复）、PatchSummary、VMBuildID、VM_ABI、HostABI 和 CompilerABI。当前 ManagedVM=false，HotReload=experimental-model-only。",
-        "WS发布版本与编译器language_version、SDK/发布包ws_version及插件版本一致；LuaBase、core_version和ABI仍保留各自实际版本。"
+        "WS发布版本与编译器language_version、SDK/发布包ws_version及插件版本一致；LuaBase、core_version和ABI仍保留各自实际版本。文本版本输出展示WS自维护编译器核心，不再列出Teal来源版本或提交；来源追踪仍保留在编译器JSON元数据及core/ORIGIN.json中。"
       ],
       "status": "implemented",
       "language": "Shell",

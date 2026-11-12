@@ -547,9 +547,9 @@ done:
 }
 
 void ws_compiler_print_version(void) {
-    printf("Language=ws\nLanguageVersion=%s\nLanguageCompilerBuildID=%s\nLanguageCompilerCore=%s\nLanguageCompilerCoreVersion=%s\nTealBase=%s\nTealCommit=%s\nLanguageTargetLua=5.5\nLanguageDefaultInitialization=%s\n",
+    printf("Language=ws\nLanguageVersion=%s\nLanguageCompilerBuildID=%s\nLanguageCompilerCore=%s\nLanguageCompilerCoreVersion=%s\nLanguageTargetLua=5.5\nLanguageDefaultInitialization=%s\n",
            WS_LANGUAGE_VERSION,WS_LANGUAGE_COMPILER_BUILD_ID,WS_LANGUAGE_COMPILER_CORE,WS_LANGUAGE_COMPILER_CORE_VERSION,
-           WS_TEAL_BASE,WS_TEAL_COMMIT,WS_LANGUAGE_DEFAULT_INITIALIZATION);
+           WS_LANGUAGE_DEFAULT_INITIALIZATION);
 }
 static bool integer_option(const char *s,unsigned *out,unsigned low,unsigned high) {char *end;errno=0;unsigned long n=strtoul(s,&end,10);if(errno||!*s||*s=='-'||*end||n<low||n>high)return false;*out=(unsigned)n;return true;}
 static bool canonical_output(Invocation *v) {

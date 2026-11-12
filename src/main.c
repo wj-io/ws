@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 
 int main(int argc, char **argv) {
     char fault_error[256];
@@ -42,6 +43,7 @@ int main(int argc, char **argv) {
              "          [--mod NAME ...]\n"
              "          [--conf FILE ...]\n"
              "          [--debug-connect PATH] [--debug-wait]\n"
+             "          [--debug-signal USR1|USR2] [--no-signal-debug]\n"
              "       ws --version\n"
              "       ws check|build [--project DIR] [--json] [FILE.ws ...]\n"
              "       ws test|bench [--project DIR] [--module NAME] [--path PATH]\n"
@@ -53,6 +55,8 @@ int main(int argc, char **argv) {
              "       ws report RUN [--baseline BASE] [--report-dir DIR]\n"
              "Runs one worker with an independent Lua 5.5.1 VM per module instance.\n"
              "--mod telnet_debug starts the Telnet console; --mod http_debug starts the Web console.\n"
+             "SIGUSR1 enables debug on demand by default; reads initial-cwd debug.conf.\n"
+             "--no-signal-debug disables signal activation; --debug-signal selects USR1 or USR2.\n"
              "A configuration is optional when --mod is specified.");
         return 0;
     }
@@ -86,6 +90,13 @@ int main(int argc, char **argv) {
             options.debug_connect = argv[++i];
         } else if (!strcmp(argv[i], "--debug-wait")) {
             options.debug_wait = 1;
+        } else if (!strcmp(argv[i], "--no-signal-debug")) {
+            options.disable_signal_debug = 1;
+        } else if (!strcmp(argv[i], "--debug-signal")) {
+            if (++i >= argc) { fputs("--debug-signal requires USR1 or USR2\n", stderr); return 2; }
+            if (!strcmp(argv[i], "USR1") || !strcmp(argv[i], "SIGUSR1")) options.debug_signal = SIGUSR1;
+            else if (!strcmp(argv[i], "USR2") || !strcmp(argv[i], "SIGUSR2")) options.debug_signal = SIGUSR2;
+            else { fputs("--debug-signal requires USR1 or USR2\n", stderr); return 2; }
         } else if (!strcmp(argv[i], "--max-steps") && i + 1 < argc) {
             char *end;
             errno = 0;

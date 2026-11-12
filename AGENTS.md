@@ -64,6 +64,12 @@
 
 - 配置原子提交/回滚仅在有界可信内部提交区间暂停GC和Lua hooks；读取、解析、转换、用户validate及候选准备仍按原预算执行。退出必须恢复原GC状态及精确hook倒计数，不能因反复提交重置预算。外部admin/script预算hook可能在整笔事务完成、hooks恢复后才报错，外层脚本报错或pcall失败不能证明没有配置副作用，不得将该情形文档化为无条件回滚。
 
+## 信号按需调试
+
+- 普通服务默认登记SIGUSR1，可用`--debug-signal USR2`改选，`--no-signal-debug`关闭；C options对应disable_signal_debug/debug_signal。进程唯一所有者，保留既有非默认处置（冲突拒启动），关闭恢复自己登记的处置与owner选中信号屏蔽位，不覆盖宿主后改的处置。关闭不把信号改成忽略。
+- 信号处理器只置无锁原子合并标记；初始cwd的debug.conf读取、解析和真实系统catalog加载仅在VM外scheduler边界完成。文件缺失选择telnet_debug，存在的INI上限64KiB，[debug].module仅允许telnet_debug/http_debug及ws.全名；错误不静默回退，不执行源码。通过统一conf接受全部分段；对应module仍按已有全局段合并/校验。READY/启动中/pending不重复初始化，关闭/失败复用源码restart；切换类型不自动停止旧模块。
+- 调试触发本身不延长空进程寿命、不安装额外COUNT hook、不自动开统计，长Lua/C无调度边界时可延迟。激活失败不计业务Runtime.errors；配置/接纳失败用ws.debug_signal安全ERROR（一秒最多一次，饱和计数），异步失败沿ws.module生命周期日志，不输出原始错误或token，日志失败用有界宿主兜底。配置接受与加载不构成跨层事务，删除文件不撤销缓存。
+
 ## HTTP 组件与 Web 调试后台
 
 - HTTP 协议与连接能力放在当前 VM 可直接 `require("ws.http")` 的基础组件中：handler 是本 VM 的函数调用，不要求独立具名 module、MQ 或管理权限。`ws.http_server` 仅作为可选具名 MQ 适配器复用该组件，用于按声明路由跨 module 调用；不得复制另一套解析器或将普通 HTTP server 自动授权为管理实例。

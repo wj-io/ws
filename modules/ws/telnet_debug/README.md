@@ -127,3 +127,7 @@ ws> exec room#7
 `execfile` 保留给需要已有文件的用法；直接执行与文件执行均在指定目标 VM 中进行，不会把终端的管理权限转交给目标。
 
 完整 API 参数及错误约定见离线入口 `docs/api/index.html`。公开参数类型为 SDK 的 `WsTelnetDebugOptions`；本目录 `types.wd` 仅供该 module 内部编译，不作为可值导入的类库发布。
+
+## 运行中信号开启
+
+更新后的服务默认接收 SIGUSR1；在初始 cwd 的 `debug.conf` 中通过 `[debug] module=telnet_debug` 或 `module=http_debug` 选择本模块，并在对应 `[telnet_debug]` / `[http_debug]` 配置段设置参数。文件缺失时选择 Telnet；READY 实例重复触发不重新初始化，关闭后可再触发。`--debug-signal USR2` 改选信号，`--no-signal-debug` 完全关闭。配置接受遵循全局缓存规则，后续错误不撤销已接受段；信号到达不表示加载完成。入口关闭/旧版本进程收到用户信号可能退出。完整配置、失败与调度边界见 [信号调试 API](../../docs/api/index.html#signal-debug-startup)。
