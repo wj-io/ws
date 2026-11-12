@@ -1,6 +1,0 @@
--- A Lua compatibility implementation still needs a reviewed WS declaration.
-local record Compat
-   -- Prefix a string with the compatibility example label.
-   label: function(value: string): string
-end
-return Compat

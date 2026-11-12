@@ -1,6 +1,0 @@
--- Example WS library, compiled and embedded in the executable during make.
-local record Text
-   -- Return a greeting using the statically linked C dependency.
-   greet: function(name: string): string
-end
-return Text

@@ -1,8 +1,0 @@
--- Example standard Lua C binding, linked into ws; state belongs to one VM.
-local record Native
-   -- Add integers with the execution kernel's modulo integer arithmetic.
-   add: function(left: integer, right: integer): integer
-   -- Increment this VM's private counter. Raises an error at integer overflow.
-   next_value: function(): integer
-end
-return Native
