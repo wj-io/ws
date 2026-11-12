@@ -81,6 +81,37 @@ module，宿主从可执行文件旁的 `modules/c/redis/module.dylib`（Linux �
 `max_payload_bytes=8388608`；业务 module 若保持默认 64 KiB，大回复会返回
 `BAD_PAYLOAD: size limit exceeded`。
 
+## 高层 API
+
+常用操作不需要手写命令名和参数数组：
+
+```lua
+local redis = module.load("ws.redis")
+
+module.call(redis, "lua", "set", "user:1", {
+   type="binary", value="\0\1\2",
+}, {ex=60})
+
+local value = module.call(redis, "lua", "get", "user:1")
+
+module.call(redis, "lua", "hset", "user:1", {
+   {field="name", value="alice"},
+   {field="avatar", value={type="binary", value="\0\1"}},
+})
+local pairs = module.call(redis, "lua", "hgetall", "user:1")
+
+module.call(redis, "lua", "lpush", "queue", {"a", "b"})
+module.call(redis, "lua", "zadd", "rank", {
+   {score=1.5, member="alice"},
+})
+```
+
+`hgetall` 返回 `{field=,value=}` 数组，二进制字段名不会作为 Lua 表 key 被截断。
+未封装的操作继续使用 `command`。
+
+standalone 和 cluster 共用这些方法；单 key 方法天然满足 Cluster slot 约束。
+多 key 命令在 Cluster 下需要调用方保证同 slot。
+
 ## 连接与安全
 
 - 连接信息只随本次 HTTP 请求发送到本机 module，不写入浏览器 localStorage。

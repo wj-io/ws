@@ -113,8 +113,22 @@ modules/c/mysql（原生 module，无 Lua VM）
 
 - 使用 libvalkey 同步 API；`mode=standalone` 使用 `valkeyContext`，`mode=cluster`
   使用 `valkeyClusterContext`（slot/redirects 由 libvalkey 处理）。
-- 支持 `configure` / `command` / `ping` / `stats` / `close`。
-- 大回复受 module `max_payload_bytes` 限制；Web 示例设为 8 MiB。
+- 支持 `configure` / `command` / `ping` / `stats` / `close`，以及应用层高层方法：
+  - 字符串/键：`get`、`set`、`del`、`exists`、`expire`、`ttl`、`incr`
+  - 哈希：`hget`、`hset`、`hgetall`、`hdel`
+  - 列表：`lpush`、`rpush`、`lpop`、`rpop`、`lrange`、`llen`
+  - 集合：`sadd`、`srem`、`smembers`、`sismember`、`scard`
+  - 有序集合：`zadd`、`zrem`、`zscore`、`zrange`、`zcard`
+- 所有高层方法共用同一 worker 和异步 `module.call` 语义，不阻塞运行时线程。
+- `standalone` 与 `cluster` 共用同一套方法：单 key 操作天然满足 slot 约束；
+  多 key 命令继续使用 `command`，Cluster 下由调用方保证同 slot。
+- 值统一按字节传递：普通 Lua 字符串就是二进制安全的，可用
+  `{type="binary",value=...}` 显式标记；返回的 bulk 字符串保留 NUL。
+- `hgetall` 统一返回 `{field=,value=}` 数组，避免二进制字段名作为 Lua 表 key；
+  `expire`/`sismember` 返回 boolean，`zscore` 返回 number。
+- 大回复受调用方 `max_payload_bytes` 限制；Web 示例的 `app` 设为 8 MiB。
+- MULTI/SUBSCRIBE 等会改变连接模式的操作不要使用池化高层方法；需要时用
+  `command` 配合独立实例，避免污染池中连接。
 - `configure` 供 Web 表单更新连接/池参数并重启 worker；Cluster 失败返回错误。
 - `command(name, args?)`：`args` 是参数数组，元素支持 string/integer/boolean。
 - RESP2/RESP3：`protocol=3` 时连接后发送 `HELLO 3`；回复映射为 Lua 值。

@@ -59,6 +59,48 @@ return {init=function(args:Startup)
  local rs=module.call(redis_name,"lua","stats") as {string:any}
  print("REDIS_STATS="..tostring(rs.created)..","..tostring(rs.idle))
 
+ module.call(redis_name,"lua","set","high",{type="binary",value="\0\1\2"} as {string:any})
+ local high=module.call(redis_name,"lua","get","high") as string
+ print("REDIS_HIGH_GET="..tostring(high and #high))
+ local hset_count=module.call(redis_name,"lua","hset","h1",{
+   {field="f",value={type="binary",value="\0\3"} as {string:any}},
+ } as {string:any})
+ print("REDIS_HSET="..tostring(hset_count))
+ local hash_pairs=module.call(redis_name,"lua","hgetall","h1") as {any}
+ local pair=hash_pairs[1] as {string:any}
+ print("REDIS_HGETALL="..tostring(#hash_pairs)..","..tostring(#(pair["value"] as string)))
+ print("REDIS_EXISTS="..tostring(module.call(redis_name,"lua","exists","high")))
+ print("REDIS_EXPIRE="..tostring(module.call(redis_name,"lua","expire","high",10)))
+ print("REDIS_TTL="..tostring(module.call(redis_name,"lua","ttl","high")))
+ print("REDIS_INCR="..tostring(module.call(redis_name,"lua","incr","counter")))
+ module.call(redis_name,"lua","lpush","l1",{"a","b"})
+ print("REDIS_LRANGE="..tostring(#(module.call(redis_name,"lua","lrange","l1",0,-1) as {any})))
+ module.call(redis_name,"lua","sadd","s1",{"x","y"})
+ print("REDIS_SISMEMBER="..tostring(module.call(redis_name,"lua","sismember","s1","x")))
+ module.call(redis_name,"lua","zadd","z1",{{score=1.5,member="m"}} as {string:any})
+ print("REDIS_ZSCORE="..tostring(module.call(redis_name,"lua","zscore","z1","m")))
+ print("REDIS_ZRANGE="..tostring(#(module.call(redis_name,"lua","zrange","z1",0,-1) as {any})))
+ print("REDIS_DEL="..tostring(module.call(redis_name,"lua","del","high")))
+ module.call(redis_name,"lua","hset","h2",{{field="a",value="1"},{field="b",value="2"}} as {string:any})
+ print("REDIS_HGET="..tostring(module.call(redis_name,"lua","hget","h2","a")))
+ print("REDIS_HDEL="..tostring(module.call(redis_name,"lua","hdel","h2",{"a"})))
+ module.call(redis_name,"lua","rpush","l2",{"c"})
+ print("REDIS_RPOP="..tostring(module.call(redis_name,"lua","rpop","l2")))
+ print("REDIS_LLEN="..tostring(module.call(redis_name,"lua","llen","l2")))
+ module.call(redis_name,"lua","sadd","s2",{"m"})
+ print("REDIS_SMEMBERS="..tostring(#(module.call(redis_name,"lua","smembers","s2") as {any})))
+ print("REDIS_SCARD="..tostring(module.call(redis_name,"lua","scard","s2")))
+ print("REDIS_SREM="..tostring(module.call(redis_name,"lua","srem","s2",{"m"})))
+ module.call(redis_name,"lua","zadd","z2",{{score=2,member="n"}} as {string:any})
+ print("REDIS_ZCARD="..tostring(module.call(redis_name,"lua","zcard","z2")))
+ print("REDIS_ZREM="..tostring(module.call(redis_name,"lua","zrem","z2",{"n"})))
+ print("REDIS_INCR_DELTA="..tostring(module.call(redis_name,"lua","incr","counter",2)))
+ print("REDIS_SET_OPT="..tostring(module.call(redis_name,"lua","set","opt","1",{ex=60,nx=true} as {string:any})))
+ module.call(redis_name,"lua","rpush","l3",{"x","y"})
+ print("REDIS_LPOP_COUNT="..tostring(#(module.call(redis_name,"lua","lpop","l3",2) as {any})))
+ module.call(redis_name,"lua","set",{type="binary",value="bin\0key"} as {string:any},"v")
+ print("REDIS_BINARY_KEY="..tostring(module.call(redis_name,"lua","get",{type="binary",value="bin\0key"} as {string:any})))
+
  local inserted=module.call(mysql_name,"lua","insert","users",{
    {column="name",value="a'b"},
    {column="data",type="blob",value="\0\1\2"},
@@ -237,6 +279,12 @@ class FakeMySQL:
 class FakeRedis:
     def __init__(self, port=0):
         self.values = {}
+        self.hashes = {}
+        self.lists = {}
+        self.sets = {}
+        self.zsets = {}
+        self.commands = []
+        self.lock = threading.Lock()
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", port))
         self.socket.listen(8)
@@ -275,17 +323,146 @@ class FakeRedis:
             args.append(data[:length])
         return args
 
+    @staticmethod
+    def _bulk(value):
+        return b"$" + str(len(value)).encode() + b"\r\n" + value + b"\r\n"
+
+    @staticmethod
+    def _array(items):
+        return b"*" + str(len(items)).encode() + b"\r\n" + b"".join(items)
+
+    @staticmethod
+    def _integer(value):
+        return b":" + str(value).encode() + b"\r\n"
+
     def _reply(self, args):
         command = args[0].upper()
-        if command == b"SET":
-            self.values[args[1]] = args[2]
-            return b"+OK\r\n"
-        if command == b"GET":
-            value = self.values.get(args[1])
-            if value is None:
-                return b"$-1\r\n"
-            return b"$" + str(len(value)).encode() + b"\r\n" + value + b"\r\n"
-        return b"-ERR unknown command\r\n"
+        with self.lock:
+            self.commands.append(list(args))
+            if command == b"SET":
+                self.values[args[1]] = args[2]
+                return b"+OK\r\n"
+            if command == b"GET":
+                value = self.values.get(args[1])
+                return b"$-1\r\n" if value is None else self._bulk(value)
+            if command == b"DEL":
+                removed = 0
+                for store in (self.values, self.hashes, self.lists, self.sets, self.zsets):
+                    if args[1] in store:
+                        del store[args[1]]
+                        removed += 1
+                return self._integer(removed)
+            if command == b"EXISTS":
+                found = any(args[1] in store for store in (self.values, self.hashes, self.lists, self.sets, self.zsets))
+                return self._integer(1 if found else 0)
+            if command == b"EXPIRE":
+                return self._integer(1)
+            if command == b"TTL":
+                return self._integer(123)
+            if command in (b"INCR", b"INCRBY"):
+                delta = 1 if command == b"INCR" else int(args[2])
+                value = int(self.values.get(args[1], b"0")) + delta
+                self.values[args[1]] = str(value).encode()
+                return self._integer(value)
+            if command == b"HSET":
+                store = self.hashes.setdefault(args[1], {})
+                added = 0
+                for index in range(2, len(args), 2):
+                    if args[index] not in store:
+                        added += 1
+                    store[args[index]] = args[index + 1]
+                return self._integer(added)
+            if command == b"HGET":
+                store = self.hashes.get(args[1], {})
+                value = store.get(args[2])
+                return b"$-1\r\n" if value is None else self._bulk(value)
+            if command == b"HGETALL":
+                store = self.hashes.get(args[1], {})
+                items = []
+                for field, value in store.items():
+                    items.extend((self._bulk(field), self._bulk(value)))
+                return self._array(items)
+            if command == b"HDEL":
+                store = self.hashes.get(args[1], {})
+                removed = 0
+                for field in args[2:]:
+                    if field in store:
+                        del store[field]
+                        removed += 1
+                return self._integer(removed)
+            if command in (b"LPUSH", b"RPUSH"):
+                store = self.lists.setdefault(args[1], [])
+                if command == b"LPUSH":
+                    for value in args[2:]:
+                        store.insert(0, value)
+                else:
+                    store.extend(args[2:])
+                return self._integer(len(store))
+            if command in (b"LPOP", b"RPOP"):
+                store = self.lists.get(args[1], [])
+                count = int(args[2]) if len(args) > 2 else 1
+                values = []
+                for _ in range(min(count, len(store))):
+                    values.append(store.pop(0 if command == b"LPOP" else -1))
+                if len(args) > 2:
+                    return self._array([self._bulk(value) for value in values])
+                return b"$-1\r\n" if not values else self._bulk(values[0])
+            if command == b"LRANGE":
+                store = self.lists.get(args[1], [])
+                start_index, stop_index = int(args[2]), int(args[3])
+                if stop_index < 0:
+                    stop_index = len(store) + stop_index
+                return self._array([self._bulk(value) for value in store[start_index:stop_index + 1]])
+            if command == b"LLEN":
+                return self._integer(len(self.lists.get(args[1], [])))
+            if command in (b"SADD", b"SREM"):
+                store = self.sets.setdefault(args[1], set())
+                if command == b"SADD":
+                    before = len(store)
+                    store.update(args[2:])
+                    return self._integer(len(store) - before)
+                removed = 0
+                for member in args[2:]:
+                    if member in store:
+                        store.remove(member)
+                        removed += 1
+                return self._integer(removed)
+            if command == b"SMEMBERS":
+                return self._array([self._bulk(value) for value in sorted(self.sets.get(args[1], set()))])
+            if command == b"SISMEMBER":
+                return self._integer(1 if args[2] in self.sets.get(args[1], set()) else 0)
+            if command == b"SCARD":
+                return self._integer(len(self.sets.get(args[1], set())))
+            if command == b"ZADD":
+                store = self.zsets.setdefault(args[1], {})
+                added = 0
+                for index in range(2, len(args), 2):
+                    member = args[index + 1]
+                    if member not in store:
+                        added += 1
+                    store[member] = args[index]
+                return self._integer(added)
+            if command == b"ZREM":
+                store = self.zsets.get(args[1], {})
+                removed = 0
+                for member in args[2:]:
+                    if member in store:
+                        del store[member]
+                        removed += 1
+                return self._integer(removed)
+            if command == b"ZSCORE":
+                value = self.zsets.get(args[1], {}).get(args[2])
+                return b"$-1\r\n" if value is None else self._bulk(value)
+            if command == b"ZRANGE":
+                store = self.zsets.get(args[1], {})
+                ordered = [member for member, _ in sorted(store.items(), key=lambda item: float(item[1]))]
+                start_index, stop_index = int(args[2]), int(args[3])
+                if stop_index < 0:
+                    stop_index = len(ordered) + stop_index
+                return self._array([self._bulk(value) for value in ordered[start_index:stop_index + 1]])
+            if command == b"ZCARD":
+                return self._integer(len(self.zsets.get(args[1], {})))
+            return b"-ERR unknown command\r\n"
 
     def _handle(self, client):
         try:
@@ -387,6 +564,31 @@ class NativeDatabaseTest(unittest.TestCase):
         self.assertEqual(runtime.lines_until("REDIS_SET="), "REDIS_SET=OK,nil")
         self.assertEqual(runtime.lines_until("REDIS_GET="), "REDIS_GET=1,nil")
         self.assertEqual(runtime.lines_until("REDIS_STATS="), "REDIS_STATS=1,1")
+        self.assertEqual(runtime.lines_until("REDIS_HIGH_GET="), "REDIS_HIGH_GET=3")
+        self.assertEqual(runtime.lines_until("REDIS_HSET="), "REDIS_HSET=1")
+        self.assertEqual(runtime.lines_until("REDIS_HGETALL="), "REDIS_HGETALL=1,2")
+        self.assertEqual(runtime.lines_until("REDIS_EXISTS="), "REDIS_EXISTS=1")
+        self.assertEqual(runtime.lines_until("REDIS_EXPIRE="), "REDIS_EXPIRE=true")
+        self.assertEqual(runtime.lines_until("REDIS_TTL="), "REDIS_TTL=123")
+        self.assertEqual(runtime.lines_until("REDIS_INCR="), "REDIS_INCR=1")
+        self.assertEqual(runtime.lines_until("REDIS_LRANGE="), "REDIS_LRANGE=2")
+        self.assertEqual(runtime.lines_until("REDIS_SISMEMBER="), "REDIS_SISMEMBER=true")
+        self.assertEqual(runtime.lines_until("REDIS_ZSCORE="), "REDIS_ZSCORE=1.5")
+        self.assertEqual(runtime.lines_until("REDIS_ZRANGE="), "REDIS_ZRANGE=1")
+        self.assertEqual(runtime.lines_until("REDIS_DEL="), "REDIS_DEL=1")
+        self.assertEqual(runtime.lines_until("REDIS_HGET="), "REDIS_HGET=1")
+        self.assertEqual(runtime.lines_until("REDIS_HDEL="), "REDIS_HDEL=1")
+        self.assertEqual(runtime.lines_until("REDIS_RPOP="), "REDIS_RPOP=c")
+        self.assertEqual(runtime.lines_until("REDIS_LLEN="), "REDIS_LLEN=0")
+        self.assertEqual(runtime.lines_until("REDIS_SMEMBERS="), "REDIS_SMEMBERS=1")
+        self.assertEqual(runtime.lines_until("REDIS_SCARD="), "REDIS_SCARD=1")
+        self.assertEqual(runtime.lines_until("REDIS_SREM="), "REDIS_SREM=1")
+        self.assertEqual(runtime.lines_until("REDIS_ZCARD="), "REDIS_ZCARD=1")
+        self.assertEqual(runtime.lines_until("REDIS_ZREM="), "REDIS_ZREM=1")
+        self.assertEqual(runtime.lines_until("REDIS_INCR_DELTA="), "REDIS_INCR_DELTA=3")
+        self.assertEqual(runtime.lines_until("REDIS_SET_OPT="), "REDIS_SET_OPT=OK")
+        self.assertEqual(runtime.lines_until("REDIS_LPOP_COUNT="), "REDIS_LPOP_COUNT=2")
+        self.assertEqual(runtime.lines_until("REDIS_BINARY_KEY="), "REDIS_BINARY_KEY=v")
         self.assertEqual(runtime.lines_until("MYSQL_INSERT="), "MYSQL_INSERT=3")
         self.assertEqual(runtime.lines_until("MYSQL_UPDATE="), "MYSQL_UPDATE=3")
         self.assertEqual(runtime.lines_until("MYSQL_SELECT_ROWS="), "MYSQL_SELECT_ROWS=2")
@@ -409,6 +611,11 @@ class NativeDatabaseTest(unittest.TestCase):
         self.assertIn("PRIMARY KEY (`id`)", joined)
         self.assertIn("`kind` varchar(16) DEFAULT 'normal'", joined)
         self.assertIn("FROM `users``; DROP TABLE x --`", joined)
+        with redis.lock:
+            redis_commands = list(redis.commands)
+        self.assertIn([b"SET", b"high", b"\x00\x01\x02"], redis_commands)
+        self.assertIn([b"HSET", b"h1", b"f", b"\x00\x03"], redis_commands)
+        self.assertIn([b"ZADD", b"z1", b"1.5", b"m"], redis_commands)
 
 
 def main():

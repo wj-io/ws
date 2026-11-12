@@ -461,9 +461,10 @@
       "category": "命令",
       "summary": "在一个池化连接上执行一条 Redis 命令。",
       "description": [
-        "name 是命令名；args 是可选的参数数组；参数支持 string/integer/boolean。",
+        "name 是命令名；args 是可选参数数组；支持 string/integer/number/boolean 和 {type=\"binary\",value=...}。",
+        "普通 Lua 字符串按原始字节传递，支持 NUL；二进制无需额外编码。",
         "RESP 错误返回 nil,message；连接仍可复用。",
-        "Cluster 模式由 libvalkey 跟随 MOVED/ASK。"
+        "Cluster 模式由 libvalkey 跟随 MOVED/ASK；多 key 命令需保证同 slot。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -478,7 +479,7 @@
         {
           "name": "args",
           "type": "table|nil",
-          "description": "参数数组，例如 {\"k\",\"v\"}。",
+          "description": "参数数组，例如 {\"k\",\"v\"}；元素支持 string/integer/number/boolean 和 {type=\"binary\",value=...}。",
           "required": false
         }
       ],
@@ -514,7 +515,1670 @@
       "notes": [
         "不应通过本接口执行 MULTI/SUBSCRIBE 等会改变连接模式的命令；需要时使用独立实例。",
         "RESP3 map 转为 Lua table，key 统一字符串。",
-        "module.call 的返回值由调用方 VM 按调用方定义的 max_payload_bytes 编码；调用方默认 64 KiB 时大结果会返回 BAD_PAYLOAD。Web 示例的 app 定义设为 8 MiB。"
+        "未封装的高层操作可直接使用本接口；常用字符串/哈希/列表/集合/有序集合操作优先使用对应方法。",
+        "module.call 的返回值由调用方 VM 按调用方定义的 max_payload_bytes 编码；调用方默认 64 KiB 时大结果会返回 BAD_PAYLOAD。"
+      ]
+    },
+    {
+      "id": "redis-get",
+      "name": "module.call(instance, get)",
+      "signature": "module.call(instance,\"lua\",\"get\",key): string|nil,error",
+      "category": "字符串",
+      "summary": "读取一个字符串/二进制值。",
+      "description": [
+        "读取一个字符串/二进制值。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取一个字符串/二进制值。",
+          "language": "WS",
+          "code": "local v=module.call(instance,\"lua\",\"get\",\"k\")"
+        }
+      ],
+      "notes": [
+        "GET 返回 bulk 字符串或 nil；NUL 字节保留。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-set",
+      "name": "module.call(instance, set)",
+      "signature": "module.call(instance,\"lua\",\"set\",key,value,options?): string|nil,error",
+      "category": "字符串",
+      "summary": "写入字符串/二进制值，可带 NX/XX/EX/PX/KEEPTTL。",
+      "description": [
+        "写入字符串/二进制值，可带 NX/XX/EX/PX/KEEPTTL。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "value",
+          "type": "any",
+          "required": true,
+          "description": "字符串/二进制包装、整数、小数或布尔值。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {nx=true,xx=true,ex=秒,px=毫秒,keepttl=true}；NX/XX 互斥，EX/PX 互斥且与 KEEPTTL 互斥。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "写入字符串/二进制值，可带 NX/XX/EX/PX/KEEPTTL。",
+          "language": "WS",
+          "code": "local ok=module.call(instance,\"lua\",\"set\",\"k\",{type=\"binary\",value=\"\\0\\1\"},\n  {ex=60,nx=true})"
+        }
+      ],
+      "notes": [
+        "成功返回 \"OK\"；条件不满足返回 nil。",
+        "同一连接池不提供跨命令事务。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-del",
+      "name": "module.call(instance, del)",
+      "signature": "module.call(instance,\"lua\",\"del\",key): integer,error",
+      "category": "字符串",
+      "summary": "删除一个 key。",
+      "description": [
+        "删除一个 key。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "删除一个 key。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"del\",\"k\")"
+        }
+      ],
+      "notes": [
+        "多 key 删除使用 command，Cluster 需同 slot。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-exists",
+      "name": "module.call(instance, exists)",
+      "signature": "module.call(instance,\"lua\",\"exists\",key): integer,error",
+      "category": "字符串",
+      "summary": "判断 key 是否存在。",
+      "description": [
+        "判断 key 是否存在。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "判断 key 是否存在。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"exists\",\"k\")"
+        }
+      ],
+      "notes": [
+        "返回 0 或 1。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-expire",
+      "name": "module.call(instance, expire)",
+      "signature": "module.call(instance,\"lua\",\"expire\",key,seconds,options?): boolean|nil,error",
+      "category": "字符串",
+      "summary": "设置 key 过期时间。",
+      "description": [
+        "设置 key 过期时间。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "seconds",
+          "type": "integer",
+          "required": true,
+          "description": "过期秒数。"
+        },
+        {
+          "name": "options",
+          "type": "table|nil",
+          "required": false,
+          "description": "可选 {nx=true,xx=true,gt=true,lt=true}，最多一个。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "设置 key 过期时间。",
+          "language": "WS",
+          "code": "local ok=module.call(instance,\"lua\",\"expire\",\"k\",60,{nx=true})"
+        }
+      ],
+      "notes": [
+        "返回 boolean；NX/XX/GT/LT 最多一个。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-ttl",
+      "name": "module.call(instance, ttl)",
+      "signature": "module.call(instance,\"lua\",\"ttl\",key): integer,error",
+      "category": "字符串",
+      "summary": "读取 key 剩余 TTL。",
+      "description": [
+        "读取 key 剩余 TTL。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取 key 剩余 TTL。",
+          "language": "WS",
+          "code": "local seconds=module.call(instance,\"lua\",\"ttl\",\"k\")"
+        }
+      ],
+      "notes": [
+        "-2 表示 key 不存在，-1 表示无过期时间。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-incr",
+      "name": "module.call(instance, incr)",
+      "signature": "module.call(instance,\"lua\",\"incr\",key,delta?): integer,error",
+      "category": "字符串",
+      "summary": "对整数 key 自增。",
+      "description": [
+        "对整数 key 自增。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "delta",
+          "type": "integer|nil",
+          "required": false,
+          "description": "增量；省略时使用 INCR。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "对整数 key 自增。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"incr\",\"counter\",2)"
+        }
+      ],
+      "notes": [
+        "等价 INCRBY；负增量会递减。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-hget",
+      "name": "module.call(instance, hget)",
+      "signature": "module.call(instance,\"lua\",\"hget\",key,field): string|nil,error",
+      "category": "哈希",
+      "summary": "读取一个 hash 字段。",
+      "description": [
+        "读取一个 hash 字段。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "field",
+          "type": "any",
+          "required": true,
+          "description": "Hash 字段；可为字符串或 {type=\"binary\",value=...}。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取一个 hash 字段。",
+          "language": "WS",
+          "code": "local v=module.call(instance,\"lua\",\"hget\",\"h\",\"f\")"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-hset",
+      "name": "module.call(instance, hset)",
+      "signature": "module.call(instance,\"lua\",\"hset\",key,fields): integer,error",
+      "category": "哈希",
+      "summary": "写入一个或多个 hash 字段。",
+      "description": [
+        "写入一个或多个 hash 字段。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空数组：HDEL 为字段名；HSET 为 {field=,value=} 记录。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "写入一个或多个 hash 字段。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"hset\",\"h\",{\n  {field=\"f\",value={type=\"binary\",value=\"\\0\\1\"}},\n})"
+        }
+      ],
+      "notes": [
+        "fields 为 {field=,value=} 记录数组；返回新增字段数。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-hgetall",
+      "name": "module.call(instance, hgetall)",
+      "signature": "module.call(instance,\"lua\",\"hgetall\",key): table,error",
+      "category": "哈希",
+      "summary": "读取全部 hash 字段。",
+      "description": [
+        "读取全部 hash 字段。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取全部 hash 字段。",
+          "language": "WS",
+          "code": "local pairs=module.call(instance,\"lua\",\"hgetall\",\"h\")\nprint(pairs[1].field,pairs[1].value)"
+        }
+      ],
+      "notes": [
+        "统一返回 1-based 数组，元素为 {field=...,value=...}，避免二进制字段名作为 Lua 表 key。",
+        "RESP2/RESP3 都归一为同一结构。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-hdel",
+      "name": "module.call(instance, hdel)",
+      "signature": "module.call(instance,\"lua\",\"hdel\",key,fields): integer,error",
+      "category": "哈希",
+      "summary": "删除一个或多个 hash 字段。",
+      "description": [
+        "删除一个或多个 hash 字段。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "fields",
+          "type": "table",
+          "required": true,
+          "description": "非空数组：HDEL 为字段名；HSET 为 {field=,value=} 记录。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "删除一个或多个 hash 字段。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"hdel\",\"h\",{\"f\",\"g\"})"
+        }
+      ],
+      "notes": [
+        "fields 为非空字段名数组；返回删除数量。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-lpush",
+      "name": "module.call(instance, lpush)",
+      "signature": "module.call(instance,\"lua\",\"lpush\",key,members): integer,error",
+      "category": "列表",
+      "summary": "从头部插入列表元素。",
+      "description": [
+        "从头部插入列表元素。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组；元素可为字符串/二进制包装/数值/布尔。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "从头部插入列表元素。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"lpush\",\"list\",{\"a\",\"b\"})"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-rpush",
+      "name": "module.call(instance, rpush)",
+      "signature": "module.call(instance,\"lua\",\"rpush\",key,members): integer,error",
+      "category": "列表",
+      "summary": "从尾部插入列表元素。",
+      "description": [
+        "从尾部插入列表元素。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组；元素可为字符串/二进制包装/数值/布尔。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "从尾部插入列表元素。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"rpush\",\"list\",{\"a\",\"b\"})"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-lpop",
+      "name": "module.call(instance, lpop)",
+      "signature": "module.call(instance,\"lua\",\"lpop\",key,count?): any|nil,error",
+      "category": "列表",
+      "summary": "从头部弹出元素。",
+      "description": [
+        "从头部弹出元素。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "count",
+          "type": "integer|nil",
+          "required": false,
+          "description": "可选数量；省略时返回单个值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "从头部弹出元素。",
+          "language": "WS",
+          "code": "local v=module.call(instance,\"lua\",\"lpop\",\"list\")"
+        }
+      ],
+      "notes": [
+        "带 count 时返回数组。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-rpop",
+      "name": "module.call(instance, rpop)",
+      "signature": "module.call(instance,\"lua\",\"rpop\",key,count?): any|nil,error",
+      "category": "列表",
+      "summary": "从尾部弹出元素。",
+      "description": [
+        "从尾部弹出元素。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "count",
+          "type": "integer|nil",
+          "required": false,
+          "description": "可选数量；省略时返回单个值。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "从尾部弹出元素。",
+          "language": "WS",
+          "code": "local v=module.call(instance,\"lua\",\"rpop\",\"list\")"
+        }
+      ],
+      "notes": [
+        "带 count 时返回数组。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-lrange",
+      "name": "module.call(instance, lrange)",
+      "signature": "module.call(instance,\"lua\",\"lrange\",key,start,stop): table,error",
+      "category": "列表",
+      "summary": "读取列表区间。",
+      "description": [
+        "读取列表区间。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "start",
+          "type": "integer",
+          "required": true,
+          "description": "起始索引；-1 表示末尾。"
+        },
+        {
+          "name": "stop",
+          "type": "integer",
+          "required": true,
+          "description": "结束索引；-1 表示末尾。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取列表区间。",
+          "language": "WS",
+          "code": "local values=module.call(instance,\"lua\",\"lrange\",\"list\",0,-1)"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-llen",
+      "name": "module.call(instance, llen)",
+      "signature": "module.call(instance,\"lua\",\"llen\",key): integer,error",
+      "category": "列表",
+      "summary": "读取列表长度。",
+      "description": [
+        "读取列表长度。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取列表长度。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"llen\",\"list\")"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-sadd",
+      "name": "module.call(instance, sadd)",
+      "signature": "module.call(instance,\"lua\",\"sadd\",key,members): integer,error",
+      "category": "集合",
+      "summary": "添加集合成员。",
+      "description": [
+        "添加集合成员。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组；元素可为字符串/二进制包装/数值/布尔。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "添加集合成员。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"sadd\",\"set\",{\"a\",\"b\"})"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-srem",
+      "name": "module.call(instance, srem)",
+      "signature": "module.call(instance,\"lua\",\"srem\",key,members): integer,error",
+      "category": "集合",
+      "summary": "删除集合成员。",
+      "description": [
+        "删除集合成员。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组；元素可为字符串/二进制包装/数值/布尔。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "删除集合成员。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"srem\",\"set\",{\"a\"})"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-smembers",
+      "name": "module.call(instance, smembers)",
+      "signature": "module.call(instance,\"lua\",\"smembers\",key): table,error",
+      "category": "集合",
+      "summary": "读取全部集合成员。",
+      "description": [
+        "读取全部集合成员。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取全部集合成员。",
+          "language": "WS",
+          "code": "local values=module.call(instance,\"lua\",\"smembers\",\"set\")"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-sismember",
+      "name": "module.call(instance, sismember)",
+      "signature": "module.call(instance,\"lua\",\"sismember\",key,member): boolean|nil,error",
+      "category": "集合",
+      "summary": "判断集合成员是否存在。",
+      "description": [
+        "判断集合成员是否存在。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "member",
+          "type": "any",
+          "required": true,
+          "description": "成员值；可为字符串或 {type=\"binary\",value=...}。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "判断集合成员是否存在。",
+          "language": "WS",
+          "code": "local ok=module.call(instance,\"lua\",\"sismember\",\"set\",\"a\")"
+        }
+      ],
+      "notes": [
+        "返回 boolean。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-scard",
+      "name": "module.call(instance, scard)",
+      "signature": "module.call(instance,\"lua\",\"scard\",key): integer,error",
+      "category": "集合",
+      "summary": "读取集合基数。",
+      "description": [
+        "读取集合基数。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取集合基数。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"scard\",\"set\")"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-zadd",
+      "name": "module.call(instance, zadd)",
+      "signature": "module.call(instance,\"lua\",\"zadd\",key,members): integer,error",
+      "category": "有序集合",
+      "summary": "添加有序集合成员。",
+      "description": [
+        "添加有序集合成员。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组，元素为 {score=数值, member=成员}。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "添加有序集合成员。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"zadd\",\"z\",{\n  {score=1.5,member=\"a\"},\n})"
+        }
+      ],
+      "notes": [
+        "返回新增成员数；更新已有成员分数不计数。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-zrem",
+      "name": "module.call(instance, zrem)",
+      "signature": "module.call(instance,\"lua\",\"zrem\",key,members): integer,error",
+      "category": "有序集合",
+      "summary": "删除有序集合成员。",
+      "description": [
+        "删除有序集合成员。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "members",
+          "type": "table",
+          "required": true,
+          "description": "非空数组；元素可为字符串/二进制包装/数值/布尔。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "删除有序集合成员。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"zrem\",\"z\",{\"a\"})"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-zscore",
+      "name": "module.call(instance, zscore)",
+      "signature": "module.call(instance,\"lua\",\"zscore\",key,member): number|nil,error",
+      "category": "有序集合",
+      "summary": "读取有序集合成员分数。",
+      "description": [
+        "读取有序集合成员分数。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "member",
+          "type": "any",
+          "required": true,
+          "description": "成员值；可为字符串或 {type=\"binary\",value=...}。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取有序集合成员分数。",
+          "language": "WS",
+          "code": "local score=module.call(instance,\"lua\",\"zscore\",\"z\",\"a\")"
+        }
+      ],
+      "notes": [
+        "返回 number 或 nil，RESP2/RESP3 统一。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-zrange",
+      "name": "module.call(instance, zrange)",
+      "signature": "module.call(instance,\"lua\",\"zrange\",key,start,stop): table,error",
+      "category": "有序集合",
+      "summary": "按分数顺序读取成员区间。",
+      "description": [
+        "按分数顺序读取成员区间。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        },
+        {
+          "name": "start",
+          "type": "integer",
+          "required": true,
+          "description": "起始索引；-1 表示末尾。"
+        },
+        {
+          "name": "stop",
+          "type": "integer",
+          "required": true,
+          "description": "结束索引；-1 表示末尾。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "按分数顺序读取成员区间。",
+          "language": "WS",
+          "code": "local values=module.call(instance,\"lua\",\"zrange\",\"z\",0,-1)"
+        }
+      ],
+      "notes": [
+        "当前不提供 WITHSCORES；用 zscore 单独读取。",
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
+      ]
+    },
+    {
+      "id": "redis-zcard",
+      "name": "module.call(instance, zcard)",
+      "signature": "module.call(instance,\"lua\",\"zcard\",key): integer,error",
+      "category": "有序集合",
+      "summary": "读取有序集合基数。",
+      "description": [
+        "读取有序集合基数。",
+        "返回值按 Redis 回复映射；二进制 bulk 保持原始字节。"
+      ],
+      "status": "implemented",
+      "language": "Lua/WS",
+      "source": "modules/c/redis/module.c",
+      "params": [
+        {
+          "name": "key",
+          "type": "any",
+          "required": true,
+          "description": "Key；可为字符串或 {type=\"binary\",value=...}，按原始字节传递并支持 NUL。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "value",
+          "type": "any|nil",
+          "description": "成功为映射后的值；失败为 nil。"
+        },
+        {
+          "name": "error",
+          "type": "string|nil",
+          "description": "REDIS_ARGUMENT、连接/命令错误或 nil。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "REDIS_ARGUMENT",
+          "description": "参数缺失、类型/范围非法或数组为空。"
+        },
+        {
+          "code": "Redis/连接错误",
+          "description": "服务端返回的错误文本。"
+        }
+      ],
+      "examples": [
+        {
+          "title": "读取有序集合基数。",
+          "language": "WS",
+          "code": "local n=module.call(instance,\"lua\",\"zcard\",\"z\")"
+        }
+      ],
+      "notes": [
+        "module.call 在 worker 线程执行并异步等待，不阻塞运行时线程。",
+        "Lua 字符串按原始字节传递，支持 NUL；可用 {type=\"binary\", value=...} 显式标记二进制。",
+        "standalone 和 cluster 共用同一方法；单 key 方法天然满足 Cluster slot 约束。"
       ]
     },
     {
@@ -629,7 +2293,8 @@
       "description": [
         "simple string/bulk/verbatim/bignum → string。",
         "integer → integer；double → number；boolean → boolean；nil → nil。",
-        "array/set → 1-based 数组；map → string key 表；push → {push=数组}。"
+        "array/set → 1-based 数组；map → string key 表；push → {push=数组}。",
+        "高层方法会进一步归一化：expire/sismember 返回 boolean，zscore 返回 number，hgetall 返回 {field=,value=} 数组。"
       ],
       "status": "implemented",
       "language": "Lua/WS",
@@ -652,7 +2317,8 @@
       ],
       "notes": [
         "嵌套错误保留为 {err=message}。",
-        "RESP3 map 只保留字符串可表示的 key。"
+        "RESP3 map 只保留字符串可表示的 key。",
+        "字符串回复是二进制安全的 Lua 字符串；NUL 字节不会被截断。"
       ]
     }
   ]

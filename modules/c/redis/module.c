@@ -4,6 +4,7 @@
 #include <valkey/valkey.h>
 #include <valkey/cluster.h>
 
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -38,9 +39,11 @@ typedef struct Stats {
 } Stats;
 
 enum JobKind { JOB_COMMAND, JOB_PING, JOB_STATS, JOB_CLOSE };
+enum ReplyShape { REPLY_RAW, REPLY_BOOL, REPLY_NUMBER, REPLY_HASH_PAIRS };
 
 typedef struct Job {
     enum JobKind kind;
+    enum ReplyShape shape;
     char **argv;
     size_t *argvlen;
     int argc;
@@ -459,6 +462,11 @@ static bool execute_command(Instance *instance, Job *job) {
             set_error(job->error, sizeof job->error, instance->cluster->errstr[0] ? instance->cluster->errstr : "cluster command failed");
             return false;
         }
+        if (reply->type == VALKEY_REPLY_ERROR) {
+            set_error(job->error, sizeof job->error, reply->str ? reply->str : "cluster command failed");
+            freeReplyObject(reply);
+            return false;
+        }
         job->reply = reply;
         return true;
     }
@@ -630,6 +638,63 @@ static void push_reply(const WsNativeHostV1 *host, WsNativeCall *call, valkeyRep
     }
 }
 
+
+static void push_hash_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
+                            valkeyReply *reply) {
+    if (reply->type != VALKEY_REPLY_MAP && reply->type != VALKEY_REPLY_ATTR &&
+        reply->type != VALKEY_REPLY_ARRAY) {
+        push_reply(host, call, reply);
+        return;
+    }
+    host->new_table(call);
+    int result = host->top(call);
+    size_t index = 0, count = 0;
+    while (index + 1 < reply->elements) {
+        valkeyReply *field = reply->element[index];
+        valkeyReply *value = reply->element[index + 1];
+        host->new_table(call);
+        int pair = host->top(call);
+        push_reply(host, call, field);
+        host->set_field(call, pair, "field");
+        push_reply(host, call, value);
+        host->set_field(call, pair, "value");
+        host->set_index(call, result, (int64_t)++count);
+        index += 2;
+    }
+}
+
+static void push_shaped_reply(const WsNativeHostV1 *host, WsNativeCall *call,
+                              valkeyReply *reply, enum ReplyShape shape) {
+    if (shape == REPLY_BOOL && reply->type == VALKEY_REPLY_INTEGER) {
+        host->push_boolean(call, reply->integer != 0);
+        return;
+    }
+    if (shape == REPLY_NUMBER) {
+        if (reply->type == VALKEY_REPLY_INTEGER) {
+            host->push_number(call, (double)reply->integer);
+            return;
+        }
+        if (reply->type == VALKEY_REPLY_DOUBLE) {
+            host->push_number(call, reply->dval);
+            return;
+        }
+        if (reply->type == VALKEY_REPLY_STRING || reply->type == VALKEY_REPLY_STATUS ||
+            reply->type == VALKEY_REPLY_BIGNUM || reply->type == VALKEY_REPLY_VERB) {
+            char *end = NULL;
+            double value = reply->str ? strtod(reply->str, &end) : 0;
+            if (reply->str && end && *end == 0 && isfinite(value)) {
+                host->push_number(call, value);
+                return;
+            }
+        }
+    }
+    if (shape == REPLY_HASH_PAIRS) {
+        push_hash_pairs(host, call, reply);
+        return;
+    }
+    push_reply(host, call, reply);
+}
+
 static int poll_job(const WsNativeHostV1 *host, WsNativeCall *call, int status, uintptr_t context) {
     Job *job = (Job *)context;
     if (!job) return host->error(call, "REDIS_JOB");
@@ -649,7 +714,7 @@ static int poll_job(const WsNativeHostV1 *host, WsNativeCall *call, int status, 
         return 2;
     }
     if (job->kind == JOB_COMMAND && job->reply) {
-        push_reply(host, call, job->reply);
+        push_shaped_reply(host, call, job->reply, job->shape);
         job_release(job);
         return 1;
     }
@@ -673,63 +738,474 @@ static int poll_job(const WsNativeHostV1 *host, WsNativeCall *call, int status, 
     return 1;
 }
 
-static int submit_command(const WsNativeHostV1 *host, WsNativeCall *call, enum JobKind kind) {
-    Instance *instance = host->instance(call);
-    int argc = 0;
-    char **argv = NULL;
-    size_t *argvlen = NULL;
-    if (kind == JOB_COMMAND) {
-        int top = host->top(call);
-        if (top < 1 || host->kind(call, 1) != WS_NATIVE_STRING)
-            return host->error(call, "redis command name is required");
-        size_t name_length = 0;
-        const char *name = host->get_string(call, 1, &name_length);
-        size_t extra = 0;
-        if (top >= 2 && host->kind(call, 2) == WS_NATIVE_TABLE) extra = host->length(call, 2);
-        argc = (int)(1 + extra);
-        argv = calloc((size_t)argc, sizeof *argv);
-        argvlen = calloc((size_t)argc, sizeof *argvlen);
-        if (!argv || !argvlen) { free(argv); free(argvlen); return host->error(call, "out of memory"); }
-        argv[0] = malloc(name_length + 1);
-        if (!argv[0]) { free(argv); free(argvlen); return host->error(call, "out of memory"); }
-        memcpy(argv[0], name, name_length); argv[0][name_length] = 0; argvlen[0] = name_length;
-        for (size_t index = 0; index < extra; ++index) {
-            host->get_index(call, 2, (int64_t)(index + 1));
-            int position = (int)index + 1;
-            if (host->kind(call, -1) == WS_NATIVE_STRING) {
-                size_t length = 0;
-                const char *value = host->get_string(call, -1, &length);
-                argv[position] = malloc(length + 1);
-                if (!argv[position]) { for (int j = 0; j <= position; ++j) free(argv[j]); free(argv); free(argvlen); return host->error(call, "out of memory"); }
-                memcpy(argv[position], value, length); argv[position][length] = 0; argvlen[position] = length;
-            } else if (host->kind(call, -1) == WS_NATIVE_INTEGER) {
-                char text[32]; int length = snprintf(text, sizeof text, "%lld", (long long)host->get_integer(call, -1));
-                argv[position] = strdup(text);
-                if (!argv[position]) { for (int j = 0; j <= position; ++j) free(argv[j]); free(argv); free(argvlen); return host->error(call, "out of memory"); }
-                argvlen[position] = (size_t)length;
-            } else if (host->kind(call, -1) == WS_NATIVE_BOOLEAN) {
-                const char *text = host->get_boolean(call, -1) ? "1" : "0";
-                argv[position] = strdup(text);
-                if (!argv[position]) { for (int j = 0; j <= position; ++j) free(argv[j]); free(argv); free(argvlen); return host->error(call, "out of memory"); }
-                argvlen[position] = 1;
-            } else {
-                for (int j = 0; j <= position; ++j) free(argv[j]);
-                free(argv); free(argvlen);
-                return host->error(call, "redis arguments must be strings, integers or booleans");
-            }
-            host->set_top(call, top);
+typedef struct RedisArgv {
+    char **items;
+    size_t *lengths;
+    int count, capacity;
+} RedisArgv;
+
+static void argv_clear(RedisArgv *args) {
+    if (!args) return;
+    for (int index = 0; index < args->count; ++index) free(args->items[index]);
+    free(args->items);
+    free(args->lengths);
+    args->items = NULL;
+    args->lengths = NULL;
+    args->count = args->capacity = 0;
+}
+
+static bool argv_reserve(RedisArgv *args, int extra) {
+    int needed = args->count + extra;
+    if (needed <= args->capacity) return true;
+    int capacity = args->capacity ? args->capacity : 8;
+    while (capacity < needed) {
+        if (capacity > 65535 / 2) {
+            capacity = needed;
+            break;
         }
+        capacity *= 2;
     }
-    Job *job = job_new(kind, argc, argv, argvlen);
-    if (!job) {
-        for (int index = 0; index < argc; ++index) free(argv[index]);
-        free(argv); free(argvlen);
-        return host->error(call, "out of memory");
+    char **items = realloc(args->items, (size_t)capacity * sizeof *items);
+    if (!items) return false;
+    args->items = items;
+    size_t *lengths = realloc(args->lengths, (size_t)capacity * sizeof *lengths);
+    if (!lengths) return false;
+    args->lengths = lengths;
+    args->capacity = capacity;
+    return true;
+}
+
+static bool argv_add_bytes(RedisArgv *args, const char *value, size_t length) {
+    if (!argv_reserve(args, 1)) return false;
+    char *copy = malloc(length ? length + 1 : 1);
+    if (!copy) return false;
+    if (length) memcpy(copy, value, length);
+    copy[length] = 0;
+    args->items[args->count] = copy;
+    args->lengths[args->count] = length;
+    ++args->count;
+    return true;
+}
+
+static bool argv_add_cstr(RedisArgv *args, const char *value) {
+    return argv_add_bytes(args, value, strlen(value));
+}
+
+static bool argv_add_integer(RedisArgv *args, int64_t value) {
+    char text[32];
+    int length = snprintf(text, sizeof text, "%lld", (long long)value);
+    return length > 0 && length < (int)sizeof text &&
+           argv_add_bytes(args, text, (size_t)length);
+}
+
+static bool argv_add_number(RedisArgv *args, double value) {
+    if (!isfinite(value)) return false;
+    char text[64];
+    int length = snprintf(text, sizeof text, "%.17g", value);
+    if (length <= 0 || length >= (int)sizeof text) return false;
+    for (int index = 0; index < length; ++index)
+        if (text[index] == ',') text[index] = '.';
+    return argv_add_bytes(args, text, (size_t)length);
+}
+
+static bool argv_add_value_at(const WsNativeHostV1 *host, WsNativeCall *call,
+                              int index, RedisArgv *args) {
+    int top = host->top(call);
+    switch (host->kind(call, index)) {
+    case WS_NATIVE_STRING: {
+        size_t length = 0;
+        const char *value = host->get_string(call, index, &length);
+        return argv_add_bytes(args, value ? value : "", length);
     }
+    case WS_NATIVE_INTEGER:
+        return argv_add_integer(args, host->get_integer(call, index));
+    case WS_NATIVE_NUMBER:
+        return argv_add_number(args, host->get_number(call, index));
+    case WS_NATIVE_BOOLEAN:
+        return argv_add_cstr(args, host->get_boolean(call, index) ? "1" : "0");
+    case WS_NATIVE_TABLE: {
+        host->get_field(call, index, "type");
+        char type[16] = {0};
+        if (host->kind(call, -1) != WS_NATIVE_STRING) {
+            host->set_top(call, top);
+            return false;
+        }
+        size_t type_length = 0;
+        const char *type_value = host->get_string(call, -1, &type_length);
+        if (!type_value || !type_length || type_length >= sizeof type) {
+            host->set_top(call, top);
+            return false;
+        }
+        memcpy(type, type_value, type_length);
+        type[type_length] = 0;
+        host->set_top(call, top);
+        host->get_field(call, index, "value");
+        int value_index = host->top(call);
+        bool ok = false;
+        if ((!strcasecmp(type, "string") || !strcasecmp(type, "binary") ||
+             !strcasecmp(type, "blob")) && host->kind(call, value_index) == WS_NATIVE_STRING) {
+            size_t length = 0;
+            const char *value = host->get_string(call, value_index, &length);
+            ok = argv_add_bytes(args, value ? value : "", length);
+        } else if ((!strcasecmp(type, "integer") || !strcasecmp(type, "int")) &&
+                   host->kind(call, value_index) == WS_NATIVE_INTEGER) {
+            ok = argv_add_integer(args, host->get_integer(call, value_index));
+        } else if (!strcasecmp(type, "number") &&
+                   (host->kind(call, value_index) == WS_NATIVE_NUMBER ||
+                    host->kind(call, value_index) == WS_NATIVE_INTEGER)) {
+            ok = argv_add_number(args, host->get_number(call, value_index));
+        } else if ((!strcasecmp(type, "boolean") || !strcasecmp(type, "bool")) &&
+                   host->kind(call, value_index) == WS_NATIVE_BOOLEAN) {
+            ok = argv_add_cstr(args, host->get_boolean(call, value_index) ? "1" : "0");
+        }
+        host->set_top(call, top);
+        return ok;
+    }
+    default:
+        return false;
+    }
+}
+
+static bool argv_add_value_array(const WsNativeHostV1 *host, WsNativeCall *call,
+                                 int index, RedisArgv *args) {
+    if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
+    size_t count = host->length(call, index);
+    if (count > 256) return false;
+    int base = host->top(call);
+    for (size_t item = 0; item < count; ++item) {
+        host->get_index(call, index, (int64_t)item + 1);
+        bool ok = argv_add_value_at(host, call, host->top(call), args);
+        host->set_top(call, base);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool read_optional_boolean(const WsNativeHostV1 *host, WsNativeCall *call,
+                                  int table, const char *key, bool *present) {
+    int top = host->top(call);
+    host->get_field(call, table, key);
+    bool found = host->kind(call, -1) == WS_NATIVE_BOOLEAN;
+    if (found) *present = host->get_boolean(call, -1) != 0;
+    host->set_top(call, top);
+    return found;
+}
+
+static bool read_optional_integer(const WsNativeHostV1 *host, WsNativeCall *call,
+                                  int table, const char *key, int64_t *value) {
+    int top = host->top(call);
+    host->get_field(call, table, key);
+    bool found = host->kind(call, -1) == WS_NATIVE_INTEGER;
+    if (found) *value = host->get_integer(call, -1);
+    host->set_top(call, top);
+    return found;
+}
+
+static bool argv_add_field_pairs(const WsNativeHostV1 *host, WsNativeCall *call,
+                                 int index, RedisArgv *args) {
+    if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
+    size_t count = host->length(call, index);
+    if (!count || count > 256) return false;
+    int base = host->top(call);
+    for (size_t item = 0; item < count; ++item) {
+        host->get_index(call, index, (int64_t)item + 1);
+        int record = host->top(call);
+        if (host->kind(call, record) != WS_NATIVE_TABLE) {
+            host->set_top(call, base);
+            return false;
+        }
+        host->get_field(call, record, "field");
+        bool ok = argv_add_value_at(host, call, host->top(call), args);
+        host->set_top(call, record);
+        if (!ok) { host->set_top(call, base); return false; }
+        host->get_field(call, record, "value");
+        ok = argv_add_value_at(host, call, host->top(call), args);
+        host->set_top(call, base);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool argv_add_scored_members(const WsNativeHostV1 *host, WsNativeCall *call,
+                                    int index, RedisArgv *args) {
+    if (host->kind(call, index) != WS_NATIVE_TABLE) return false;
+    size_t count = host->length(call, index);
+    if (!count || count > 256) return false;
+    int base = host->top(call);
+    for (size_t item = 0; item < count; ++item) {
+        host->get_index(call, index, (int64_t)item + 1);
+        int record = host->top(call);
+        if (host->kind(call, record) != WS_NATIVE_TABLE) {
+            host->set_top(call, base);
+            return false;
+        }
+        host->get_field(call, record, "score");
+        bool ok = false;
+        if (host->kind(call, -1) == WS_NATIVE_INTEGER)
+            ok = argv_add_integer(args, host->get_integer(call, -1));
+        else if (host->kind(call, -1) == WS_NATIVE_NUMBER)
+            ok = argv_add_number(args, host->get_number(call, -1));
+        host->set_top(call, record);
+        if (!ok) { host->set_top(call, base); return false; }
+        host->get_field(call, record, "member");
+        ok = argv_add_value_at(host, call, host->top(call), args);
+        host->set_top(call, base);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static int redis_argument_error(const WsNativeHostV1 *host, WsNativeCall *call) {
+    host->push_nil(call);
+    host->push_string(call, "REDIS_ARGUMENT", 14);
+    return 2;
+}
+
+static int submit_job(const WsNativeHostV1 *host, WsNativeCall *call, Job *job) {
+    Instance *instance = host->instance(call);
     enqueue(instance, job);
     host->set_top(call, 0);
     host->push_integer(call, 1);
-    return host->invoke(call, "ws.module", "sleep", 1, poll_job, job_cancel, (uintptr_t)job);
+    return host->invoke(call, "ws.module", "sleep", 1, poll_job, job_cancel,
+                        (uintptr_t)job);
+}
+
+static int submit_argv(const WsNativeHostV1 *host, WsNativeCall *call,
+                       RedisArgv *args, enum ReplyShape shape) {
+    Job *job = job_new(JOB_COMMAND, args->count, args->items, args->lengths);
+    if (!job) {
+        argv_clear(args);
+        return host->error(call, "out of memory");
+    }
+    job->shape = shape;
+    args->items = NULL;
+    args->lengths = NULL;
+    args->count = args->capacity = 0;
+    return submit_job(host, call, job);
+}
+
+static int submit_command(const WsNativeHostV1 *host, WsNativeCall *call, enum JobKind kind) {
+    if (kind != JOB_COMMAND) {
+        Job *job = job_new(kind, 0, NULL, NULL);
+        if (!job) return host->error(call, "out of memory");
+        return submit_job(host, call, job);
+    }
+    int top = host->top(call);
+    if (top < 1 || host->kind(call, 1) != WS_NATIVE_STRING)
+        return redis_argument_error(host, call);
+    size_t name_length = 0;
+    const char *name = host->get_string(call, 1, &name_length);
+    if (!name || !name_length || memchr(name, 0, name_length))
+        return redis_argument_error(host, call);
+    RedisArgv args = {0};
+    if (!argv_add_bytes(&args, name, name_length)) {
+        argv_clear(&args);
+        return host->error(call, "out of memory");
+    }
+    if (top >= 2 && host->kind(call, 2) == WS_NATIVE_TABLE) {
+        if (!argv_add_value_array(host, call, 2, &args)) {
+            argv_clear(&args);
+            return redis_argument_error(host, call);
+        }
+    } else if (top >= 2 && host->kind(call, 2) != WS_NATIVE_NIL) {
+        argv_clear(&args);
+        return redis_argument_error(host, call);
+    }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int redis_simple(const WsNativeHostV1 *host, WsNativeCall *call,
+                        const char *command, int arity, enum ReplyShape shape) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, command);
+    for (int index = 1; ok && index <= arity; ++index)
+        ok = argv_add_value_at(host, call, index, &args);
+    if (!ok) {
+        argv_clear(&args);
+        return redis_argument_error(host, call);
+    }
+    return submit_argv(host, call, &args, shape);
+}
+
+static int get_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "GET", 1, REPLY_RAW); }
+static int del_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "DEL", 1, REPLY_RAW); }
+static int exists_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "EXISTS", 1, REPLY_RAW); }
+static int ttl_key(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "TTL", 1, REPLY_RAW); }
+static int hget_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "HGET", 2, REPLY_RAW); }
+static int hgetall_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "HGETALL", 1, REPLY_HASH_PAIRS); }
+static int smembers_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SMEMBERS", 1, REPLY_RAW); }
+static int sismember_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SISMEMBER", 2, REPLY_BOOL); }
+static int scard_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "SCARD", 1, REPLY_RAW); }
+static int llen_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "LLEN", 1, REPLY_RAW); }
+static int zscore_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "ZSCORE", 2, REPLY_NUMBER); }
+static int zcard_value(const WsNativeHostV1 *host, WsNativeCall *call) { return redis_simple(host, call, "ZCARD", 1, REPLY_RAW); }
+
+static int set_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, "SET") && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_at(host, call, 2, &args);
+    if (ok && host->kind(call, 3) == WS_NATIVE_TABLE) {
+        bool nx = false, xx = false, keepttl = false;
+        int64_t ex = 0, px = 0;
+        read_optional_boolean(host, call, 3, "nx", &nx);
+        read_optional_boolean(host, call, 3, "xx", &xx);
+        read_optional_boolean(host, call, 3, "keepttl", &keepttl);
+        bool has_ex = read_optional_integer(host, call, 3, "ex", &ex);
+        bool has_px = read_optional_integer(host, call, 3, "px", &px);
+        if (nx && xx) ok = false;
+        if (has_ex && has_px) ok = false;
+        if (keepttl && (has_ex || has_px)) ok = false;
+        if (ex < 0 || px < 0) ok = false;
+        if (ok && nx) ok = argv_add_cstr(&args, "NX");
+        if (ok && xx) ok = argv_add_cstr(&args, "XX");
+        if (ok && has_ex) ok = argv_add_cstr(&args, "EX") && argv_add_integer(&args, ex);
+        if (ok && has_px) ok = argv_add_cstr(&args, "PX") && argv_add_integer(&args, px);
+        if (ok && keepttl) ok = argv_add_cstr(&args, "KEEPTTL");
+    } else if (host->kind(call, 3) != WS_NATIVE_NIL) {
+        ok = false;
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int expire_key(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    int64_t seconds = 0;
+    bool ok = argv_add_cstr(&args, "EXPIRE") && argv_add_value_at(host, call, 1, &args);
+    if (ok) {
+        if (host->kind(call, 2) == WS_NATIVE_INTEGER) seconds = host->get_integer(call, 2);
+        else ok = false;
+    }
+    if (ok) ok = argv_add_integer(&args, seconds);
+    if (ok && host->kind(call, 3) == WS_NATIVE_TABLE) {
+        bool nx = false, xx = false, gt = false, lt = false;
+        read_optional_boolean(host, call, 3, "nx", &nx);
+        read_optional_boolean(host, call, 3, "xx", &xx);
+        read_optional_boolean(host, call, 3, "gt", &gt);
+        read_optional_boolean(host, call, 3, "lt", &lt);
+        int modes = (nx ? 1 : 0) + (xx ? 1 : 0) + (gt ? 1 : 0) + (lt ? 1 : 0);
+        if (modes > 1) ok = false;
+        if (ok && nx) ok = argv_add_cstr(&args, "NX");
+        if (ok && xx) ok = argv_add_cstr(&args, "XX");
+        if (ok && gt) ok = argv_add_cstr(&args, "GT");
+        if (ok && lt) ok = argv_add_cstr(&args, "LT");
+    } else if (host->kind(call, 3) != WS_NATIVE_NIL) {
+        ok = false;
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_BOOL);
+}
+
+static int incr_key(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_value_at(host, call, 1, &args);
+    if (host->kind(call, 2) == WS_NATIVE_NIL) {
+        RedisArgv prefixed = {0};
+        if (ok) ok = argv_add_cstr(&prefixed, "INCR") &&
+                     argv_add_bytes(&prefixed, args.items[0], args.lengths[0]);
+        argv_clear(&args);
+        args = prefixed;
+    } else {
+        RedisArgv prefixed = {0};
+        if (ok) ok = argv_add_cstr(&prefixed, "INCRBY") &&
+                     argv_add_bytes(&prefixed, args.items[0], args.lengths[0]) &&
+                     argv_add_value_at(host, call, 2, &prefixed);
+        argv_clear(&args);
+        args = prefixed;
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int hset_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, "HSET") && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_field_pairs(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int hdel_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = host->top(call) >= 2 && host->length(call, 2) > 0 &&
+              argv_add_cstr(&args, "HDEL") && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_array(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int push_values(const WsNativeHostV1 *host, WsNativeCall *call, const char *command) {
+    RedisArgv args = {0};
+    bool ok = host->top(call) >= 2 && host->length(call, 2) > 0 &&
+              argv_add_cstr(&args, command) && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_array(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+static int lpush_values(const WsNativeHostV1 *host, WsNativeCall *call) { return push_values(host, call, "LPUSH"); }
+static int rpush_values(const WsNativeHostV1 *host, WsNativeCall *call) { return push_values(host, call, "RPUSH"); }
+
+static int pop_value(const WsNativeHostV1 *host, WsNativeCall *call, const char *command) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, command) && argv_add_value_at(host, call, 1, &args);
+    if (ok && host->kind(call, 2) != WS_NATIVE_NIL) {
+        if (host->kind(call, 2) != WS_NATIVE_INTEGER) ok = false;
+        else ok = argv_add_integer(&args, host->get_integer(call, 2));
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+static int lpop_value(const WsNativeHostV1 *host, WsNativeCall *call) { return pop_value(host, call, "LPOP"); }
+static int rpop_value(const WsNativeHostV1 *host, WsNativeCall *call) { return pop_value(host, call, "RPOP"); }
+
+static int lrange_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, "LRANGE") && argv_add_value_at(host, call, 1, &args);
+    for (int index = 2; ok && index <= 3; ++index) {
+        if (host->kind(call, index) != WS_NATIVE_INTEGER) ok = false;
+        else ok = argv_add_integer(&args, host->get_integer(call, index));
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int set_values(const WsNativeHostV1 *host, WsNativeCall *call, const char *command) {
+    RedisArgv args = {0};
+    bool ok = host->top(call) >= 2 && host->length(call, 2) > 0 &&
+              argv_add_cstr(&args, command) && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_array(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+static int sadd_values(const WsNativeHostV1 *host, WsNativeCall *call) { return set_values(host, call, "SADD"); }
+static int srem_values(const WsNativeHostV1 *host, WsNativeCall *call) { return set_values(host, call, "SREM"); }
+
+static int zadd_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, "ZADD") && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_scored_members(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int zrem_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = host->top(call) >= 2 && host->length(call, 2) > 0 &&
+              argv_add_cstr(&args, "ZREM") && argv_add_value_at(host, call, 1, &args) &&
+              argv_add_value_array(host, call, 2, &args);
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
+}
+
+static int zrange_value(const WsNativeHostV1 *host, WsNativeCall *call) {
+    RedisArgv args = {0};
+    bool ok = argv_add_cstr(&args, "ZRANGE") && argv_add_value_at(host, call, 1, &args);
+    for (int index = 2; ok && index <= 3; ++index) {
+        if (host->kind(call, index) != WS_NATIVE_INTEGER) ok = false;
+        else ok = argv_add_integer(&args, host->get_integer(call, index));
+    }
+    if (!ok) { argv_clear(&args); return redis_argument_error(host, call); }
+    return submit_argv(host, call, &args, REPLY_RAW);
 }
 
 static int command(const WsNativeHostV1 *host, WsNativeCall *call) { return submit_command(host, call, JOB_COMMAND); }
@@ -964,10 +1440,79 @@ static const WsNativeFieldV1 command_returns[] = {
 };
 static const WsNativeFieldV1 bool_return[] = {{"ok", "boolean", "Operation succeeded."}};
 static const WsNativeFieldV1 any_return[] = {{"value", "any", "Operation result."}};
+static const WsNativeFieldV1 key_parameter[] = {
+    {"key", "any", "Key or binary key."},
+};
+static const WsNativeFieldV1 key_options_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"value", "any", "String, binary string, integer, number or boolean."},
+    {"options", "any?", "Optional SET options."},
+};
+static const WsNativeFieldV1 key_field_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"field", "any", "Hash field or binary field."},
+};
+static const WsNativeFieldV1 key_fields_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"fields", "any", "Array of field names or {field=,value=} records."},
+};
+static const WsNativeFieldV1 key_members_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"members", "any", "Array of members/values; strings may contain NUL bytes."},
+};
+static const WsNativeFieldV1 key_start_stop_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"start", "integer", "Start index."},
+    {"stop", "integer", "Stop index; -1 means end."},
+};
+static const WsNativeFieldV1 expire_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"seconds", "integer", "Expire seconds."},
+    {"options", "any?", "Optional NX/XX/GT/LT options."},
+};
+static const WsNativeFieldV1 incr_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"delta", "integer?", "Increment; omit for INCR."},
+};
+static const WsNativeFieldV1 pop_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"count", "integer?", "Optional element count."},
+};
+static const WsNativeFieldV1 zadd_parameter[] = {
+    {"key", "any", "Key or binary key."},
+    {"members", "any", "Array of {score=, member=} records."},
+};
 static const WsNativeMethodV1 methods[] = {
     {"config", "Read the current non-secret connection and pool settings.", NULL, 0, any_return, 1, get_config},
     {"configure", "Replace connection settings and restart the worker.", config_parameter, 1, config_returns, 2, configure},
-    {"command", "Run one Redis command.", command_parameters, 2, command_returns, 2, command},
+    {"command", "Run one raw Redis command asynchronously.", command_parameters, 2, command_returns, 2, command},
+    {"get", "Get a string/binary value.", key_parameter, 1, command_returns, 2, get_value},
+    {"set", "Set a string/binary value with optional NX/XX/EX/PX/KEEPTTL.", key_options_parameter, 3, command_returns, 2, set_value},
+    {"del", "Delete one key.", key_parameter, 1, command_returns, 2, del_key},
+    {"exists", "Check whether one key exists.", key_parameter, 1, command_returns, 2, exists_key},
+    {"expire", "Set key expiration and return a boolean.", expire_parameter, 3, command_returns, 2, expire_key},
+    {"ttl", "Read key TTL.", key_parameter, 1, command_returns, 2, ttl_key},
+    {"incr", "Increment a key, optionally by delta.", incr_parameter, 2, command_returns, 2, incr_key},
+    {"hget", "Get one hash field.", key_field_parameter, 2, command_returns, 2, hget_value},
+    {"hset", "Set hash fields from {field=,value=} records.", key_fields_parameter, 2, command_returns, 2, hset_value},
+    {"hgetall", "Get all hash fields as an array of {field=,value=}.", key_parameter, 1, command_returns, 2, hgetall_value},
+    {"hdel", "Delete hash fields.", key_fields_parameter, 2, command_returns, 2, hdel_value},
+    {"lpush", "Prepend list values.", key_members_parameter, 2, command_returns, 2, lpush_values},
+    {"rpush", "Append list values.", key_members_parameter, 2, command_returns, 2, rpush_values},
+    {"lpop", "Pop list values from the head.", pop_parameter, 2, command_returns, 2, lpop_value},
+    {"rpop", "Pop list values from the tail.", pop_parameter, 2, command_returns, 2, rpop_value},
+    {"lrange", "Read a list range.", key_start_stop_parameter, 3, command_returns, 2, lrange_value},
+    {"llen", "Read list length.", key_parameter, 1, command_returns, 2, llen_value},
+    {"sadd", "Add set members.", key_members_parameter, 2, command_returns, 2, sadd_values},
+    {"srem", "Remove set members.", key_members_parameter, 2, command_returns, 2, srem_values},
+    {"smembers", "Read all set members.", key_parameter, 1, command_returns, 2, smembers_value},
+    {"sismember", "Check set membership and return a boolean.", key_field_parameter, 2, command_returns, 2, sismember_value},
+    {"scard", "Read set cardinality.", key_parameter, 1, command_returns, 2, scard_value},
+    {"zadd", "Add sorted-set members from {score=,member=} records.", zadd_parameter, 2, command_returns, 2, zadd_value},
+    {"zrem", "Remove sorted-set members.", key_members_parameter, 2, command_returns, 2, zrem_value},
+    {"zscore", "Read a sorted-set member score.", key_field_parameter, 2, command_returns, 2, zscore_value},
+    {"zrange", "Read a sorted-set range.", key_start_stop_parameter, 3, command_returns, 2, zrange_value},
+    {"zcard", "Read sorted-set cardinality.", key_parameter, 1, command_returns, 2, zcard_value},
     {"ping", "Check one pooled connection.", NULL, 0, bool_return, 1, ping},
     {"stats", "Read pool counters.", NULL, 0, any_return, 1, stats},
     {"close", "Close idle connections.", NULL, 0, bool_return, 1, close_pool},
