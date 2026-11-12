@@ -12,9 +12,10 @@
 #include "native/library.h"
 #include "shared/shared.h"
 #include "log/log.h"
-#include "log/file_config.h"
+#include "log/section_config.h"
 #include "debugger/debugger.h"
 #include "diagnostics/fault.h"
+#include "diagnostics/debug_signal.h"
 #include "conf/conf.h"
 #include "diagnostics/profiler.h"
 #include "diagnostics/monitor.h"
@@ -50,6 +51,7 @@ typedef struct Message Message;
 typedef struct NativeInvocation NativeInvocation;
 typedef struct RestartJob RestartJob;
 typedef struct RestartSource RestartSource;
+typedef struct DebugSnapshot DebugSnapshot;
 #ifdef WS_RUNTIME_TESTING
 typedef struct TestContext TestContext;
 #endif
@@ -110,6 +112,7 @@ struct Module {
     enum ModuleState state;
     bool loading, closing, desired, fatal, restart_pending, paused, has_startup, prefer_group;
     bool restart_preparing, restart_starting, ever_ready;
+    bool signal_debug_start;
     bool shutdown_pending, shutdown_started, shutdown_complete;
     char failure[2048];
     char restart_error[2048];
@@ -125,6 +128,9 @@ struct Module {
     WsNativeInstanceV1 native_identity;
     NativeInvocation *native_invocations;
     int exports_ref, consumer_ref, shutdown_ref;
+    WsPayload debug_catalog;
+    DebugSnapshot *debug_snapshots;
+    uint64_t debug_log_at, debug_failures;
     size_t active, sessions, credit, consumer_active;
     char warning[1024];
     size_t warning_length;
@@ -206,11 +212,11 @@ struct Runtime {
     unsigned wcp_sync_emitted;
     WsNetLimits net_limits;
     WsLogger *logger;
-    WsLogFile *log_file;
+    WsLogConfig *log_config;
     WsRuntimeOptions options;
     const char *configuration_path;
     WsDebugger *debugger;
-    uint64_t paused_ms, log_error_at;
+    uint64_t paused_ms;
     uint64_t next_incarnation, next_serial, next_task, next_call;
     uint64_t now, default_timeout, accepted, rpc_started;
     size_t instance_count, max_instances;
@@ -218,6 +224,9 @@ struct Runtime {
     unsigned errors;
     WsProfiler *profiler;
     WsMonitor *monitor;
+    WsDebugSignal *debug_signal;
+    char run_directory[PATH_MAX];
+    uint64_t signal_debug_requests, signal_debug_failures, signal_debug_log_at;
     lua_State *diagnostic_stack[128];
     unsigned diagnostic_depth;
     char **admin_modules;
@@ -281,6 +290,7 @@ static uint64_t deadline_after(uint64_t now, uint64_t delay) {
 static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id);
 static void runtime_observe_vm_close(Module *m);
 static void runtime_monitor_poll(Runtime *rt);
+static void signal_debug_poll(Runtime *rt);
 static void runtime_debug_poll(Runtime *rt);
 static void runtime_debug_hook(Runtime *rt, lua_State *co, lua_Debug *event);
 static void runtime_debug_observe_coroutine(Module *m, lua_State *co, uint64_t task_id);
@@ -1185,12 +1195,16 @@ static int push_module_api(lua_State *L, Module *m) {
 #include "net/runtime_adapter.inc"
 #include "wcp/runtime_adapter.inc"
 
+static int push_debug_api(lua_State *L, Module *m);
+static int debug_task_entry(lua_State *L);
+static void debug_failure(Module *m, const char *operation, uint64_t request_id, uint64_t task_id);
 static int native_require(lua_State *L, const char *name, void *context);
 #include "native/runtime_adapter.inc"
 #include "native/catalog.inc"
 
 static int native_require(lua_State *L, const char *name, void *context) {
     Module *m = context;
+    if (!strcmp(name, "ws.debug")) return push_debug_api(L, m);
     if (!strcmp(name, "ws.admin")) return push_admin_api(L, m);
 #ifdef WS_RUNTIME_TESTING
     if (!strcmp(name, "ws.test")) return push_test_api(L, m);
@@ -1220,6 +1234,7 @@ static int native_require(lua_State *L, const char *name, void *context) {
 
 #include "diagnostics/runtime_adapter.inc"
 #include "admin/runtime_adapter.inc"
+#include "diagnostics/debug_tools.inc"
 #include "debugger/runtime_adapter.inc"
 
 static int coroutine_control_continue(lua_State *L, int status, lua_KContext context) {
@@ -1275,9 +1290,8 @@ static int bootstrap(lua_State *L) {
     lua_getglobal(L, "math"); lua_getfield(L, -1, "randomseed");
     lua_pushinteger(L, seed); lua_call(L, 1, 0); lua_pop(L, 1);
 #endif
-    const char *blocked[] = {"package", "debug", "io", "os", "load", "loadfile", "dofile", "require", NULL};
-    for (const char **name = blocked; *name; ++name) { lua_pushnil(L); lua_setglobal(L, *name); }
-    lua_getglobal(L, "string"); lua_pushnil(L); lua_setfield(L, -2, "dump"); lua_pop(L, 1);
+    /* Business Lua owns its standard libraries and native loading policy.
+     * ws_loader_install appends the framework searcher without replacing require. */
     lua_getglobal(L, "coroutine");
     lua_getfield(L, -1, "resume");
     lua_pushboolean(L, 0);
@@ -1423,6 +1437,7 @@ failed:
         lua_close(m->L);
         ws_conf_registry_release_vm(rt->configuration,configuration_vm);
         admin_vm_closed(m);
+        debug_vm_closed(m);
         runtime_observe_vm_close(m);
         ws_loader_clear_admin(m->loader);
         m->L = NULL;
@@ -1549,6 +1564,7 @@ static void finish_task(Task *task, int status, int nresults) {
             lifecycle_error(m,m->restart_starting?"restart.init":"init",m->failure,m->previous_incarnation,m->incarnation);
         } else if (m->state == M_STARTING) {
             m->state = M_READY;
+            m->signal_debug_start = false;
             m->ever_ready = true;
             if (m->restart_starting) { m->restart_pending = false; m->restart_starting = false; m->restart_error[0] = 0; }
         }
@@ -1637,6 +1653,7 @@ static void close_module(Module *m, const char *reason) {
         lua_close(m->L);
         ws_conf_registry_release_vm(rt->configuration,configuration_vm);
         admin_vm_closed(m);
+        debug_vm_closed(m);
         runtime_observe_vm_close(m);
         ws_loader_clear_admin(m->loader);
         m->L = NULL;
@@ -1667,6 +1684,7 @@ static void schedule_restart(Module *m) {
 }
 
 static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
+    signal_debug_poll(rt);
     runtime_monitor_poll(rt);
     runtime_debug_poll(rt);
     bool progressed = false;
@@ -1782,7 +1800,8 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
             close_module(m, "MODULE_RESTARTED");
             if (candidate_owned || m->restart_preparing) { /* A prepared candidate already owns the next boot. */ }
             else if (m->def->auto_restart && m->desired) schedule_restart(m);
-            else report(rt, m->name, m->failure);
+            else if (!m->signal_debug_start) report(rt, m->name, m->failure);
+            m->signal_debug_start = false;
             progressed = true;
         }
         if (m->restart_pending && !m->restart_preparing && !m->restart_starting) {
@@ -1862,6 +1881,7 @@ static bool field_boolean(lua_State *L, int table, const char *field, bool fallb
 #include "restart/runtime_adapter.inc"
 #include "restart/shutdown.inc"
 #include "restart/log.inc"
+#include "diagnostics/signal_debug.inc"
 
 static void configure_conf_files(lua_State *L, Runtime *rt, int config) {
     lua_getfield(L,config,"conf_files");
@@ -1902,43 +1922,6 @@ static void configure_conf_files(lua_State *L, Runtime *rt, int config) {
 
 #ifndef WS_RUNTIME_TESTING
 #include "loader/config_policy.inc"
-
-static void configure_logging(lua_State *L, Runtime *rt, int config) {
-    lua_getfield(L, config, "logging");
-    int logging = lua_gettop(L);
-    if (!lua_isnil(L, logging)) luaL_checktype(L, logging, LUA_TTABLE);
-    const char *path = rt->options.log_config;
-    unsigned interval = rt->options.log_watch_ms;
-    if (!path && lua_istable(L, logging)) {
-        lua_getfield(L, logging, "config_file");
-        if (!lua_isnil(L, -1)) {
-            size_t length;
-            luaL_checktype(L, -1, LUA_TSTRING);
-            path = luaL_checklstring(L, -1, &length);
-            if (memchr(path, 0, length)) luaL_error(L, "INVALID_LOG_CONFIG: config_file contains NUL");
-        }
-        interval = 1000;
-        lua_getfield(L, logging, "watch_ms");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer value = luaL_checkinteger(L, -1);
-            if (value != 0 && (value < 50 || value > 60000)) luaL_error(L, "INVALID_LOG_CONFIG: watch_ms must be 0 or 50..60000");
-            interval = (unsigned)value;
-        }
-    }
-    if (path) {
-        if (!*path || strlen(path) >= PATH_MAX)
-            luaL_error(L, "INVALID_LOG_CONFIG: invalid config_file");
-        char absolute[PATH_MAX], resolved[PATH_MAX];
-        int length = snprintf(absolute, sizeof absolute, "%s%s%s", path[0] == '/' ? "" : rt->config_directory,
-                              path[0] == '/' ? "" : "/", path);
-        if (length < 0 || length >= (int)sizeof absolute || !realpath(absolute, resolved))
-            luaL_error(L, "INVALID_LOG_CONFIG: %s", strerror(errno));
-        char error[1024];
-        rt->log_file = ws_log_file_create(rt->logger, resolved, interval, error, sizeof error);
-        if (!rt->log_file) luaL_error(L, "%s", error);
-    }
-    lua_settop(L, logging - 1);
-}
 #endif
 
 static int configure(lua_State *L) {
@@ -2004,7 +1987,14 @@ static int configure(lua_State *L) {
             return luaL_error(L, "INVALID_CONFIG: working directory: %s", strerror(errno));
         rt->source_root[0] = 0;
     }
+    lua_getfield(L, config, "logging");
+    if (!lua_isnil(L, -1)) return luaL_error(L, "INVALID_CONFIG: logging was removed; preload [log] with conf_files or --conf");
+    lua_pop(L, 1);
     configure_conf_files(L, rt, config);
+    char log_error[1024];
+    rt->log_config = ws_log_config_create(rt->logger, rt->configuration,
+                                          rt->config_directory, log_error, sizeof log_error);
+    if (!rt->log_config) return luaL_error(L, "%s", log_error);
     configure_module_paths(L, rt, config);
     configure_admin(L, rt, config);
     if (rt->debugger && path) {
@@ -2012,9 +2002,6 @@ static int configure(lua_State *L) {
         rt->debug_sources = ws_loader_create(rt->source_root, "__ws_debug_sources", source_error, sizeof source_error);
         if (!rt->debug_sources) return luaL_error(L, "%s", source_error);
     }
-#ifndef WS_RUNTIME_TESTING
-    configure_logging(L, rt, config);
-#endif
     rt->default_timeout = field_positive(L, config, "call_timeout_ms", 5000);
     rt->max_instances = (size_t)field_positive(L, config, "max_instances", 256);
     lua_getfield(L, config, "modules");
@@ -2202,9 +2189,9 @@ static void runtime_destroy(Runtime *rt) {
     /* Control states can retain logger guards until Lua finalization. Close
      * them while the shared logger is still alive, just like business VMs. */
     if (rt->monitor) { ws_monitor_destroy(rt->monitor); rt->monitor = NULL; }
+    ws_log_config_destroy(rt->log_config); rt->log_config=NULL;
     ws_conf_registry_destroy(rt->configuration); rt->configuration=NULL;
     ws_shared_destroy(rt->shared);
-    ws_log_file_destroy(rt->log_file);
     ws_log_tick(rt->logger, 0, 1);
     ws_log_destroy(rt->logger);
     ws_wcp_destroy(rt->wcp);
@@ -2214,6 +2201,7 @@ static void runtime_destroy(Runtime *rt) {
     rt->buffers = NULL;
     for (size_t i = 0; i < rt->admin_module_count; ++i) free(rt->admin_modules[i]);
     free(rt->admin_modules); rt->admin_modules = NULL; rt->admin_module_count = 0;
+    ws_debug_signal_destroy(rt->debug_signal); rt->debug_signal = NULL;
 }
 
 #ifndef WS_RUNTIME_TESTING
@@ -2242,6 +2230,18 @@ int ws_runtime_run_options(const char *configuration_path, unsigned long long ma
     if (!rt.shared || !rt.configuration || !rt.logger || !control) {
         ws_fault_write("OUT_OF_MEMORY\n", sizeof "OUT_OF_MEMORY\n" - 1);
         outcome = 1; goto cleanup;
+    }
+    if (!rt.options.disable_signal_debug) {
+        char signal_error[128];
+        if (!getcwd(rt.run_directory, sizeof rt.run_directory)) {
+            signal_debug_error(&rt, "install", "DEBUG_SIGNAL_CWD", NULL, 0);
+            outcome = 2; goto cleanup;
+        }
+        rt.debug_signal = ws_debug_signal_create(rt.options.debug_signal, signal_error, sizeof signal_error);
+        if (!rt.debug_signal) {
+            signal_debug_error(&rt, "install", signal_error, NULL, 0);
+            outcome = 2; goto cleanup;
+        }
     }
     if (rt.options.admin_socket) {
         char error[256];

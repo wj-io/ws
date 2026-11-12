@@ -90,7 +90,7 @@ ws> help help
 | `memory [INSTANCE]` | Lua 堆、ByteBuf 保守计费和网络资源 |
 | `cpu [INTERVAL_MS]` | 默认 1000 ms，1..10000；挂起当前会话任务后比较快照 |
 | `stats on\|off\|status` | 显式控制附加统计 |
-| `log status\|config\|reload\|file_status\|flush\|reset` | 复用原生日志管理协议 |
+| `log status\|config\|reload\|config_status\|flush\|reset` | 复用原生日志管理协议 |
 | `log configure FILE.yaml\|FILE.yml\|FILE.ini` | 通过 `ws.conf` 只读解析最多 64 KiB 的配置数据，克隆后关闭句柄，再提交日志完整配置验证 |
 | `log level LEVEL [NAME]` | 设置总等级，或指定日志名等级 |
 | `log enable on\|off [NAME]` | 设置总开关，或指定日志名开关 |
@@ -127,3 +127,13 @@ ws> exec room#7
 `execfile` 保留给需要已有文件的用法；直接执行与文件执行均在指定目标 VM 中进行，不会把终端的管理权限转交给目标。
 
 完整 API 参数及错误约定见离线入口 `docs/api/index.html`。公开参数类型为 SDK 的 `WsTelnetDebugOptions`；本目录 `types.wd` 仅供该 module 内部编译，不作为可值导入的类库发布。
+
+## 运行中信号开启
+
+更新后的服务默认接收 SIGUSR1；在初始 cwd 的 `debug.conf` 中通过 `[debug] module=telnet_debug` 或 `module=http_debug` 选择本模块，并在对应 `[telnet_debug]` / `[http_debug]` 配置段设置参数。文件缺失时选择 Telnet；READY 实例重复触发不重新初始化，关闭后可再触发。`--debug-signal USR2` 改选信号，`--no-signal-debug` 完全关闭。配置接受遵循全局缓存规则，后续错误不撤销已接受段；信号到达不表示加载完成。入口关闭/旧版本进程收到用户信号可能退出。完整配置、失败与调度边界见 [信号调试 API](../../docs/api/index.html#signal-debug-startup)。
+
+业务模块通过 `ws.debug.register` 注册工具，使用 `tools [INSTANCE]` 查询，
+`tool INSTANCE TOOL COMMAND [--key VALUE] [--confirm]` 执行。与Web共用同一份业务回调。
+上下键切换当前连接历史，支持恢复输入草稿；最多100条/64KiB，不保存auth或exec源码，
+`history clear` 清空，断开释放。支持Telnet ECHO/SGA协商；客户端需支持字符模式才能即时操作方向键。
+完整示例见 `examples/debug_tools/README.md`。

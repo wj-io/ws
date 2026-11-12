@@ -159,34 +159,10 @@ static int runtime_profile_finish(void *context, lua_State *L, const char *stop_
     return 1;
 }
 
-static int runtime_log_control(void *context, lua_State *L, int request) {
-    Runtime *rt = context;
-    lua_getfield(L, request, "op");
-    const char *op = luaL_checkstring(L, -1);
-    if (!strcmp(op, "reload") || !strcmp(op, "file_status")) {
-        if (!strcmp(op, "reload")) {
-            char error[1024];
-            if (!ws_log_file_reload(rt->log_file, error, sizeof error)) return luaL_error(L, "%s", error);
-        }
-        lua_newtable(L);
-        lua_pushboolean(L, 1); lua_setfield(L, -2, "ok");
-        ws_log_file_push_state(L, rt->log_file); lua_setfield(L, -2, "result");
-        return 1;
-    }
-    lua_pop(L, 1);
-    return ws_log_control(L, rt->logger, request);
-}
-
 static void runtime_monitor_poll(Runtime *rt) {
     observed_runtime = rt;
     ws_log_tick(rt->logger, 0, 0);
-    char error[1024]; uint64_t now = clock_ms();
-    if (ws_log_file_tick(rt->log_file, now, error, sizeof error) < 0 && now >= rt->log_error_at) {
-        char message[1200]; int size = snprintf(message, sizeof message, "[ws.log.reload] %s\n", error);
-        ws_fault_write(message, size > 0 ? (size_t)size : 0);
-        rt->log_error_at = deadline_after(now, 10000);
-    }
-    if (rt->monitor) ws_monitor_poll_control(rt->monitor, rt, runtime_profile_start, runtime_profile_finish, runtime_log_control);
+    if (rt->monitor) ws_monitor_poll(rt->monitor, rt, runtime_profile_start, runtime_profile_finish);
 }
 
 static int coroutine_observed_create(lua_State *L) {

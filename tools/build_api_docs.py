@@ -29,12 +29,12 @@ GROUPS = OrderedDict((
     ("runtime", {
         "title": "运行时、装载与管理",
         "hint": "进程入口、启动配置、module 运行框架、管理入口与源码来源。",
-        "systems": ("runtime", "runtime_controls", "module", "loader_provenance", "admin", "admin_log"),
+        "systems": ("runtime", "runtime_controls", "module", "loader_provenance", "admin"),
     }),
     ("libs", {
         "title": "基础类库（VM 内 require）",
         "hint": "在调用者自己的 VM 中直接执行；不创建独立实例、MQ 或监督生命周期。",
-        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp", "mysql", "redis"),
+        "systems": ("conf", "json", "shared", "log", "bytebuf", "net", "http", "wcp", "debug", "mysql", "redis"),
     }),
     ("modules", {
         "title": "系统 module（module.load 具名实例）",
@@ -147,6 +147,8 @@ def check_coverage(documents: list[dict]) -> set[Path]:
     logger = (ROOT / "src/log/log.c").read_text() + "\n" + (ROOT / "src/log/log_controls.inc").read_text()
     expected = {"module." + n for n in registered_names(runtime, "methods")}
     expected.update("log." + n for n in registered_names(logger, "methods"))
+    debug = (ROOT / "src/diagnostics/debug_tools.inc").read_text()
+    expected.update("debug." + n for n in registered_names(debug, "debug_methods"))
     network = (ROOT / "src/net/runtime_adapter.inc").read_text()
     expected.update("net." + n for n in registered_names(network, "net_methods"))
     wcp = (ROOT / "src/wcp/runtime_adapter.inc").read_text()

@@ -13,8 +13,11 @@ typedef struct WsRuntimeOptions {
     const char *admin_socket;
     const char *debug_connect;
     int debug_wait;
-    const char *log_config;
-    unsigned log_watch_ms;
+    /* Server-only signal activation, enabled unless explicitly disabled.
+     * debug_signal is zero/SIGUSR1 or SIGUSR2. debug.conf is read from the
+     * initial cwd only after a signal, at an owner-thread scheduler boundary. */
+    int disable_signal_debug;
+    int debug_signal;
     WsRuntimeAllocator allocator;
     void *allocator_context;
     /* Built-in system modules requested at startup. Names and array are

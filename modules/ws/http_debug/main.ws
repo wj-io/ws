@@ -1,3 +1,4 @@
+local tools = require("ws.debug")
 local module = require("ws.module")
 local admin = require("ws.admin")
 local log = require("ws.log")
@@ -35,7 +36,7 @@ local observed_failures: {string: ObservedFailure} = {}
 local observed_count: integer
 local known_routes: {string:boolean} = {
    ["/"]=true,["/app.js"]=true,["/app.css"]=true,["/licenses.txt"]=true,
-   ["/api/v1/meta"]=true,["/api/v1/state"]=true,["/api/v1/capabilities"]=true,
+   ["/api/v1/tools"]=true,["/api/v1/tools/call"]=true,["/api/v1/meta"]=true,["/api/v1/state"]=true,["/api/v1/capabilities"]=true,
    ["/api/v1/stats"]=true,["/api/v1/cpu"]=true,["/api/v1/log"]=true,
    ["/api/v1/log/configure-file"]=true,["/api/v1/exec"]=true,["/api/v1/exec-file"]=true,
    ["/api/v1/modules/load"]=true,["/api/v1/modules/start"]=true,
@@ -62,7 +63,7 @@ local function safe_incarnation(value: any): integer | nil
 end
 
 local function identify_target(context: FailureContext, body: {string:any})
-   if context.route == "/api/v1/exec" or context.route == "/api/v1/exec-file" or context.route == "/api/v1/hot-update" then
+   if context.route == "/api/v1/exec" or context.route == "/api/v1/exec-file" or context.route == "/api/v1/hot-update" or context.route == "/api/v1/tools/call" then
       context.target=safe_target(body.instance)
       context.expected_incarnation=safe_incarnation(body.expected_incarnation)
    elseif context.route:sub(1,16) == "/api/v1/modules/" then
@@ -252,7 +253,7 @@ end
 local function query_op(query: string): string
    if query == "" then return "status" end
    local op = query:match("^op=([a-z_]+)$")
-   if not op or not ({status=true,get_config=true,list_mutes=true,file_status=true} as {string:boolean})[op] then error("invalid log query") end
+   if not op or not ({status=true,get_config=true,list_mutes=true,config_status=true} as {string:boolean})[op] then error("invalid log query") end
    return op
 end
 
@@ -320,7 +321,21 @@ local function cpu_sample(body: {string:any}): table
 end
 
 local function execute(path: string, body: {string:any}): any
-   if path == "/api/v1/stats" then
+   if path == "/api/v1/tools/call" then
+      local target=text(body.instance,"instance",127)
+      local budget=exec_options(body.options,body.expected_incarnation) as {string:any}
+      budget.echo_print=false
+      if body.expected_incarnation == nil then error("DEBUG_EXPECTED_INCARNATION_REQUIRED") end
+      if body.confirmed ~= nil and type(body.confirmed) ~= "boolean" then error("DEBUG_CONFIRM_REQUIRED") end
+      budget.confirmed=body.confirmed == true
+      if type(body.args) ~= "table" or body.args == json.null or json.is_array(body.args) then error("DEBUG_ARGUMENT_TYPE") end
+      local result=tools.call(target,text(body.tool,"tool",64),text(body.command,"command",64),body.args as table,budget)
+      if not result.ok then
+         -- Business exceptions can contain secrets; HTTP exposes a fixed safe summary.
+         error("DEBUG_EXECUTION_FAILED: operation failed or result is uncertain; inspect business state before retry")
+      end
+      return {data=result.data,incarnation=result.incarnation}
+   elseif path == "/api/v1/stats" then
       local enabled = body.enabled
       if not (enabled is boolean) then error("enabled must be boolean") end
       admin.set_stats(body.enabled as boolean)
@@ -401,6 +416,27 @@ local function handle(req: P.Request, context: FailureContext): P.Response
       if req.path == "/api/v1/state" then return success(context,{version=admin.runtime_info().ws_version,stats=admin.stats_status(),
          modules=json.array(limited_modules()),capabilities=capabilities(),server={host=options.host,port=bound_port,module_name=module.self(),debug_module_name=module.self()}})
       elseif req.path == "/api/v1/capabilities" then return success(context,capabilities())
+      elseif req.path == "/api/v1/tools" then
+         local providers=tools.list()
+         for _, raw in ipairs(providers) do
+            local provider=raw as {string:any}
+            local definitions=provider.tools as {table}
+            provider.tools=json.array(definitions)
+            for _, value in ipairs(definitions) do
+               local definition=value as {string:any}
+               local commands=definition.commands as {table}
+               definition.commands=json.array(commands)
+               for _, entry in ipairs(commands) do
+                  local command=entry as {string:any}
+                  command.params=json.array(command.params as {table})
+               end
+               if type(definition.page) == "table" then
+                  local page=definition.page as {string:any}
+                  page.sections=json.array(page.sections as {table})
+               end
+            end
+         end
+         return success(context,{providers=json.array(providers)})
       elseif req.path == "/api/v1/log" then return success(context,admin.log({op=query_op(req.query)})) end
       return failure(context,404,"NOT_FOUND","接口不存在。")
    end
@@ -414,6 +450,9 @@ local function handle(req: P.Request, context: FailureContext): P.Response
       local message=tostring(result):sub(1,2048)
       for _, code in ipairs({"ADMIN_INSTANCE_CHANGED","NO_INSTANCE","MODULE_NOT_READY","INSTANCE_ACTION_BUSY","RESTART_BUSY","RESTART_PENDING","MODULE_BUSY"}) do
          if message:find(code,1,true) then return failure(context,409,code,message,false) end
+      end
+      if req.path == "/api/v1/tools/call" then
+         return failure(context,400,"DEBUG_EXECUTION_FAILED","业务工具执行失败或结果不确定，请先查询业务状态再决定是否重试。",true)
       end
       local timed_out=message:find("TIMEOUT",1,true) ~= nil
       return failure(context,timed_out and 504 or 400,timed_out and "OPERATION_RESULT_UNKNOWN" or "OPERATION_FAILED",message,true)

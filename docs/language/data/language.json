@@ -588,7 +588,7 @@
       "description": [
         "目录最近的 package.wd 声明所有者：return {module=\"name\"} 表示 module 私有包；return {public=true} 表示公共代码。元数据只按受限字面量语法解析，不执行 Lua。",
         "静态 require 可以引用本 module 的代码和 public 包，其他私有 module 必须通过 ws.module.call/send 交互。公共包也不能反向引用某个私有 module。",
-        "模块名直接映射捕获的相对路径，只接受字面量模块名。缺失依赖、多路径歧义、动态 require、require 别名及字符串拼接导入都在编译期失败。运行时加载器仍验证实际加载者和目录归属。"
+        "模块名直接映射捕获的相对路径，只接受字面量模块名。缺失依赖、多路径歧义、动态 require、require 别名及字符串拼接导入都在编译期失败。进入 WS 回退加载器时仍验证实际加载者和目录归属；原生 Lua 路径不在该规则范围内。"
       ],
       "examples": [
         {
@@ -618,22 +618,22 @@
       "title": "业务 VM 环境与编译期能力范围",
       "section": "框架规则",
       "status": "implemented",
-      "summary": "编译器移除业务运行时没有开放的标准库全局，提前发现不受支持的调用。",
+      "summary": "业务 VM 开放 Lua 标准库；WS 静态导入与原生 Lua 动态装载分别遵循各自规则。",
       "description": [
-        "业务类型环境不提供 io、os、package、debug、load、loadfile、dofile、_G、_ENV 和 string.dump。通过框架提供的受控配置、日志与模块接口访问对应能力。",
-        "Teal 编译期宏、macroexp、反引号模板和宏调用均禁用，以免编译候选代码时执行业务代码。编译器不安装 Teal 的运行时 require loader。",
-        "这些规则只缩小静态环境，不是单独的安全沙箱证明。生产运行时依然必须隐藏能力、管理原生 API 并限制加载路径。"
+        "业务及管理执行的类型环境保留 io、os、package、debug、load、loadfile、dofile、_G 和 string.dump 的内核标准声明。业务 VM 不再屏蔽这些标准能力；文件、进程、动态库与 hook 操作由调用方负责，原生阻塞调用不会自动 yield。",
+        "业务全局 require 保留 Lua 原生实现，依次使用 package.loaded 和可修改的 package.searchers（包括 preload、Lua 文件与 C 动态库）；原生搜索未命中时，最后的 WS searcher 提供 ws.*、登记类库和已捕获项目代码。原生路径可绕过 WS 的来源、归属、测试后缀与不可变版本捕获，不自动获得 WS 编译、源码映射或重启身份。",
+        "WS 源码的静态 require 仍需字面量并通过依赖图、声明和 module/public 检查，编译时不执行原生加载器。Teal 宏继续禁用。run/gen 工具 profile 保留各自既有的能力范围。"
       ],
       "examples": [
         {
-          "title": "业务代码不能直接读宿主文件",
+          "title": "检查标准库调用（仅编译，不读写文件）",
           "language": "ws",
-          "code": "local file = io.open(\"config.yaml\", \"r\")\nprint(file)",
-          "expect": "error"
+          "code": "local file = io.open(\"config.yaml\", \"r\")\nif file then file:close() end\nprint(os.time())\nlocal chunk = load(\"return 42\")\nprint(chunk)",
+          "expect": "pass"
         }
       ],
       "notes": [
-        "启动配置等受信任控制面不等于业务 VM；不能将其能力直接当作业务 .ws 环境。"
+        "标准库资源按 Lua 规则释放，例如 io.open 成功后的文件由调用方 close；原生 require 使用本 VM 的 package.loaded 缓存，首次加载可额外返回 loader data。原生失败保留 Lua 的异常或 nil,error 语义，不由 WS 自动改写或记录每次失败。debug 可改 hook，os.exit 可退出进程；开放环境不是安全沙箱，也不保证原生能力遵守框架预算。"
       ],
       "sources": []
     },
@@ -703,7 +703,10 @@
         "同名段按最近成功文件整段优先，不逐字段拼接；同源新代删除段后回退其它文件保留段。close/GC/发布module stop或restart不撤销缓存。源已被其它handle更新时旧File.reload先报CONF_SOURCE_STALE，即使字节相同；no-op reload不重新发布/提升版本，force成功才重提。普通解析、校验、CAS和提交前准备失败保留File/obj/cache/shared CAS全部旧值。",
         "File.status.source_version和global_version表示该句柄最后接受的源代及全局提交序号，无registry为nil；原version与reload第二返回值仍是shared DataVersion。业务File接受后可直接watch，无需显式shared.publish；NULLregistry兼容内部工厂继续旧前提。",
         "原数据由Runtime registry及每来源稳定有预算Lua控制状态持有，不复制全文件到每个VM、不跨VM共享业务table指针；只对defaults/result做有限codec传输。缓存128来源/每源1024段、每源64MiB/总256MiB，wire16MiB+100000节点/48层，control每操作20000000指令/1000ms；原4MiB/100000节点/32层配置限制仍适用。",
-        "根conf_files plain稠密数组最多128项，先于CLI重复--conf（最多128项）逐文件接受，发生在任何module VM前；相对CONFIG实际目录，无CONFIG时cwd，失败终止启动，不自动watch。普通文件接受是用户选择的ambient配置写作用域，所有module可读取包括token等字段，不声称秘密隔离。"
+        "根conf_files plain稠密数组最多128项，先于CLI重复--conf（最多128项）逐文件接受，发生在任何module VM前；相对CONFIG实际目录，无CONFIG时cwd，失败终止启动，不自动watch。普通文件接受是用户选择的ambient配置写作用域，所有module可读取包括token等字段，不声称秘密隔离。",
+        "启动统一预载 conf_files/--conf 后，日志组件先用 conf.load_section(\"log\", {}) 读取已接受的日志段，再初始化其它运行时内容和 module。YAML 顶层 log / INI [log] 的字段按日志 API 校验，缺段用默认，非法日志配置终止启动。已移除 runtime.logging 和 --log-config/--log-watch-ms；日志不自行读文件或监听，缓存更新须通过管理显式 reload 才应用到日志基线。",
+        "日志 [log].output 可指定 type=\"file\" 和 filename，自动创建缺失父目录；interval=day/hour 按本地日历切换，max_bytes 控制分卷字节阈值，max_files 限归档数量，max_age_days（0..36500，默认0）按归档mtime限制保留天数。记录不拆分，单条超过阈值可独占超限卷；清理由实际写入触发，只处理当前文件的数字归档族。",
+        "日志 console={enabled=true,stream=\"stderr\"} 是独立附加终端配置，可与 output.type=\"file\" 同时使用；默认 disabled 保持原路由行为。它按 enabled/stream 部分 overlay，共享过滤和单次渲染；双写任一失败可能已有另一目标写入，返回错误不表示两个目标都未写入。"
       ],
       "examples": [
         {
@@ -1422,6 +1425,67 @@
       "sources": [
         "../../examples/wcp/README.md",
         "../../clib/wsio/src/wcp/ORIGIN.json"
+      ]
+    },
+    {
+      "id": "framework-signal-debug",
+      "title": "运行中通过信号按需开启调试",
+      "section": "框架规则",
+      "status": "implemented",
+      "summary": "服务默认接收 SIGUSR1，在 VM 外调度边界按 debug.conf 选择内置调试 module。",
+      "description": [
+        "服务进程默认开启，信号默认 SIGUSR1；可用 --debug-signal USR2 改选，仅接受 USR1/SIGUSR1、USR2/SIGUSR2。--no-signal-debug 优先关闭整个入口，保留原信号处置；关闭后不要把相应信号当成调试请求。",
+        "处理器只写一个 无锁原子标记，不执行 Lua、不分配内存、不读文件、不写日志。重复通知合并；Runtime 在 owner 调度器每轮的 VM 外边界消费标记并加载真实系统 catalog 的固定 debug module。现有正常调度空闲等待最多10毫秒，不新建后台线程、socket 或常驻 debug module，也不安装额外 COUNT hook。纯 Lua 长循环不 yield、不可返回 C 调用、同步配置/源码准备期间均可能延迟处理，不承诺抢占。",
+        "读取进程启动时 cwd 下的 debug.conf，路径不随 CONFIG 所在目录或后续宿主 chdir 改变。仅文件真正不存在时选择 telnet_debug；文件不可读、类型不为普通文件（可解析到普通文件的符号链接沿 ws.conf 规则）、超过64KiB、解析/校验失败均拒绝本次请求，不静默回退、不终止原业务。文件内容为 INI 数据，绝不作为源码执行。",
+        "[debug] 的唯一字段 module 可为 telnet_debug/ws.telnet_debug 或 http_debug/ws.http_debug；省略模块选择时为 telnet_debug。允许缺少 [debug]，此时也使用默认选择。拒绝业务 module、http_server、源码根、脚本或任意库装载参数，不能借本入口改变系统可信来源与管理权限。",
+        "存在的 debug.conf 通过 ws.conf.open(section=\"debug\",defaults={module=\"telnet_debug\"},max_bytes=65536,validate=固定选择校验) 接受并关闭，所有命名段按统一缓存规则保留。对应 [telnet_debug]/[http_debug] 在其 init 中覆盖默认/原加载参数；原生传入空 args，监听、Host/Origin/token、未知字段和类型/范围检查继续由真实模块执行。控制 Lua 堆32MiB，配置阶段20000000指令/1000ms；临时控制状态及其转移资源在完整关闭后释放。",
+        "无 debug.conf 时默认选择 Telnet，其内置默认127.0.0.1:32323；如已接受全局 [telnet_debug] 段，仍按原模块规则覆盖默认。读取缺失文件不会删除此前已接受的配置源；删除磁盘文件不撤销缓存，不声称重置整个进程配置。",
+        "READY/STARTING/LOADING 或 restart_pending 的同一实例不重复初始化；新信号会再检查当前文件选择，但 READY listener/token 不在线变更。已关闭/失败的实例通过既有异步 module.restart 路径重新启动，保留其最初参数并读取最新缓存；QUIESCING/closing 拒绝本次请求。改选另一类 debug 时不会自动停止已运行的另一类。配置源接受与实例准备/新初始化不是跨模块事务，后续失败不撤销已接受配置。"
+      ],
+      "examples": [
+        {
+          "title": "启动、触发和显式关闭",
+          "language": "sh",
+          "code": "ws runtime.ws &\nservice_pid=$!\nkill -USR1 \"$service_pid\"\n# 使用USR2：ws --debug-signal USR2 runtime.ws\n# 完全关闭：ws --no-signal-debug runtime.ws"
+        },
+        {
+          "title": "初始 cwd/debug.conf",
+          "language": "ini",
+          "code": "[debug]\nmodule=http_debug\n\n[http_debug]\nhost=127.0.0.1\nport=32324\nmax_clients=32\ntoken=\"debug-session-token-123456\"\n"
+        }
+      ],
+      "notes": [
+        "默认不启动调试监听、不自动开启CPU/内存或profiler采集；功能本身不延长已经没有任务/等待的进程寿命。调试 module 加载后的 accept 等待按正常框架语义保持服务。",
+        "信号处理器在 Runtime 退出时恢复；未开启入口的进程或旧二进制收到 SIGUSR1 可能直接退出，不能把 kill 当成可探测能力的无害命令。无需重启现有业务 VM，也不会替换业务代码或承诺完整热更新。"
+      ],
+      "sources": []
+    },
+    {
+      "id": "framework-debug-tools",
+      "title": "统一业务调试工具",
+      "section": "框架与 module",
+      "status": "implemented",
+      "summary": "ws.debug注册一份业务回调，由Telnet和Web共用。",
+      "description": [
+        "业务VM内require(\"ws.debug\")，register注册本VM闭包、参数schema及可选声明式页面；不要求调试服务存在，不授予管理权限。两端通过管理权限查询快照，带精确incarnation提交原生预算任务，回调仍在业务VM执行，可yield。",
+        "页面支持指标卡、表格、表单和JSON；不执行业务提供的网页脚本。自定义HTML/JS资源包尚未实现。",
+        "VM关闭撤销注册，重启重新登记；超时不证明撤销副作用，不自动重试。Telnet上下键历史仅当前连接、最多100条/64KiB，认证和exec源码不保存。"
+      ],
+      "examples": [
+        {
+          "title": "注册示例；在module init中调用",
+          "language": "ws",
+          "expect": "pass",
+          "code": "local tools=require(\"ws.debug\")\nlocal function stats(args: table): table\n   return {entries=12}\nend\nreturn {init=function()\n   tools.register({name=\"cache\",commands={{name=\"stats\",handler=stats}}})\nend}"
+        }
+      ],
+      "notes": [
+        "完整运行示例和构建命令见examples/debug_tools/README.md；API字段和预算见API手册ws.debug。"
+      ],
+      "sources": [
+        "../../src/diagnostics/debug_tools.inc",
+        "../../src/diagnostics/debug_tools.lua",
+        "../../examples/debug_tools/README.md"
       ]
     }
   ]

@@ -63,6 +63,12 @@ void ws_loader_set_library(WsLoader *loader, WsNativeRequire resolver,
                            WsLibraryContains contains,
                            WsLibrarySourceLookup source_lookup,
                            WsLibraryCaller is_caller, void *context);
+/* Install the per-VM captured loader. Service VMs with package.searchers keep
+ * native require and append a WS fallback searcher (idempotent per state).
+ * Native loaded/preload/filesystem/C searchers retain Lua semantics and are
+ * outside WS capture/ownership policy. Tool VMs or states without package use
+ * the controlled require directly. Stack-neutral; may raise Lua allocation
+ * errors and must run in a protected boundary. Loader must outlive the VM. */
 void ws_loader_install(lua_State *L, WsLoader *loader);
 
 /* Success pushes exactly one entry export. Failure pushes an error string.

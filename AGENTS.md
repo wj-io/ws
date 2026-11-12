@@ -21,6 +21,12 @@
 - 新增一种 API 注册方式或新的公开头文件/实验模块时，同步扩展生成器的覆盖识别规则。自动检查不能证明所有语义描述正确，仍须对照实现核对参数、默认值、返回字段和错误路径。
 - Lua API 同时维护 `tools/lua_api_types.json` 的编辑器类型映射，运行 `make stubs check-stubs`；`stubs/` 为生成的声明库，不加入生产源码搜索路径。新增日志注册表等 `.inc` 文件也应纳入导出覆盖检查。
 
+## 日志文件输出
+
+- `console={enabled,stream}` 为全进程独立附加终端，默认 false/stderr，与 output/具名 output 主路由并行。统一过滤和一次渲染，去重相同 stdout/stderr；一端失败仍尝试另一端，普通记录不重试，部分成功返回 nil,error。汇总按目标保存已送达计数，重试不得向成功目标重发旧计数；emitted/summaries按全部目标成功的逻辑记录/批次统计。
+
+- `[log].output` 与 `log.set_output/configure` 使用同一文件输出规则。`filename` 相对进程 cwd，缺失父目录递归创建并遵守 umask；候选字段校验不得创建目录。`interval=day/hour` 在新本地日历周期首条写入前滚动，`max_bytes` 写入前分卷，单条记录不拆分。数字归档族由该输出独占；`max_files` 限数量，`max_age_days`（默认0关闭、最大36500）按mtime/86400秒限年龄，任一超限即清理；年龄清理由实际写入/滚动触发，不另启线程或保持进程存活。配置失败保留旧日志设置，目录创建及已发生的归档移动/删除不承诺回滚。
+
 ## 错误与失败必须记录日志
 
 - 框架及所有 C/WS module 开发中，实际错误或操作失败必须在负责该操作的边界写入框架 ERROR 日志；抛异常、`pcall/xpcall` 捕获后恢复、`false,error` / `nil,error` 返回、初始化失败、后台任务及异步接纳后的最终失败均须覆盖。向调用方返回错误、保存状态字段、在终端打印或弹出页面提示，不能替代错误日志；记录后仍保留原错误返回、异常、清理与生命周期语义。
@@ -32,6 +38,7 @@
 ## WS 语言与工具链
 
 - 已确认架构方向：业务语言、工具和发布契约统一使用 WS，并保留受框架规则约束的 Lua 兼容入口；Lua 是内部执行内核，运行时由本项目维护。以 `docs/design/ws_language_design.md` 的“已确认的架构方向”为准，明确区分目标与当前能力；隐藏 Lua 不要求取消显式检查/构建。源码映射及未来热更新按原始WS身份与精确版本建立，不用重命名生成文件或重跑初始化冒充完整实现。
+- 业务 module VM 开放 Lua 标准库（io/os/package/debug/load/loadfile/dofile/string.dump），原生 require 保留 package.loaded/preload、可修改 searchers、文件及 C 动态库装载语义，WS searcher 仅作原生搜索未命中的回退。原生 Lua 装载和缓存由调用方负责，框架不限制或承诺其来源、测试隔离、版本捕获、预算及失败日志；WS 静态导入和进入 WS 加载器的检查仍保留，不能把这些检查描述为覆盖原生 Lua。run/gen 工具与启动配置 profile 保留各自独立契约。
 - WS 源码使用 `.ws`，类型声明使用 `.wd`；编译输出 Lua，由同一个 `ws` 的 `check` / `build` 子命令提供。编译器及自维护核心放在 `src/compiler/`、`src/compiler/core/`，私有命名空间为 `ws.compiler.core.*`。核心从 Teal 正式fork，来源及原始文件哈希记录在 `core/ORIGIN.json`，保留 `core/LICENSE`；Lua文件是当前可直接维护的源码，不依赖外部Teal、tl或vendor/teal。核心改动需进入构建身份并运行相应回归，不以恢复旧vendor作为回退。
 - `.wd` 只提供编译期接口/类型，不会让 C 库自动可用。原生库仍需真实绑定实现和受控注册/装载；旧声明后缀 `.d.ws` 明确报错，避免按 `.ws` 实现执行。变更时同步 SDK 生成器、模块解析、测试隔离、插件索引和文档，不保留两套声明。
 - 当前VM内的外部类库通过`lualib/**/library.json`显式注册，和`modules/c`、`modules/ws`中具有MQ身份的具名module分开。C使用当前内核的标准`luaopen_*`入口并静态链接，WS经内部工具检查/编译后嵌入，Lua兼容源码直接嵌入；不得依赖旧ws二进制自举，不得靠项目.wd伪造运行时实现。运行时、编译器、SDK和VSIX必须使用同一catalog；新增/修改/删除扩展同步生成声明、索引、文档并运行`make test-lualib`。只清理生成器已登记拥有的旧声明，不删除未知用户文件。检查和构建不得执行扩展入口；运行时初始化、profile、VM缓存和来源权限由宿主继续检查。
@@ -42,10 +49,12 @@
 - VSCode统一WS Language扩展在`extensions/ws-language/`，一个VSIX同时提供语言工具与type=`ws`的launch/attach调试；旧Lua调试VSIX保留兼容。`make vscode-extension`打包，`make test-ide`验证协议；保持launch子进程所有权与外部attach分离行为明确。运行时仍保留权限、容量、序列化和生命周期检查。
 - `ws.telnet_debug`是按需启动的内置系统管理module，支持`module.load("ws.telnet_debug")`及`ws --mod telnet_debug [CONFIG.ws]`，无参数/配置段覆盖时默认监听`127.0.0.1:32323`；真实内置来源自动获得`ws.admin`，不得要求用户重复设置`admin_modules`。该配置仍可授权自定义管理实例；业务同名、package声明或搜索根覆盖不能冒充内置身份。`--mod`仅接受系统catalog名称，不将任意业务module自动授予管理权限。终端脚本示例优先直接单行/多行`exec`，不要求配置`admin_script_root`；可选`execfile`继续执行原有目录边界。统计开关默认关闭，不随终端加载自动开启。
 - 已实现来源格式为`ws-source-map-v1`，生成`.lua.wsmap`（WSMP1数据）绑定实际Lua SHA-256并封存原始WS字节、生成行表与绑定来源。未知行必须保持0；调试/日志等读取所属VM捕获版本，不用当前磁盘替换，也不按变量名前缀隐藏用户值。变更需同步编译器、loader、调试、采集和文档；行映射不等于完整列/表达式映射或活栈热更新。
-- examples业务源码与运行/测试配置统一`.ws`，目录声明统一`package.wd`（受限字面量元数据，不是一般类型声明）。业务先显式构建；生产与测试产物分离，`ws.tests.ws`可用source_root覆盖测试代。可信配置profile保留标准库/lax、宏禁、编译期不执行import；生产.test.ws/_test.lua与ws.test禁令覆盖loadfile/dofile/require及缓存/preload。
+- examples业务源码与运行/测试配置统一`.ws`，目录声明统一`package.wd`（受限字面量元数据，不是一般类型声明）。业务先显式构建；生产与测试产物分离，`ws.tests.ws`可用source_root覆盖测试代。可信配置profile保留标准库/lax、宏禁、编译期不执行import；可信启动配置的生产.test.ws/_test.lua与ws.test禁令覆盖其loadfile/dofile/require及缓存/preload；业务VM的原生Lua路径不受该限制。
 - 保留的API文档Lua片段标明兼容范围，不能未经逐项严格类型检查就改标签宣称全部WS通过；完整可运行WS示例维护在examples并运行其构建/执行检查。
 
 ## 全局配置分段
+
+- 启动必须先接受 `conf_files` / `--conf` 到Runtime全局缓存，随后日志组件通过 `conf.load_section("log", {})` 读取自己的配置，再初始化其它运行时内容与module。runtime不再支持 `logging`，移除 `--log-config/--log-watch-ms` 及独立日志文件监听；段缺失用默认，非法段启动失败。日志只在启动或管理显式reload时读取缓存，不自动跟随磁盘或缓存提交；管理 `config_status` 公开最近成功应用的段版本，不再提供 `file_status`。
 
 - Runtime业务`conf.load/open`和已提交`File:reload`必须将文件全部分段接受到Runtime全局缓存；`conf.parse`及NULL registry内部standalone/日志工厂保留纯解析/旧分段语义。INI未绑定段、有显式CONF的YAML未绑定mapping不混入原obj；YAML无CONF仍是原根映射，同时每个顶层mapping可按段读取。缓存保留schema-neutral INI原值和YAML标签/引号/null，变量在接受时冻结；ENV只用于展开，不是可读取段。
 - `conf.load_section(name,obj)`不读FS、不走MQ、不yield，用调用时obj默认值原地overlay，普通缺段/转换/配置预算失败保持obj；成功返回`true,nil,global_snapshot_version`，缺段/ENV返回`false,CONF_SECTION_NOT_FOUND`。只复制有限defaults/result到当前VM普通table，不建立live绑定，不共享业务Lua对象指针。所有module均可读取包括token的已接受段，这是用户明确选择的ambient配置写作用域，不声称秘密隔离。
@@ -54,6 +63,12 @@
 - 启动根`conf_files`和可重复CLI`--conf FILE`各最多128项，在任何module前按根列表后CLI列表顺序同步预载open/close，相对CONFIG实际目录，无CONFIG时cwd；失败终止启动，不自动watch。已全局接受的业务File可直接watch，NULLregistry兼容工厂仍要求shared writer。Telnet参数严格为默认 < load args < 全局`[telnet_debug]`，缺段沿前两层，非法值启动失败；只在init读取，监听/token不自动切，restart按最新cache和原args重新合并。文档/API/type映射与现有help均须保留并同步。
 
 - 配置原子提交/回滚仅在有界可信内部提交区间暂停GC和Lua hooks；读取、解析、转换、用户validate及候选准备仍按原预算执行。退出必须恢复原GC状态及精确hook倒计数，不能因反复提交重置预算。外部admin/script预算hook可能在整笔事务完成、hooks恢复后才报错，外层脚本报错或pcall失败不能证明没有配置副作用，不得将该情形文档化为无条件回滚。
+
+## 信号按需调试
+
+- 普通服务默认登记SIGUSR1，可用`--debug-signal USR2`改选，`--no-signal-debug`关闭；C options对应disable_signal_debug/debug_signal。进程唯一所有者，保留既有非默认处置（冲突拒启动），关闭恢复自己登记的处置与owner选中信号屏蔽位，不覆盖宿主后改的处置。关闭不把信号改成忽略。
+- 信号处理器只置无锁原子合并标记；初始cwd的debug.conf读取、解析和真实系统catalog加载仅在VM外scheduler边界完成。文件缺失选择telnet_debug，存在的INI上限64KiB，[debug].module仅允许telnet_debug/http_debug及ws.全名；错误不静默回退，不执行源码。通过统一conf接受全部分段；对应module仍按已有全局段合并/校验。READY/启动中/pending不重复初始化，关闭/失败复用源码restart；切换类型不自动停止旧模块。
+- 调试触发本身不延长空进程寿命、不安装额外COUNT hook、不自动开统计，长Lua/C无调度边界时可延迟。激活失败不计业务Runtime.errors；配置/接纳失败用ws.debug_signal安全ERROR（一秒最多一次，饱和计数），异步失败沿ws.module生命周期日志，不输出原始错误或token，日志失败用有界宿主兜底。配置接受与加载不构成跨层事务，删除文件不撤销缓存。
 
 ## HTTP 组件与 Web 调试后台
 
@@ -137,3 +152,10 @@
 - 默认重启缓存`project/.ws-restart/<definition>`只逐叶清理：必须有正规`.ws-build-root`且精确匹配真实project根；未知/错误marker、符号链接与未知内容保留。只在清过登记叶缓存后剪除最终为空的`.ws-restart`父目录。自定义`restart_sources.build_root`不被额外扫描删除，除非它本来位于标准ROOT/build生成树；不能把可信输出配置泛化成任意路径的删除授权。
 - 保留`language/sdk`、`stubs`、HTML/data/assets与所有源码，包括`ws gen`产出的业务源码和未跟踪的新扩展文件。清理不是`git clean`，不得将所有ignored/untracked文件视作可删产物，也不扫描删除任意用户`--out`、`--report-dir`或临时路径。
 - 不跟随符号链接删除目标；真实删除错误必须报告并非零退出，不能用`ignore_errors`伪装清理成功。清理语义变更同步README、API文档及对应回归。
+
+## 统一业务调试工具
+
+- `ws.debug.register/unregister` 在业务所属VM登记回调与参数/声明式页面，目录独立于调试监听；不自动启动服务、不授予管理权限。每VM16工具、每工具32命令/每命令16参数，元数据128KiB，参数wire64KiB、目录查询1MiB。回调不跨VM传递；目录与参数/结果为codec快照。
+- `ws.debug.list/call` 仅管理授权实例可用；call必须携带精确expected_incarnation并复用原生管理任务预算，不生成或执行拼接源码，不走业务dispatch。关闭VM自动撤销，重启重新注册；有副作用命令要求confirmed，超时不保证撤销副作用，不重试。错误日志只保留安全摘要与有界累计计数，日志失败有界宿主兜底。
+- Telnet通过tools/tool使用统一功能；Web业务工具页自动表单及metrics/table/form/json布局。自定义HTML/JS资源包未实现，不向主后台注入脚本。HTTP入口继续认证与Host/Origin/请求头检查，MQ不能冒充管理HTTP；页面绑定目录快照世代，实际失败进入持久错误对话框。
+- Telnet历史每连接100条/64KiB、不落盘、不保存auth与exec源码；上下键支持分包CSI/SS3、草稿恢复，history clear清理。字符模式通过ECHO/SGA协商，普通输出仍转义控制字符，固定编辑序列原样发送。注册、调用、关闭及永久OOM资源回收变更须维护对应端到端与故障注入验证。

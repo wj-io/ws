@@ -8,7 +8,8 @@
     "net": "WsNetApi",
     "bytebuf": "WsByteBufApi",
     "admin": "WsAdminApi",
-    "wcp": "WsWcpApi"
+    "wcp": "WsWcpApi",
+    "debug": "WsDebugApi"
   },
   "owners": {
     "SharedHandle": "WsSharedHandle",
@@ -100,7 +101,8 @@
         "filename": "string|nil",
         "max_bytes": "integer|nil",
         "interval": "string|nil",
-        "max_files": "integer|nil"
+        "max_files": "integer|nil",
+        "max_age_days": "integer|nil"
       },
       "entry": "log-set-output",
       "prefix": "options.",
@@ -258,7 +260,6 @@
         "shared": "table<string,WsSharedDefinition>|nil",
         "call_timeout_ms": "integer|nil",
         "max_instances": "integer|nil",
-        "logging": "WsRuntimeLoggingConfig|nil",
         "bytebuf": "WsByteBufLimits|nil",
         "network": "WsNetworkLimits|nil",
         "module_paths": "WsModulePaths|nil",
@@ -271,7 +272,6 @@
       "prefix": "",
       "rows": "params",
       "extra_entries": [
-        "logging-startup",
         "bytebuf-limits",
         "net-limits",
         "native-module-paths"
@@ -383,7 +383,8 @@
         "limits": "WsLogLimits|nil",
         "output": "WsLogOutput|nil",
         "names": "table<string,WsLogNameConfig>|nil",
-        "rate_limit": "WsLogRateLimit|nil"
+        "rate_limit": "WsLogRateLimit|nil",
+        "console": "WsLogConsoleConfig|nil"
       },
       "description": "日志配置补丁；配置更新原子提交，非法配置不改变旧配置。",
       "entry": "log-configure",
@@ -400,7 +401,8 @@
         "names": "table<string,WsLogNameConfig>",
         "rate_limit": "WsLogRateLimit",
         "config_version": "integer",
-        "runtime_overrides": "WsLogConfig"
+        "runtime_overrides": "WsLogConfig",
+        "console": "WsLogConsoleConfig"
       },
       "description": "当前合并后的日志配置和运行时覆盖。"
     },
@@ -446,14 +448,6 @@
       "entry": "log-list-mutes",
       "prefix": "mutes[i].",
       "rows": "returns"
-    },
-    "WsRuntimeLoggingConfig": {
-      "entry": "logging-startup",
-      "prefix": "logging.",
-      "fields": {
-        "config_file": "string",
-        "watch_ms": "integer|nil"
-      }
     },
     "WsByteBuf": {
       "description": "原生字节缓冲区；显式close或GC释放。",
@@ -740,6 +734,30 @@
         "srtt_ms": "integer",
         "cwnd_bytes": "integer"
       }
+    },
+    "WsLogConsoleConfig": {
+      "fields": {
+        "enabled": "boolean|nil",
+        "stream": "string|nil"
+      },
+      "entry": "log-configure",
+      "prefix": "config.console.",
+      "rows": "params",
+      "description": "独立附加终端输出；与主 output 路由并行，共享日志筛选和单次渲染。"
+    },
+    "WsDebugResult": {
+      "fields": {
+        "ok": "boolean",
+        "data": "any",
+        "error": "string|nil",
+        "incarnation": "integer",
+        "output": "string",
+        "values": "string[]",
+        "truncated": "boolean"
+      },
+      "entry": "debug-call",
+      "prefix": "result.",
+      "rows": "returns"
     }
   },
   "functions": {
@@ -3424,6 +3442,90 @@
         ]
       ],
       "documented_signature": "WcpSession:peer_address() -> address|nil, error"
+    },
+    "debug.register": {
+      "module": "debug",
+      "entry": "debug-register",
+      "params": [
+        [
+          "spec",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "accepted"
+        ]
+      ],
+      "documented_signature": "debug.register(spec) → true"
+    },
+    "debug.unregister": {
+      "module": "debug",
+      "entry": "debug-unregister",
+      "params": [
+        [
+          "name",
+          "string"
+        ]
+      ],
+      "returns": [
+        [
+          "boolean",
+          "removed"
+        ]
+      ],
+      "documented_signature": "debug.unregister(name) → removed"
+    },
+    "debug.list": {
+      "module": "debug",
+      "entry": "debug-list",
+      "params": [
+        [
+          "instance",
+          "string|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "table[]",
+          "providers"
+        ]
+      ],
+      "documented_signature": "debug.list(instance?) → providers"
+    },
+    "debug.call": {
+      "module": "debug",
+      "entry": "debug-call",
+      "params": [
+        [
+          "instance",
+          "string"
+        ],
+        [
+          "tool",
+          "string"
+        ],
+        [
+          "command",
+          "string"
+        ],
+        [
+          "args",
+          "table"
+        ],
+        [
+          "options",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "WsDebugResult",
+          "result"
+        ]
+      ],
+      "documented_signature": "debug.call(instance, tool, command, args, options) → result"
     }
   }
 }

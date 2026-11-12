@@ -538,7 +538,7 @@
     {
       "id": "cli-run",
       "name": "ws",
-      "signature": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
+      "signature": "ws [--mod SYSTEM_MODULE ...] [--conf FILE ...] [--debug-signal USR1|USR2] [--no-signal-debug] [--max-steps N] [CONFIG.ws|CONFIG.lua]",
       "category": "命令行",
       "summary": "运行单worker、多独立VM的框架进程，可按需启动内置系统module。",
       "description": [
@@ -552,7 +552,8 @@
         "无CONFIG时使用内存中的空业务定义和启动列表；配置基目录为调用cwd，不捕获cwd为业务源码根。日志配置等相对配置路径与默认execfile根据此定位，系统module单独捕获自己的真实构建代。",
         "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。",
         "CONFIG.conf_files先于CLI --conf预载，所有接受在module VM创建前完成；后接受的文件同名段整段优先。预载即注册open/close，不保留业务File或启动watch；需要持续更新时由业务File:reload/watch重新管理。",
-        "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。"
+        "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。",
+        "普通服务运行默认登记 SIGUSR1 的按需调试触发器；仅登记信号，不预加载 debug module、不创建调试端口或配置 watcher。可用 --debug-signal USR2 改选，或 --no-signal-debug 关闭。check/build/run/gen/test/bench/report 子命令不因此启用此服务信号入口。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -584,6 +585,20 @@
           "required": false,
           "default": "不追加预载文件",
           "description": "最多128个配置数据路径，在CONFIG.conf_files之后按CLI出现顺序接受至全局缓存，模块创建前完成。相对CONFIG真实目录；无CONFIG时cwd。扩展名选择YAML/INI，失败启动非零，不自动watch；仍需CONFIG或至少一个--mod。"
+        },
+        {
+          "name": "--debug-signal NAME",
+          "type": "string",
+          "required": false,
+          "default": "USR1",
+          "description": "选择服务进程的按需调试触发信号，仅 USR1/SIGUSR1 或 USR2/SIGUSR2；收到后在调度边界读取初始 cwd/debug.conf。详见信号调试入口。"
+        },
+        {
+          "name": "--no-signal-debug",
+          "type": "flag",
+          "required": false,
+          "default": "不指定：默认开启",
+          "description": "完全关闭本功能，不安装/占用信号处理器，也不因信号读取 debug.conf；原信号处置仍生效，默认 SIGUSR1/SIGUSR2 可能终止进程。"
         }
       ],
       "returns": [
@@ -722,7 +737,7 @@
       "summary": "查询 ws、Lua 基线、补丁和构建身份。",
       "description": [
         "与配置文件分开使用。版本信息区分运行时版本、LuaBase、PatchSetID（上游修复）、LocalPatchSetID（WS 本地修复）、PatchSummary、VMBuildID、VM_ABI、HostABI 和 CompilerABI。当前 ManagedVM=false，HotReload=experimental-model-only。",
-        "WS发布版本与编译器language_version、SDK/发布包ws_version及插件版本一致；LuaBase、core_version和ABI仍保留各自实际版本。"
+        "WS发布版本与编译器language_version、SDK/发布包ws_version及插件版本一致；LuaBase、core_version和ABI仍保留各自实际版本。文本版本输出展示WS自维护编译器核心，不再列出Teal来源版本或提交；来源追踪仍保留在编译器JSON元数据及core/ORIGIN.json中。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -774,7 +789,8 @@
         "module_paths提供C/WS目录module根；按需使用module.load等待READY。显式定义可native_library替代entry_script，动态库不是普通require共享函数。",
         "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。",
         "restart_sources按定义名显式授权重启时读取/编译原WS项目；缺省只刷新原source_root或目录module的catalog/current中最新已发布代。来源映射和产物manifest中的原始路径只用于显示/身份校验，不授予重新访问源码的权限。",
-        "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。"
+        "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。",
+        "统一预载 conf_files/--conf 成功后先初始化日志：从已接受的 [log] 段读取并验证基线，然后才初始化其它运行时配置和 module。runtime.logging 已移除且明确报错；日志文件和配置监听统一交由 ws.conf 管理，日志本身只在启动或显式管理 reload 时读取全局缓存。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1460,13 +1476,11 @@
     {
       "id": "loader-require",
       "name": "require",
-      "signature": "require(import_name) → export",
+      "signature": "require(import_name) → export[, loader_data]",
       "category": "源码加载",
-      "summary": "从封存源码集合或固定 runtime 库中装载可见脚本。",
+      "summary": "Lua 原生 require，附带提供框架 API 与捕获代码的 WS 回退搜索器。",
       "description": [
-        "框架替换全局 require，保留 ws.module、ws.shared、ws.log 与 ws.conf 固定入口。普通脚本先解析真实文件与生效 package.wd，再校验实际调用代码来源及当前 VM 归属，缓存命中也不跳过检查。",
-        "当前 loader 在实例创建时扫描整个源码根两遍并封存；运行期间首次 require 一个依赖，也只读取已捕获字节，不临时读取最新磁盘。没有普通源码热更换绑 API。",
-        "生产require在原生解析器和文件回退前拒绝ws.test；测试profile中也只允许测试调用者使用。*.test.ws对应*.test.lua，测试可以require \"helper.test\"，末尾.test作为文件角色保留，歧义仍拒绝。普通源码不能引用测试文件；生产还继续拒绝旧*_test.ws/*_test.lua。服务和测试加载器均拒绝*.gen.ws/*.gen.lua。请求/真实路径及缓存前均检查，软链接和缓存别名不能绕过。"
+        "保留 Lua 原生 require：先查询本 VM 的 package.loaded，再遍历可修改的 package.searchers；原生 preload、Lua 文件与 C 动态库搜索优先。全部原生搜索未命中后，由追加的 WS searcher 提供框架原生 API、登记类库和捕获源码。下列路径、归属及测试隔离检查只适用于 WS 回退路径。原生加载不受框架限制，也不自动编译 WS、记录失败日志或生成 WS 来源身份。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -1475,7 +1489,7 @@
           "name": "import_name",
           "type": "string",
           "required": true,
-          "description": "非空、不含 NUL 的导入名；使用点分隔路径，如 shared.money，不接受 /、反斜杠、冒号、空白或空路径段。候选为当前归属声明目录与 source_root 下的 name.lua/name/init.lua；不同真实文件同时命中会拒绝歧义，不读取业务可改的 package.path。 末尾.test保留为测试文件后缀，其他点仍表示目录；生成工具仅由ws gen显式执行。"
+          "description": "原生加载名遵循 Lua 及当前 package.searchers 的约定；WS 回退路径要求非空、不含 NUL 的点分隔导入名，候选来自归属目录和捕获根的 name.lua/name/init.lua，拒绝歧义及越界。"
         }
       ],
       "returns": [
@@ -1483,6 +1497,11 @@
           "name": "export",
           "type": "Lua value",
           "description": "脚本的第一个返回值，或固定 runtime API table；脚本无返回值或返回 nil 时缓存 true。同一 VM 内相同源码使用缓存。普通公共代码在各 VM 分别装载，不能借此共享状态。"
+        },
+        {
+          "name": "loader_data",
+          "type": "Lua value|nil",
+          "description": "Lua 原生 require 首次成功加载时可额外返回所选 searcher 的 loader data；WS searcher 为 :ws:。缓存命中通常只返回已缓存的 export。"
         }
       ],
       "errors": [
@@ -1524,7 +1543,7 @@
         },
         {
           "code": "TEST_MODE_REQUIRED",
-          "description": "生产请求ws.test，或测试profile中普通调用者请求该模块；原生或业务同名文件不能绕过。"
+          "description": "WS 回退路径中的生产 ws.test 请求或普通测试调用者请求被拒绝；原生搜索/缓存不受此规则约束。"
         },
         {
           "code": "GEN_SOURCE_FORBIDDEN",
@@ -1533,7 +1552,7 @@
       ],
       "notes": [
         "具体 loader 错误也会包含路径、声明解析、循环装载或 Lua 编译错误；加载时只能执行当前支持的受控文本代码，不支持二进制 chunk。",
-        "全局 package/debug/load/loadfile/dofile 和任意原生动态装载入口不向业务暴露。",
+        "业务 VM 开放 io/os/package/debug/load/loadfile/dofile/string.dump。require 使用原生 Lua 缓存与搜索器，原生搜索未命中才进入 WS 回退加载器；本功能的捕获、归属、文本及测试隔离规则只描述 WS 路径，原生 Lua 路径由调用方负责。原生操作不自动 yield，不保证框架预算、版本捕获或失败日志。",
         "封存集合创建期还可能因 SOURCE_CHANGED、SOURCE_LIMIT、SOURCE_OUTSIDE_ROOT、SOURCE_PATH_CYCLE、SOURCE_PATH_TOO_LONG 或 INVALID_PACKAGE_DECLARATION 失败；这些发生在创建实例/源码快照时，不是在运行期重新读盘。",
         "ws.conf 的应用配置是单独的 YAML/INI 数据文件，load/open/reload 会在运行阶段读取当前磁盘内容；这不改变业务 Lua 源码从封存集合加载的规则。",
         "测试文件仍可能被源码捕获读取，只有加载执行被禁止；源码根中存在它们不会单独导致捕获失败。此后缀规则不覆盖 tests.lua、test_foo.lua 等其他名称，也不分析普通 Lua 源码中的测试内容。"

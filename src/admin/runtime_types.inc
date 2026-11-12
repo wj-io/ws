@@ -16,6 +16,9 @@ typedef struct AdminJob {
     size_t capacity, used, output_length, values_count;
     size_t value_offsets[32], value_lengths[32];
     WsAdminCompiled compiled;
+    bool debug_tool;
+    char debug_name[65], debug_command[65];
+    WsPayload debug_args, debug_result;
 } AdminJob;
 
 /* Scope-local restoration state cannot be overwritten by a nested request.

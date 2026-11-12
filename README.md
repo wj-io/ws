@@ -204,7 +204,7 @@ WS日志上下文现可使用原WS相对文件/行，Lua兼容位置保持原样
 | 生命周期 | 启动、排空停止、运行中异步重启；保留实例编号与原启动参数；单例失败退避重建；共享数据保留，实例世代变化 |
 | 业务测试 | `ws test`、`ws.test`、私有 owner 单测、真实 RPC fixture、进程隔离、硬超时、断言/清理与基础泄漏检查 |
 | 性能与报告 | `ws bench`、可选离线 HTML/JSON、Lua 指令火焰图、函数耗时散点、运行 trace；报告与采集默认关闭 |
-| 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值，采集期间仍可通过 `ws log` 管理日志 |
+| 在线诊断 | 本机0600控制socket，`ws monitor` 限时采集与资源阈值 |
 | 编辑器与调试 | 独立EmmyLua/LuaLS声明；统一WS Language VSIX、launch/attach和多个ws独立会话，WS/Lua行断点、单步、只读变量和不可变原始源码 |
 | 异常边界 | 初始化/任务/关闭/OOM可恢复边界，有界上下文诊断；原生致命信号保留诊断后退出，交外部重启 |
 | 热更新模型 | 独立实验模型验证稳定引用、旧依赖、Cell 身份、多代迁移与实际 GC；见下文限制 |
@@ -261,10 +261,34 @@ C 扩展使用 [WS C SDK](src/native/ws_native.h)，不包含 Lua 头文件、�
 需要在当前VM直接调用的外部类库，放到 `lualib/<package>/` 并提供 `library.json`。
 标准 `luaopen_*` C binding 使用当前内核头文件；WS包装层在构建时检查后嵌入。
 例如 `local codec = require("example.native")`，随后直接调用 `codec.add(20, 22)`。
+
 每个VM分别初始化并缓存导出；没有MQ身份。默认允许server/test/run/gen，配置求值
 需显式登记config。`make` 自动合并 `.wd`，`make vscode-extension` 自动打包声明。
 接入说明见 [lualib/README.md](lualib/README.md)，完整示例见
 [examples/lualib](examples/lualib/README.md)。
+
+
+业务 module VM 开放 Lua 标准库，包括 `io/os/package/debug/load/loadfile/dofile/string.dump`。全局 `require` 保留 Lua 原生缓存和搜索器，原生搜索未命中时才进入 WS 加载器；可自行修改 `package.path/cpath/searchers`、使用 preload 或装载 Lua/C 库。原生路径由调用方负责，不经过 WS 编译、来源捕获或测试隔离，也不自动适配框架调度与预算。WS 静态导入和 WS 回退路径继续执行各自的归属与类型检查；独立 run/gen 和启动配置使用各自的 profile。
+
+运行中的服务默认还可通过 **SIGUSR1** 临时开启调试，无需启动时加载 debug module。信号到达后，在调度器安全边界检查**进程启动时的工作目录**中的 `debug.conf`；缺文件默认选择 `telnet_debug`。例如：
+
+```ini
+[debug]
+module=http_debug
+[http_debug]
+host=127.0.0.1
+port=32324
+```
+
+```sh
+ws runtime.ws &
+service_pid=$!
+kill -USR1 "$service_pid"
+# 可选：ws --debug-signal USR2 runtime.ws，随后使用 kill -USR2 PID
+# 禁用：ws --no-signal-debug runtime.ws
+```
+
+只接受 `telnet_debug` / `http_debug`（或对应 `ws.` 全名），重复触发不会重复初始化 READY 实例；停止后可再次触发。文件为最多64KiB的INI，存在但无效时记录安全错误并保持业务运行，不静默回退。模块参数仍按已接受全局段合并；配置文件不是Lua脚本。信号处理器只置标记，不执行Lua或读文件；不强抢不yield的Lua长循环或阻塞C调用，不自动开启统计。关闭入口后信号遵循原处置，默认可能终止进程，不能向禁用入口或旧二进制试探性发送信号。详见 [信号调试 API](docs/api/index.html#signal-debug-startup)。
 
 `ws.telnet_debug`是按需启动的内置系统管理module，默认监听`127.0.0.1:32323`。无需配置文件即可启动：
 
@@ -562,7 +586,7 @@ return { init = function()
     log.set_format("{sys.time} [{sys.level}] [{sys.name}] {sys.moduleid} "
         .. "thread={sys.thread} co={sys.coroutine} {sys.file}:{sys.line} "
         .. "region={global.app.region} {fields}")
-    -- 启动 ws 前创建 logs/；不指定独立目标的名字继续使用默认 stderr。
+    -- 缺失的 logs/ 目录会自动创建；不指定独立目标的名字继续使用默认 stderr。
     log.set_output("audit", {
         type = "file", filename = "logs/audit.log",
         max_bytes = 10 * 1024 * 1024, interval = "day", max_files = 7,
@@ -594,22 +618,16 @@ local mute_id = log.mute({name="network",level="warn"},30000)
 log.set_name_enabled("audit",true)
 log.set_level("debug")
 log.unmute(mute_id)
-log.reset() -- 清除运行时覆盖，恢复文件基线；临时屏蔽单独管理
+log.reset() -- 清除运行时覆盖，恢复 [log] 基线；临时屏蔽单独管理
 ```
 
-启动配置可添加 `logging={config_file="logging.yaml",watch_ms=1000}`；CLI 的 `--log-config FILE [--log-watch-ms N]` 可覆盖文件选择。配置按“内置默认 → 文件基线 → 运行时覆盖”生效。重载校验和输出预打开全部成功后一次切换；失败保留旧设置。删除文件字段恢复内置默认，文件重载保留运行时覆盖。业务长时间不返回调度安全点时，定时处理可能延后。
+启动配置通过 `conf_files={"settings.yaml"}` 或 CLI `--conf settings.yaml` 统一预载。YAML 使用 `log:` 映射，INI 使用 `[log]`。顺序为统一配置预载 → 日志读取 `[log]` → 其他运行时内容与 module 初始化；段缺失用内置默认，非法日志配置在业务执行前终止启动。日志不单独读盘或监听文件，已移除 `logging`、`--log-config` 和 `--log-watch-ms`。管理后台的重载基线只重新读取已接受缓存，需要先通过 `ws.conf` 提交新的文件代。
 
-```sh
-WS=$(make -s print-ws-path)
-# 终端一：运行20秒的管理示例
-"$WS" --admin-socket /tmp/ws-log.sock examples/log_controls/runtime_watch.ws
-# 终端二：可与 ws monitor 采集同时使用
-"$WS" log --socket /tmp/ws-log.sock status
-"$WS" log --socket /tmp/ws-log.sock level debug
-"$WS" log --socket /tmp/ws-log.sock mute --name network --duration-ms 30000
-"$WS" log --socket /tmp/ws-log.sock reload
-"$WS" log --socket /tmp/ws-log.sock reset
-```
+日志运行时控制使用业务 `ws.log` API 或 Web/Telnet 管理后台；配置文件由 `ws.conf` 统一接受，日志只在启动或显式重载时读取已接受的 `[log]`，无需管理 socket。
+
+全部日志写文件可在 `[log]` 中设置 `output={type="file",filename="logs/service/service.log",interval="day",max_bytes=104857600,max_files=100,max_age_days=14}`。缺失目录自动创建，按本地日期及大小分卷，按数量/年龄清理数字归档；配置文件的 YAML/INI 完整示例见日志 API 页首。 要同时输出到终端，再独立设置 `console={enabled=true,stream="stderr"}`；默认关闭附加终端，关闭它不会改变文件路由。
+
+
 
 ## 编辑器识别与多进程WS调试
 
@@ -637,7 +655,7 @@ SIGSEGV、原生内存破坏等无法安全继续的错误，CLI尽力写入最�
 
 测试统一命名 `*.test.ws`，通过 `ws test --project DIR` 自动发现并构建到源码根 `.ws-test/current`。`--module NAME` 和 `--path PATH` 可重复；前者按 `package.wd` 的 module 名选择，后者按文件或目录选择，同时提供时取交集。没有配置也能跑 unit 测试，不启动生产 entry/init；integration 通过可选 `ws.tests.ws` 配置补充 runtime 和 fixture。
 
-保留 `test.suite/case` API。普通 table 导出的测试助手可以被其他测试 `require "helper.test"` 引用，自动发现会跳过其空用例列表；module 私有边界继续有效。普通源码即使在测试构建中也不能引用测试文件或 `ws.test`。生产拒绝 `*.test.ws`、`*.test.lua`，同时保留旧 `*_test.ws`、`*_test.lua` 禁令；配置标准加载入口及缓存/preload同样执行限制。
+保留 `test.suite/case` API。普通 table 导出的测试助手可以被其他测试 `require "helper.test"` 引用，自动发现会跳过其空用例列表；module 私有边界继续有效。普通源码即使在测试构建中也不能引用测试文件或 `ws.test`。WS 编译与回退加载器在生产中拒绝 `*.test.ws`、`*.test.lua`，同时保留旧 `*_test.ws`、`*_test.lua` 禁令；配置标准加载入口及缓存/preload同样执行限制。业务 VM 的原生 Lua 加载及缓存不受这些检查约束。
 
 默认没有测试时显示 `[no tests]` 并成功；显式 `--filter` 没有匹配仍返回2。可运行的正反样例见 [examples/test_loading](examples/test_loading/README.md)。
 

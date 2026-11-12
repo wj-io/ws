@@ -43,6 +43,8 @@ static void admin_job_release(AdminJob *job) {
     while (*slot && *slot != job) slot = &(*slot)->next;
     if (*slot) *slot = job->next;
     ws_compiler_admin_clear(&job->compiled);
+    ws_payload_clear(&job->debug_args);
+    ws_payload_clear(&job->debug_result);
     free(job->data);
     (void)atomic_fetch_sub_explicit(&admin_live_jobs, 1, memory_order_relaxed);
     free(job);
@@ -342,6 +344,7 @@ static int admin_task_entry(lua_State *L) {
     Task *task = *(Task **)lua_getextraspace(L);
     AdminJob *job = task->reply->admin;
     if (job->error[0]) return luaL_error(L, "%s", job->error);
+    if (job->debug_tool) return debug_task_entry(L);
     char tag[128];
     snprintf(tag, sizeof tag, "=ws.admin/%" PRIu64 "/%" PRIu64, job->incarnation, job->request_id);
     int loaded = ws_loader_load_admin(L, task->module->loader, task->module->def->entry,
@@ -385,7 +388,14 @@ static void admin_finish(Task *task, int status, int count) {
     if (job->memory_failed) admin_error(job, "ADMIN_MEMORY_LIMIT");
     if (runtime_clock_ms(task->rt) >= job->deadline) admin_error(job, "ADMIN_TIMEOUT");
     if (status != LUA_OK && !job->error[0]) ws_fault_lua_error(task->co, job->error, sizeof job->error);
-    if (!job->error[0] && job->data) {
+    if (job->debug_tool && !job->error[0]) {
+        char error[256];
+        if (count != 1 || !ws_payload_encode(task->co, lua_gettop(task->co), 1,
+                   job->capacity, &job->debug_result, error, sizeof error))
+            admin_error(job, "DEBUG_RESULT_INVALID");
+    }
+    if (job->debug_tool && job->error[0]) debug_failure(job->target,"invoke",job->request_id,task->id);
+    if (!job->debug_tool && !job->error[0] && job->data) {
         if (!lua_checkstack(task->co, 16)) admin_error(job, "ADMIN_RESULT_MEMORY");
         else {
             const void *ancestors[4]; unsigned items = 0;
@@ -407,7 +417,10 @@ static void admin_finish(Task *task, int status, int count) {
 static void admin_task_abandon(Task *task) {
     if (task->kind != K_ADMIN || !task->reply || !task->reply->admin) return;
     AdminJob *job = task->reply->admin;
-    if (!job->finished) admin_error(job, "ADMIN_CANCELLED");
+    if (!job->finished) {
+        admin_error(job, "ADMIN_CANCELLED");
+        if (job->debug_tool) debug_failure(job->target,"cancel",job->request_id,task->id);
+    }
     job->finished = true;
 }
 
@@ -419,6 +432,7 @@ static void admin_cancel_poll(Task *task) {
     else if (task->reply->settled) admin_error(job, task->reply->error[0] ? task->reply->error : "ADMIN_CANCELLED");
     else if (runtime_clock_ms(task->rt) >= job->deadline) admin_error(job, "ADMIN_TIMEOUT");
     if (job->error[0]) {
+        if (job->debug_tool) debug_failure(job->target,"invoke",job->request_id,task->id);
         job->finished = true;
         call_settle(task->reply, NULL);
         task->state = T_DONE;
@@ -436,6 +450,9 @@ static int admin_push_result(lua_State *L, AdminJob *job) {
     }
     lua_setfield(L, -2, "values");
     if (job->error[0]) { lua_pushstring(L, job->error); lua_setfield(L, -2, "error"); }
+    if (job->debug_tool && !job->error[0]) {
+        ws_payload_decode(L, &job->debug_result); lua_setfield(L, -2, "data");
+    }
     lua_pushboolean(L, job->truncated); lua_setfield(L, -2, "truncated");
     lua_pushinteger(L, (lua_Integer)job->incarnation); lua_setfield(L, -2, "incarnation");
     return 1;
@@ -552,7 +569,17 @@ io_error:
     return NULL;
 }
 
-static int admin_exec(lua_State *L, bool file) {
+static int admin_exec(lua_State *L, bool file, bool debug) {
+    char tool_name[65]="", command_name[65]="";
+    if (debug) {
+        const char *n=luaL_checkstring(L,2), *c=luaL_checkstring(L,3);
+        if (!*n || strlen(n)>64 || strlen(n)!=lua_rawlen(L,2) ||
+            !*c || strlen(c)>64 || strlen(c)!=lua_rawlen(L,3)) return luaL_error(L,"DEBUG_NAME");
+        snprintf(tool_name,sizeof tool_name,"%s",n);snprintf(command_name,sizeof command_name,"%s",c);
+        luaL_checktype(L,4,LUA_TTABLE);
+        if (lua_isnoneornil(L,5)) lua_newtable(L); else lua_pushvalue(L,5);
+        lua_replace(L,3);
+    }
     Module *caller = admin_caller(L);
     test_wait_guard(L, caller);
     Task *waiter = api_task(L, caller);
@@ -567,7 +594,7 @@ static int admin_exec(lua_State *L, bool file) {
     if (target->active >= target->def->max_active || caller->sessions >= caller->def->max_sessions)
         return luaL_error(L, "BACKPRESSURE: admin task");
     luaL_checktype(L, 2, LUA_TSTRING);
-    size_t source_size; const char *source = lua_tolstring(L, 2, &source_size);
+    size_t source_size=0; const char *source = debug ? "" : lua_tolstring(L, 2, &source_size);
     if (source_size > (file ? PATH_MAX - 1 : 65536) || (file && memchr(source, 0, source_size)))
         return luaL_error(L, "ADMIN_SOURCE_LIMIT");
     if (lua_isnoneornil(L, 3)) { lua_settop(L, 2); lua_newtable(L); }
@@ -579,7 +606,8 @@ static int admin_exec(lua_State *L, bool file) {
         const char *key = lua_type(L, -2) == LUA_TSTRING ? lua_tolstring(L, -2, &key_size) : NULL;
         if (!key || strlen(key) != key_size || (strcmp(key, "timeout_ms") && strcmp(key, "instruction_limit") &&
             strcmp(key, "max_output_bytes") && strcmp(key, "memory_limit_bytes") &&
-            strcmp(key, "echo_print") && strcmp(key, "expected_incarnation")))
+            strcmp(key, "echo_print") && strcmp(key, "expected_incarnation") &&
+            !(debug && !strcmp(key,"confirmed"))))
             return luaL_error(L, "ADMIN_OPTIONS: unknown option");
         lua_pop(L, 1);
     }
@@ -592,6 +620,7 @@ static int admin_exec(lua_State *L, bool file) {
     bool echo_print = lua_toboolean(L, -1);
     lua_pop(L, 1);
     lua_getfield(L, 3, "expected_incarnation");
+    if (debug && lua_isnil(L,-1)) return luaL_error(L,"DEBUG_EXPECTED_INCARNATION_REQUIRED");
     if (!lua_isnil(L, -1)) {
         lua_Integer expected = luaL_checkinteger(L, -1);
         if (expected < 1) return luaL_error(L, "ADMIN_OPTIONS: expected_incarnation");
@@ -612,6 +641,20 @@ static int admin_exec(lua_State *L, bool file) {
     pending->job = job;
     job->target = target; job->incarnation = target_incarnation;
     job->echo_print = echo_print;
+    job->debug_tool=debug;
+    if (debug) {
+        snprintf(job->debug_name,sizeof job->debug_name,"%s",tool_name);
+        snprintf(job->debug_command,sizeof job->debug_command,"%s",command_name);
+        char issue[256];
+        lua_getfield(L,3,"confirmed");
+        if (!lua_isnil(L,-1)) luaL_checktype(L,-1,LUA_TBOOLEAN);
+        lua_pushboolean(L,lua_toboolean(L,-1));lua_remove(L,-2);
+        /* Arguments and confirmation become a bounded immutable request snapshot. */
+        lua_pushvalue(L,4);lua_insert(L,-2);
+        if (!ws_payload_encode(L,lua_gettop(L)-1,2,65536,&job->debug_args,issue,sizeof issue))
+            return luaL_error(L,"DEBUG_ARGUMENT_LIMIT");
+        lua_pop(L,2);
+    }
     job->memory_limit = memory; job->instruction_limit = instructions; job->capacity = output;
     job->data = malloc(output);
     if (!job->data) return luaL_error(L, "OUT_OF_MEMORY");
@@ -624,10 +667,11 @@ static int admin_exec(lua_State *L, bool file) {
         if (!file_source) admin_error(job, error);
         else source = file_source;
     }
-    if (!job->error[0] && ws_compiler_compile_admin(name, source, source_size, &job->compiled, error, sizeof error)) admin_error(job, error);
+    if (!debug && !job->error[0] && ws_compiler_compile_admin(name, source, source_size, &job->compiled, error, sizeof error)) admin_error(job, error);
     free(file_source);
     if (!job->error[0] && (target->incarnation != job->incarnation || target->state != M_READY || target->fatal)) admin_error(job, "MODULE_STOPPING");
     if (job->error[0]) {
+        if (job->debug_tool) debug_failure(job->target,"prepare",job->request_id,0);
         job->finished = true;
         admin_push_result(L, job);
         pending->job = NULL; admin_pending_release(job);
@@ -647,6 +691,7 @@ static int admin_exec(lua_State *L, bool file) {
     Task *task = new_task(target, K_ADMIN, NULL, call, LUA_NOREF, false, LUA_NOREF, 0);
     admin_budget_leave(&budget);
     if (!task) {
+        if (job->debug_tool) debug_failure(job->target,"prepare",job->request_id,0);
         admin_error(job, job->memory_failed ? "ADMIN_MEMORY_LIMIT" : "OUT_OF_MEMORY");
         job->finished = true;
         call_release(caller->rt, call);
@@ -663,8 +708,8 @@ static int admin_exec(lua_State *L, bool file) {
     return lua_yieldk(L, 0, 0, admin_continue);
 }
 
-static int admin_exec_api(lua_State *L) { return admin_exec(L, false); }
-static int admin_exec_file_api(lua_State *L) { return admin_exec(L, true); }
+static int admin_exec_api(lua_State *L) { return admin_exec(L, false, false); }
+static int admin_exec_file_api(lua_State *L) { return admin_exec(L, true, false); }
 
 typedef struct AdminSnapshot {
     char name[128], definition[96], failure[2048], restart_error[2048], shutdown_error[2048];
@@ -810,11 +855,29 @@ static bool admin_thread_cpu(uint64_t *result) {
     return false;
 }
 
+static int admin_log_control(void *context, lua_State *L, int request) {
+    Runtime *rt = context;
+    lua_getfield(L, request, "op");
+    const char *op = luaL_checkstring(L, -1);
+    if (!strcmp(op, "reload") || !strcmp(op, "config_status")) {
+        if (!strcmp(op, "reload")) {
+            char error[1024];
+            if (!ws_log_config_reload(rt->log_config, error, sizeof error)) return luaL_error(L, "%s", error);
+        }
+        lua_newtable(L);
+        lua_pushboolean(L, 1); lua_setfield(L, -2, "ok");
+        ws_log_config_push_state(L, rt->log_config); lua_setfield(L, -2, "result");
+        return 1;
+    }
+    lua_pop(L, 1);
+    return ws_log_control(L, rt->logger, request);
+}
+
 static int admin_log_api(lua_State *L) {
     Module *caller = admin_caller(L);
     test_async_guard(L, caller);
     luaL_checktype(L, 1, LUA_TTABLE);
-    return runtime_log_control(caller->rt, L, 1);
+    return admin_log_control(caller->rt, L, 1);
 }
 
 static const luaL_Reg admin_methods[] = {

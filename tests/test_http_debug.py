@@ -559,7 +559,9 @@ allowed_hosts=first.example,second.example
         self.assertEqual(len(rows),1);self.assertEqual(rows[0]['incarnation'],first['incarnation'])
         result=self.execute_in_app('local m=require("ws.module");return (m.call("ws.telnet_debug","lua","status") as {string:any}).port')
         with socket.create_connection(('127.0.0.1',int(result['values'][0])),timeout=2) as client:
-            self.assertIn(b'WS telnet_debug',client.recv(4096))
+            banner=b''
+            while b'ws> ' not in banner:banner+=client.recv(4096)
+            self.assertIn(b'WS telnet_debug',banner)
         self.assertEqual(sum('telnet_debug listening' in line for line in self.lines),1)
 
     def test_spoofed_mq_request_is_denied_without_extra_transport_vm(self):
@@ -583,6 +585,87 @@ allowed_hosts=first.example,second.example
         self.assertEqual(status,507,result);self.assertTrue(result['error']['uncertain'])
         status,result=self.api('/exec',{'instance':'app','source':'return output_mutated'})
         self.assertEqual(status,200,result);self.assertIn('true',result['data']['values'])
+
+
+    def register_debug_tools(self):
+        source='''local tools=require("ws.debug")
+local m=require("ws.module")
+local calls: integer = 0
+tools.register({name="cache",title="缓存工具",commands={
+ {name="stats",handler=function(args: table): table calls=calls+1;return {calls=calls,instance=m.self()} end},
+ {name="evict",mutating=true,params={{name="key",type="string",required=true}},handler=function(args: table): table return args end},
+ {name="wait",handler=function(args: table): table m.sleep(10);return {done=true} end},
+ {name="fail",handler=function(args: table): table error("PRIVATE_SENTINEL_SECRET");return {} end},
+ {name="loop",handler=function(args: table): table while true do end;return {} end},
+ {name="bad",handler=function(args: table): any return function() end end},
+},page={sections={{type="metrics",command="stats"}}}})
+return true'''
+        status,result=self.api('/exec',{'instance':'app','source':source,'options':{'echo_print':False}})
+        self.assertEqual(status,200,result)
+        self.assertTrue(result['data']['ok'],result)
+        status,result=self.api('/tools')
+        self.assertEqual(status,200,result)
+        provider=next(p for p in result['data']['providers'] if p['instance']=='app')
+        self.assertEqual(provider['tools'][0]['commands'][0]['params'],[])
+        return {'instance':'app','tool':'cache','command':'stats','args':{},'expected_incarnation':provider['incarnation']}
+
+    def test_debug_tools_shared_callback_arguments_confirmation_and_yield(self):
+        self.start(token='private-test-token')
+        body=self.register_debug_tools()
+        for count in (1,2):
+            status,result=self.api('/tools/call',body)
+            self.assertEqual(status,200,result)
+            self.assertEqual(result['data']['data'],{'calls':count,'instance':'app'})
+        status,result=self.api('/tools/call',{**body,'command':'evict','args':{'key':'hello'}})
+        self.assertNotEqual(status,200,result)
+        status,result=self.api('/tools/call',{**body,'command':'evict','args':{'key':'hello'},'confirmed':True})
+        self.assertEqual(status,200,result)
+        self.assertEqual(result['data']['data'],{'key':'hello'})
+        for args in ({'key':123},{'key':'ok','extra':'bad'},{}):
+            self.assertNotEqual(self.api('/tools/call',{**body,'command':'evict','args':args,'confirmed':True})[0],200)
+        status,result=self.api('/tools/call',{**body,'command':'wait'})
+        self.assertEqual(status,200,result)
+        self.assertTrue(result['data']['data']['done'])
+        self.assertEqual(self.api('/tools',auth=False)[0],401)
+        self.assertEqual(self.api('/tools/call',body,auth=False)[0],401)
+
+    def test_debug_tools_errors_budgets_privacy_and_stale_generation(self):
+        self.start()
+        body=self.register_debug_tools()
+        for command in ('fail','bad','missing','loop'):
+            status,result=self.api('/tools/call',{**body,'command':command,'options':{'instruction_limit':2000}})
+            self.assertNotEqual(status,200,result)
+            self.assertNotIn('PRIVATE_SENTINEL_SECRET',json.dumps(result))
+        status,result=self.api('/tools/call',{**body,'expected_incarnation':body['expected_incarnation']+1})
+        self.assertEqual(status,409,result)
+        self.assertFalse(result['error']['uncertain'])
+        self.assertEqual(result['error']['code'],'ADMIN_INSTANCE_CHANGED')
+        self.assertEqual(self.api('/tools/call',{key:value for key,value in body.items() if key!='expected_incarnation'})[0],400)
+        self.assertEqual(self.api('/tools/call',body)[0],200)
+        status,result=self.api('/exec',{'instance':'app','source':'local t=require("ws.debug"); return pcall(t.list)'})
+        self.assertEqual(status,200,result)
+        # admin.exec does not grant its target module management authority.
+        self.assertIn('false',result['data']['values'][0])
+        self.wait_for_terminal('[error] [ws.debug]')
+        self.assertNotIn('PRIVATE_SENTINEL_SECRET',''.join(self.lines))
+
+    def test_debug_tools_unregister_and_restart_remove_old_directory(self):
+        self.start()
+        body=self.register_debug_tools()
+        status,result=self.api('/exec',{'instance':'app','source':'local t=require("ws.debug"); return t.unregister("cache"),t.unregister("cache")'})
+        self.assertEqual(status,200,result)
+        self.assertEqual(result['data']['values'],['true','false'])
+        self.assertNotEqual(self.api('/tools/call',body)[0],200)
+        self.assertEqual(self.api('/tools')[1]['data']['providers'][0]['tools'],[])
+        self.register_debug_tools()
+        self.assertEqual(self.api('/modules/restart',{'name':'app'})[0],200)
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            providers=self.api('/tools')[1]['data']['providers']
+            if not any(p['instance']=='app' and p['tools'] for p in providers):break
+            time.sleep(.02)
+        else:self.fail('old tools survived restart')
+        self.assertNotEqual(self.api('/tools/call',body)[0],200)
 
 
 if __name__=='__main__':

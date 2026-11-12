@@ -208,3 +208,12 @@ make test-http
 ```
 
 `make web-debug` 重建 React 资源与 manifest，再生成嵌入的 `assets.ws`；不要分别手改派生产物。`make test-http` 验证协议、MQ 适配器与后台集成，`make test-web-debug` 验证请求、采样与前端资源一致性。
+
+## 运行中信号开启
+
+更新后的服务默认接收 SIGUSR1；在初始 cwd 的 `debug.conf` 中通过 `[debug] module=telnet_debug` 或 `module=http_debug` 选择本模块，并在对应 `[telnet_debug]` / `[http_debug]` 配置段设置参数。文件缺失时选择 Telnet；READY 实例重复触发不重新初始化，关闭后可再触发。`--debug-signal USR2` 改选信号，`--no-signal-debug` 完全关闭。配置接受遵循全局缓存规则，后续错误不撤销已接受段；信号到达不表示加载完成。入口关闭/旧版本进程收到用户信号可能退出。完整配置、失败与调度边界见 [信号调试 API](../../docs/api/index.html#signal-debug-startup)。
+
+“业务工具”页读取 `GET /api/v1/tools`，按 `ws.debug.register` 的参数定义自动生成表单，
+支持metrics/table/form/json声明式布局。执行走 `POST /api/v1/tools/call`，
+绑定目录快照的实例incarnation，副作用操作需确认，不自动重试。业务回调与Telnet共用，
+没有自定义HTML/JS注入。完整示例见 `examples/debug_tools/README.md`。

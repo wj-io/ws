@@ -51,3 +51,5 @@ HTTP handler 是普通业务回调，不经额外 module 的 MQ。`http_debug` �
 `ws gen` 只在显式调用时运行 `*.gen.ws`。普通 build、test、run 和调试启动不自动执行生成工具；完整样例见 [generation](generation/README.md)。
 
 独立脚本示例见 [scripts](scripts/README.md)：`ws run examples/scripts/hello.ws -- Alice`。支持源码内 `--ws:gen` 命令，只有显式 `ws gen` 会执行；同目录可运行 `ws gen --project examples/scripts`。
+
+- [debug_tools](debug_tools/README.md)：一次注册业务回调，同时提供Telnet命令和Web声明式调试页面；含上下键历史说明。

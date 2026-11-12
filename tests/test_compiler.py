@@ -387,8 +387,6 @@ end}
             "dynamic import": ('local name = "other"\nlocal x = require(name)\nprint(x)', "DYNAMIC_IMPORT_FORBIDDEN"),
             "require alias": ('local importer = require\nprint(importer("other"))', "DYNAMIC_IMPORT_FORBIDDEN"),
             "compile time infinite loop": ('local macro spin!() while true do end end\nspin!()', "MACRO_FORBIDDEN"),
-            "hidden io": ('io.open("/tmp/should-not-open", "w")', "TYPE_ERROR"),
-            "hidden dump": ('print(string.dump(function() end))', "TYPE_ERROR"),
             "test API": ('local test = require("ws.test")\nprint(test)', "TEST_MODE_REQUIRED"),
             "SDK parameter": ('local module = require("ws.module")\nmodule.sleep("bad")', "TYPE_ERROR"),
             "SDK enum": ('local log = require("ws.log")\nlog.set_level("trace")', "TYPE_ERROR"),

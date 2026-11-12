@@ -93,6 +93,7 @@ class VersionTests(unittest.TestCase):
         expected = ws_version.read_version()
         output = subprocess.run([str(BINARY), "--version"], capture_output=True, text=True, check=True).stdout
         self.assertEqual(output.splitlines()[0], "ws " + expected)
+        self.assertNotIn("teal", output.lower())
         report = json.loads(subprocess.run([str(BINARY), "check", "--version", "--json"], capture_output=True, text=True, check=True).stdout)
         self.assertEqual(report["language_version"], expected)
         build = BINARY.resolve().parent.parent

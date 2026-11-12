@@ -392,7 +392,7 @@ function M.compile(input)
       end
    end
    local native = { ["ws.module"] = true, ["ws.log"] = true, ["ws.conf"] = true, ["ws.shared"] = true,
-      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.wcp"] = true, ["ws.admin"] = true, ["ws.test"] = mode == "test" }
+      ["ws.net"] = true, ["ws.bytebuf"] = true, ["ws.wcp"] = true, ["ws.admin"] = true, ["ws.debug"] = true, ["ws.test"] = mode == "test" }
    -- Only the immutable build catalog can grant SDK declarations value-import
    -- authority. A project .wd remains type-only even with a matching name.
    local library_profiles = {}
@@ -662,20 +662,15 @@ function M.compile(input)
    local function new_environment()
       local compiler = core.compiler({gen_target = M.target, gen_compat = "off", feat_arity = "on"})
       local env = compiler.env
-      if config_profile then return env end
-      for _, name in ipairs(tool_profile and {"package", "debug", "load", "loadfile", "dofile", "_G", "_ENV"} or {"io", "os", "package", "debug", "load", "loadfile", "dofile", "_G", "_ENV"}) do env.globals[name] = nil end
+      -- Service/admin VMs retain Lua's standard libraries. Tool profiles keep
+      -- their separate, deliberately smaller host capability contract.
+      if config_profile or not tool_profile then return env end
+      for _, name in ipairs({"package", "debug", "load", "loadfile", "dofile", "_G", "_ENV"}) do env.globals[name] = nil end
       if tool_profile then
          for library,blocked in pairs({io={"popen"},os={"execute","exit","setlocale","tmpname"}}) do
             local variable=copy(env.globals[library]);variable.t=copy(variable.t);variable.t.def=copy(variable.t.def);variable.t.def.fields=copy(variable.t.def.fields)
             for _,field in ipairs(blocked) do variable.t.def.fields[field]=nil end
             env.globals[library],env.modules[library]=variable,variable.t
-         end
-      end
-      if admin_profile then
-         -- Lax dynamic globals must not turn removed capabilities into unknown
-         -- globals. Known nil reflects the actual business VM environment.
-         for _,name in ipairs({"io","os","package","debug","load","loadfile","dofile","_G","_ENV"}) do
-            env.globals[name] = {t=types.a_type({f="@admin",y=1,x=1},"nil",{})}
          end
       end
       -- Upstream's precompiled stdlib is shared; clone this branch before

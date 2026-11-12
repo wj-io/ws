@@ -71,10 +71,15 @@ typedef struct Output {
     size_t max_bytes;
     Period period;
     unsigned max_files;
+    unsigned max_age_days;
+    uint64_t next_cleanup_ms;
     OutputFile *stream;
 } Output;
 
-enum { C_ENABLED=1, C_LEVEL=2, C_FORMAT=4, C_OUTPUT=8 };
+static uint64_t monotonic_ms(void);
+
+enum { C_ENABLED=1, C_LEVEL=2, C_FORMAT=4, C_OUTPUT=8,
+       C_CONSOLE_ENABLED=16, C_CONSOLE_STREAM=32 };
 enum { N_ENABLED=1, N_LEVEL=2, N_OUTPUT=4, N_RATE=8 };
 
 typedef struct RateConfig {
@@ -100,6 +105,7 @@ typedef struct LogConfig {
     RenderLimits limits;
     RateConfig rate;
     Output output;
+    bool console_enabled, console_stdout;
     NameConfig *names;
     size_t name_count;
 } LogConfig;
@@ -115,6 +121,7 @@ typedef struct RateSite {
     int line, level;
     double tokens;
     uint64_t updated, pending, first, deadline;
+    uint64_t primary_summary_sent, console_summary_sent;
     bool overflow, retired;
 } RateSite;
 
@@ -469,7 +476,31 @@ static int64_t period_bucket(time_t timestamp, Period period) {
     return period == PERIOD_HOUR ? day * 24 + local.tm_hour : day;
 }
 
+static bool create_parent_directories(const char *filename, char *error, size_t capacity) {
+    char directory[PATH_MAX];
+    memcpy(directory, filename, strlen(filename) + 1);
+    char *last = strrchr(directory, '/');
+    if (!last) { snprintf(error, capacity, "LOG_IO: nonabsolute log destination"); return false; }
+    if (last == directory) return true;
+    *last = 0;
+    for (char *end = directory + 1; ; ++end) {
+        if (*end && *end != '/') continue;
+        char separator = *end;
+        *end = 0;
+        if (mkdir(directory, 0777) != 0 && errno != EEXIST) {
+            io_error(error, capacity, "create log directory"); return false;
+        }
+        struct stat st;
+        if (stat(directory, &st) != 0) { io_error(error, capacity, "check log directory"); return false; }
+        if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; io_error(error, capacity, "check log directory"); return false; }
+        *end = separator;
+        if (!separator) break;
+    }
+    return true;
+}
+
 static bool open_file(Output *output, char *error, size_t capacity) {
+    if (!create_parent_directories(output->filename, error, capacity)) return false;
     int flags = O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
@@ -521,7 +552,7 @@ static bool archive_path(const Output *output, unsigned index, char *path, size_
 
 /* Numeric archive suffixes are reserved for this output. Remove obsolete
  * archives too when max_files is lowered or a previous process used more. */
-static bool prune_archives(const Output *output, char *error, size_t capacity) {
+static bool prune_archives(const Output *output, time_t now, char *error, size_t capacity) {
     char directory[PATH_MAX];
     memcpy(directory, output->filename, strlen(output->filename) + 1);
     char *slash = strrchr(directory, '/');
@@ -545,11 +576,25 @@ static bool prune_archives(const Output *output, char *error, size_t capacity) {
             if (*p < '0' || *p > '9') { digits = false; break; }
             if (number <= UINT_MAX) number = number * 10 + (unsigned)(*p - '0');
         }
-        if (!digits || !number || number <= output->max_files) continue;
+        if (!digits || !number) continue;
         char path[PATH_MAX];
         int length = snprintf(path, sizeof path, "%s%s%s", directory,
                               !strcmp(directory, "/") ? "" : "/", name);
-        if (length < 0 || (size_t)length >= sizeof path || unlink(path) != 0) {
+        if (length < 0 || (size_t)length >= sizeof path) {
+            snprintf(error, capacity, "LOG_IO: archive filename too long"); ok = false; break;
+        }
+        bool expired = false;
+        if (output->max_age_days) {
+            struct stat st;
+            if (lstat(path, &st) != 0) {
+                if (errno == ENOENT) { errno = 0; continue; }
+                io_error(error, capacity, "stat log archive"); ok = false; break;
+            }
+            expired = S_ISREG(st.st_mode) &&
+                difftime(now, st.st_mtime) >= (double)output->max_age_days * 86400.0;
+        }
+        if (number <= output->max_files && !expired) { errno = 0; continue; }
+        if (unlink(path) != 0) {
             io_error(error, capacity, "remove expired log archive"); ok = false; break;
         }
         errno = 0;
@@ -561,7 +606,7 @@ static bool prune_archives(const Output *output, char *error, size_t capacity) {
 
 static bool rotate_file(Output *output, time_t now, char *error, size_t capacity) {
     if (fflush(output->stream->file)) { io_error(error, capacity, "flush before rotation"); return false; }
-    if (!prune_archives(output, error, capacity)) return false;
+    if (!prune_archives(output, now, error, capacity)) return false;
     char from[PATH_MAX], to[PATH_MAX];
     for (unsigned i = output->max_files; i > 1; --i) {
         if (!archive_path(output, i - 1, from, sizeof from) || !archive_path(output, i, to, sizeof to)) {
@@ -584,6 +629,7 @@ static bool rotate_file(Output *output, time_t now, char *error, size_t capacity
     if (fclose(old) != 0) { io_error(error, capacity, "close rotated log file"); return false; }
     if (!open_file(output, error, capacity)) return false;
     output->stream->bucket = period_bucket(now, output->period);
+    if (output->max_age_days && !prune_archives(output, now, error, capacity)) return false;
     return true;
 }
 
@@ -619,6 +665,13 @@ static bool write_output(Output *output, const char *record, size_t length,
     if (output->kind == OUT_FILE) {
         if ((!output->stream || !output->stream->file) && !open_file(output, error, capacity)) return false;
         time_t now = time(NULL);
+        uint64_t clock = monotonic_ms();
+        if (output->max_age_days && clock >= output->next_cleanup_ms) {
+            /* No housekeeping thread/timer: cleanup only accompanies actual
+             * file writes and never extends Runtime lifetime. */
+            output->next_cleanup_ms = clock + 60000u;
+            if (!prune_archives(output, now, error, capacity)) return false;
+        }
         bool time_roll = output->period != PERIOD_NONE && output->stream->bytes &&
                          output->stream->bucket != period_bucket(now, output->period);
         bool size_roll = output->max_bytes && output->stream->bytes &&
@@ -640,6 +693,31 @@ static bool write_output(Output *output, const char *record, size_t length,
         return false;
     }
     return true;
+}
+
+static bool console_mirror_needed(const LogConfig *config, const Output *primary) {
+    return config->console_enabled &&
+        (primary->kind != OUT_CONSOLE || primary->stdout_stream != config->console_stdout);
+}
+
+/* Render once, attempt each distinct destination once. A failed sink cannot
+ * prevent delivery to the other sink, and successful bytes are never replayed. */
+static bool write_record(LogConfig *config, const char *name, const char *record,
+                         size_t length, char *error, size_t capacity) {
+    Output *primary = selected_output(config, name);
+    bool first = write_output(primary, record, length, error, capacity);
+    if (!console_mirror_needed(config, primary)) return first;
+    Output console = {.kind=OUT_CONSOLE, .stdout_stream=config->console_stdout};
+    char other[512];
+    bool second = write_output(&console, record, length, other, sizeof other);
+    if (!second) {
+        if (first) snprintf(error, capacity, "%.350s; primary output already written", other);
+        else {
+            size_t used = strlen(error);
+            if (used < capacity) snprintf(error + used, capacity - used, "; console output also failed");
+        }
+    }
+    return first && second;
 }
 
 static bool valid_token(const char *token, size_t length) {
@@ -828,6 +906,51 @@ static const LimitSpec limit_specs[] = {
     {"max_record_bytes", 128, LOG_RECORD_MAX + 1, offsetof(RenderLimits, max_record_bytes)}
 };
 
+/* Resolve existing ancestors without creating anything during validation.
+ * Missing suffix components are appended only after the real directory prefix
+ * is known; directory creation happens later while preparing outputs. */
+static bool canonical_directory(const char *directory, char resolved[PATH_MAX],
+                                char *error, size_t capacity) {
+    char ancestor[PATH_MAX];
+    memcpy(ancestor, directory, strlen(directory) + 1);
+    size_t prefix = strlen(directory);
+    while (!realpath(ancestor, resolved)) {
+        if (errno != ENOENT) { io_error(error, capacity, "resolve log parent"); return false; }
+        struct stat link;
+        if (!lstat(ancestor, &link) && S_ISLNK(link.st_mode)) {
+            snprintf(error, capacity, "LOG_IO: dangling log-directory symlink"); return false;
+        }
+        char *slash = strrchr(ancestor, '/');
+        if (!strcmp(ancestor, ".") || !strcmp(ancestor, "/")) {
+            io_error(error, capacity, "resolve log parent"); return false;
+        }
+        if (!slash) { strcpy(ancestor, "."); prefix = 0; }
+        else if (slash == ancestor) { ancestor[1] = 0; prefix = 1; }
+        else { *slash = 0; prefix = (size_t)(slash - ancestor); }
+    }
+    struct stat st;
+    if (stat(resolved, &st) != 0) { io_error(error, capacity, "stat log parent"); return false; }
+    if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; io_error(error, capacity, "resolve log parent"); return false; }
+    const char *suffix = directory + prefix;
+    while (*suffix) {
+        while (*suffix == '/') ++suffix;
+        size_t length = strcspn(suffix, "/");
+        if (!length) break;
+        if ((length == 1 && *suffix == '.') || (length == 2 && !memcmp(suffix, "..", 2))) {
+            snprintf(error, capacity, "LOG_ARGUMENT: missing log directory cannot contain . or .. components"); return false;
+        }
+        size_t used = strlen(resolved);
+        bool separator = used > 1;
+        if (used + separator + length >= PATH_MAX) {
+            snprintf(error, capacity, "LOG_ARGUMENT: log directory too long"); return false;
+        }
+        if (separator) resolved[used++] = '/';
+        memcpy(resolved + used, suffix, length); resolved[used + length] = 0;
+        suffix += length;
+    }
+    return true;
+}
+
 static bool canonical_filename(const char *filename, char *result, size_t capacity,
                                 char *error, size_t error_capacity) {
     if (strlen(filename) >= PATH_MAX - 8) {
@@ -864,7 +987,7 @@ static bool canonical_filename(const char *filename, char *result, size_t capaci
     if (!*base || !strcmp(base, ".") || !strcmp(base, "..")) {
         snprintf(error, error_capacity, "LOG_ARGUMENT: filename needs a file basename"); return false;
     }
-    if (!realpath(directory, resolved)) { io_error(error, error_capacity, "resolve log parent"); return false; }
+    if (!canonical_directory(directory, resolved, error, error_capacity)) return false;
     int length = snprintf(result, capacity, "%s%s%s", resolved, !strcmp(resolved, "/") ? "" : "/", base);
     if (length < 0 || (size_t)length >= capacity - 8) {
         snprintf(error, error_capacity, "LOG_ARGUMENT: filename too long"); return false;
