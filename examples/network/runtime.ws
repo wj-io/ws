@@ -1,5 +1,5 @@
 return {
-   source_root = "../../build/examples/network/current",
+   source_root = "modules",
    modules = {
       relay = {entry_script = "relay/main.ws"},
       tcp = {entry_script = "tcp/main.ws"},

@@ -1,5 +1,5 @@
 return {
-   source_root = "../../build/examples/lualib/current",
+   source_root = "modules",
    modules = {
       app = {entry_script="app/main.ws"},
       peer = {entry_script="peer/main.ws"},

@@ -5,7 +5,6 @@
 ```sh
 make native
 WS=$(make -s print-ws-path)
-"$WS" build --project examples/debug_tools/modules --out build/examples/debug_tools app/main.ws
 "$WS" examples/debug_tools/runtime.ws
 ```
 

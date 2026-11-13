@@ -1,0 +1,863 @@
+{
+  "system": "源码准备与代码缓存",
+  "module": "Runtime / ws.admin",
+  "description": "WS源代码是发行物，生成代码为宿主私有缓存；启动自动整理，管理接口按需后台整理。",
+  "entries": [
+    {
+      "id": "cache-startup",
+      "name": "runtime.cache",
+      "signature": "cache={directory?,prune_on_start?,max_bytes?,max_age_days?,max_scan?,max_delete?,budget_ms?}",
+      "category": "源码准备与缓存",
+      "summary": "WS源码自动编译与启动缓存清理。",
+      "description": [
+        "普通WS入口首次使用时在后台单槽准备，状态LOADING，成功后创建独立VM并初始化；module.load仍yield等待READY，module.start/spawn返回接纳名称。多个实例可复用验证过的不可变代码代，VM不共享Lua闭包或表。",
+        "源码采用编译器双次快照捕获，项目WS/WD/package元数据、入口、server profile和编译器/SDK/catalog构建身份组成缓存键；缓存内容证明和WSMP1完整性校验成功才复用。缓存损坏重建；新源码编译失败不回退旧缓存，报告指向原WS文件。编译不会执行业务入口或gen指令。",
+        "启动、动态目录module.load与普通源码restart共用准备链。restart_sources的显式兼容构建规则仍保留；未登记源码映射的普通源码项目也会自动重新准备。准备失败保留旧READY实例，关闭/新init按既有生命周期语义。",
+        "目录必须为当前用户所有且根目录私有（0700），不允许组/其他用户读写访问；缓存条目有所有权标记，清理不跟随符号链接。活跃VM和准备任务持有共享/独占flock，跨进程清理尝试独占锁，忙则跳过；崩溃后内核释放锁。",
+        "complete仅在完整编译代已发布且内容证明校验后原子发布；不完整目录由下次清理处理。清理有界、best effort；目录元数据/系统调用耗时不是硬抢占限制。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua兼容",
+      "source": "src/cache/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "source_root",
+          "type": "string",
+          "description": "指向WS源码项目目录，相对CONFIG目录；默认.。entry_script保持原始WS路径。显式编译代/兼容Lua入口仍按原loader契约使用。",
+          "required": false
+        },
+        {
+          "name": "--cache-dir",
+          "type": "PATH",
+          "description": "CLI最高优先级，路径相对进程cwd；环境WS_CACHE_DIR次于配置directory。",
+          "required": false
+        },
+        {
+          "name": "cache.directory",
+          "type": "string",
+          "description": "可选，CONFIG目录相对或绝对；优先级CLI >配置>WS_CACHE_DIR>OS默认。不得与源码项目互相包含。",
+          "required": false
+        },
+        {
+          "name": "cache.prune_on_start",
+          "type": "boolean",
+          "description": "默认true；全局配置与日志初始化后、module启动前清理。清理失败ERROR但缓存可用时继续启动，缓存创建失败终止启动。",
+          "required": false
+        },
+        {
+          "name": "cache.max_bytes",
+          "type": "integer",
+          "description": "默认1073741824（1GiB），0关闭，最大1099511627776；缓存根内全部项目的完整代码代内容字节估算配额，非全局硬磁盘上限。",
+          "required": false
+        },
+        {
+          "name": "cache.max_age_days",
+          "type": "integer",
+          "description": "默认30，0关闭，最大36500；按complete元数据mtime/86400秒计算，cache命中刷新mtime。",
+          "required": false
+        },
+        {
+          "name": "cache.max_scan",
+          "type": "integer",
+          "description": "默认128，1..65536；本批候选数量。扫描游标在缓存内保存。",
+          "required": false
+        },
+        {
+          "name": "cache.max_delete",
+          "type": "integer",
+          "description": "默认16，0..65536；本批最多完整删除的代码代数。",
+          "required": false
+        },
+        {
+          "name": "cache.budget_ms",
+          "type": "integer",
+          "description": "默认25，1..60000毫秒，软耗时预算；不能抢占阻塞的文件系统系统调用。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "cache directory",
+          "type": "path",
+          "description": "macOS默认HOME/Library/Caches/ws；Linux默认XDG_CACHE_HOME/ws或HOME/.cache/ws。entries/<SHA256>/compiled/.ws-generations/<build_id>存放内部代码与WSMP1，locks保存进程间锁；用户不处理Lua/current。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。",
+        "清理作用于所选缓存根的所有项目。容量账本在发布/删除时协调更新，缺失/损坏时最多65536条元数据有界重建；容量是代码内容估计，不是硬磁盘限额，配额超出或单次未清完可继续显式调用。稳定锁文件保留以避免跨进程锁inode竞争。"
+      ],
+      "examples": [
+        {
+          "title": "使用方式；管理调用只能在管理实例任务中执行",
+          "language": "lua",
+          "code": "-- runtime.ws\nreturn {source_root=\"modules\",cache={max_age_days=30,prune_on_start=true},modules={app={entry_script=\"app/main.ws\"}},start={{name=\"app\"}}}"
+        }
+      ]
+    },
+    {
+      "id": "cache-types",
+      "name": "WsCache / WsCacheLease / WsCachePruneOptions / WsCachePruneResult",
+      "signature": "opaque handles + bounded options/result",
+      "category": "源码准备与缓存",
+      "summary": "底层缓存句柄、版本pin及清理参数/结果。",
+      "description": [
+        "WsCache只包含稳定目录句柄语义，操作期间必须保持有效；lease独立于cache句柄寿命，持有进程间锁，必须release。",
+        "C参数无自动默认值；调用方填全，Runtime的默认值见cache启动配置。并发准备靠每键flock协调；清理使用独占条目锁且不等待。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "options.max_bytes",
+          "type": "uint64_t",
+          "description": "0关闭容量清理；按整个缓存根的generation内容字节估算配额。",
+          "required": true
+        },
+        {
+          "name": "options.max_age_seconds",
+          "type": "uint64_t",
+          "description": "0关闭年龄清理；秒。",
+          "required": true
+        },
+        {
+          "name": "options.max_scan",
+          "type": "unsigned",
+          "description": "1..65536条候选。",
+          "required": true
+        },
+        {
+          "name": "options.max_delete",
+          "type": "unsigned",
+          "description": "0..65536条完整代码代；0只扫描。",
+          "required": true
+        },
+        {
+          "name": "options.budget_ms",
+          "type": "unsigned",
+          "description": "1..60000毫秒软预算，不抢占内核IO。",
+          "required": true
+        },
+        {
+          "name": "options.clear",
+          "type": "bool",
+          "description": "true忽略年龄/容量条件，但仍受预算与锁保护。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "result.scanned / deleted / freed_bytes / skipped_in_use / failed / total_bytes",
+          "type": "uint64_t",
+          "description": "依次为本批扫描条目、完整删除数、实际释放文件字节、使用中跳过数、失败数、缓存根内剩余完整代码内容的账本估计字节。total_bytes不包含锁/元数据，不是精确磁盘占用；锁忙时未取得估计可为0。",
+          "required": true
+        },
+        {
+          "name": "result.more",
+          "type": "bool",
+          "description": "本次预算/数量或其它清理器占用导致可能仍有待处理内容。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ],
+      "aliases": [
+        "WsCache",
+        "WsCacheLease",
+        "WsCachePruneOptions",
+        "WsCachePruneResult"
+      ]
+    },
+    {
+      "id": "cache-c-open",
+      "name": "ws_cache_open",
+      "signature": "WsCache *ws_cache_open(const char *directory,char *error,size_t capacity)",
+      "category": "源码准备与缓存",
+      "summary": "打开或创建私有代码缓存。",
+      "description": [
+        "同步C接口，只操作宿主缓存，不进入业务VM。读写系统调用可能阻塞；运行中应由后台线程调用。取得锁最多等待10秒（acquire），prune锁非等待。资源所有权及部分失败语义见类型与签名。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "directory",
+          "type": "const char*",
+          "description": "NULL/空按环境与系统默认；完整非空路径不得含NUL，最终目录必须私有且非符号链接。",
+          "required": false
+        },
+        {
+          "name": "error / capacity",
+          "type": "char* / size_t",
+          "description": "调用方有界错误缓冲区及容量。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "cache",
+          "type": "WsCache*|NULL",
+          "description": "成功句柄，调用方close；失败NULL。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-close",
+      "name": "ws_cache_close",
+      "signature": "void ws_cache_close(WsCache *cache)",
+      "category": "源码准备与缓存",
+      "summary": "释放句柄。",
+      "description": [
+        "同步C接口，不进入业务VM、不等待文件锁；借用字符串的寿命及句柄释放顺序见参数与返回值。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "cache",
+          "type": "WsCache*|NULL",
+          "description": "所有使用该句柄的操作完成后调用；NULL可接受。",
+          "required": true
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-directory",
+      "name": "ws_cache_directory",
+      "signature": "const char *ws_cache_directory(const WsCache *cache)",
+      "category": "源码准备与缓存",
+      "summary": "查询规范化缓存根。",
+      "description": [
+        "同步C接口，不进入业务VM、不等待文件锁；借用字符串的寿命及句柄释放顺序见参数与返回值。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "cache",
+          "type": "WsCache*|NULL",
+          "description": "缓存句柄。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "directory",
+          "type": "const char*|NULL",
+          "description": "借用字符串，cache关闭后失效；不读FS。",
+          "required": true
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-acquire",
+      "name": "ws_cache_acquire",
+      "signature": "WsCacheLease *ws_cache_acquire(WsCache *cache,const char *key,bool *hit,char *error,size_t capacity)",
+      "category": "源码准备与缓存",
+      "summary": "取得已验证代码代或独占准备槽。",
+      "description": [
+        "同步C接口，只操作宿主缓存，不进入业务VM。读写系统调用可能阻塞；运行中应由后台线程调用。取得锁最多等待10秒（acquire），prune锁非等待。资源所有权及部分失败语义见类型与签名。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "cache",
+          "type": "WsCache*",
+          "description": "稳定缓存句柄。",
+          "required": true
+        },
+        {
+          "name": "key",
+          "type": "const char*",
+          "description": "64字符小写SHA256。",
+          "required": true
+        },
+        {
+          "name": "hit",
+          "type": "bool*",
+          "description": "输出是否命中完整有效代。",
+          "required": true
+        },
+        {
+          "name": "error / capacity",
+          "type": "char* / size_t",
+          "description": "错误缓冲。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "lease",
+          "type": "WsCacheLease*|NULL",
+          "description": "命中持共享pin；未命中持独占锁，调用方编译后publish或失败release。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-output",
+      "name": "ws_cache_output",
+      "signature": "const char *ws_cache_output(const WsCacheLease *lease)",
+      "category": "源码准备与缓存",
+      "summary": "查询编译器内部发布目录。",
+      "description": [
+        "同步C接口，不进入业务VM、不等待文件锁；借用字符串的寿命及句柄释放顺序见参数与返回值。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "lease",
+          "type": "WsCacheLease*",
+          "description": "必填有效lease。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "path",
+          "type": "const char*",
+          "description": "借用字符串，到release为止；只供内部编译器使用。",
+          "required": true
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-generation",
+      "name": "ws_cache_generation",
+      "signature": "const char *ws_cache_generation(const WsCacheLease *lease)",
+      "category": "源码准备与缓存",
+      "summary": "查询精确物理代码代。",
+      "description": [
+        "同步C接口，不进入业务VM、不等待文件锁；借用字符串的寿命及句柄释放顺序见参数与返回值。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "lease",
+          "type": "WsCacheLease*",
+          "description": "有效命中或已publish的lease。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "path",
+          "type": "const char*",
+          "description": "lease持有的精确物理目录；不跟随current，release后失效。",
+          "required": true
+        }
+      ],
+      "errors": [],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-publish",
+      "name": "ws_cache_publish",
+      "signature": "bool ws_cache_publish(WsCacheLease *lease,const char *build_id,char *error,size_t capacity)",
+      "category": "源码准备与缓存",
+      "summary": "校验完整代后发布缓存并转为共享pin。",
+      "description": [
+        "同步C接口，只操作宿主缓存，不进入业务VM。读写系统调用可能阻塞；运行中应由后台线程调用。取得锁最多等待10秒（acquire），prune锁非等待。资源所有权及部分失败语义见类型与签名。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "lease",
+          "type": "WsCacheLease*",
+          "description": "未命中的独占lease。",
+          "required": true
+        },
+        {
+          "name": "build_id",
+          "type": "const char*",
+          "description": "编译器发布的64字符SHA256，必须对应output/.ws-generations目录。",
+          "required": true
+        },
+        {
+          "name": "error / capacity",
+          "type": "char* / size_t",
+          "description": "错误缓冲。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "bool",
+          "description": "成功可加载generation；失败不得执行候选，调用方release，不回滚已写入内部文件。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-release",
+      "name": "ws_cache_release",
+      "signature": "void ws_cache_release(WsCacheLease *lease)",
+      "category": "源码准备与缓存",
+      "summary": "释放缓存pin/准备锁。",
+      "description": [
+        "同步C接口，不进入业务VM、不等待文件锁；借用字符串的寿命及句柄释放顺序见参数与返回值。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "lease",
+          "type": "WsCacheLease*|NULL",
+          "description": "可NULL；不删除代码，关闭fd，lease只能释放一次。",
+          "required": true
+        }
+      ],
+      "returns": [],
+      "errors": [],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-c-prune",
+      "name": "ws_cache_prune",
+      "signature": "bool ws_cache_prune(WsCache *cache,const WsCachePruneOptions *options,WsCachePruneResult *result,char *error,size_t capacity)",
+      "category": "源码准备与缓存",
+      "summary": "有界清理未使用的缓存代码代。",
+      "description": [
+        "同步C接口，只操作宿主缓存，不进入业务VM。读写系统调用可能阻塞；运行中应由后台线程调用。取得锁最多等待10秒（acquire），prune锁非等待。资源所有权及部分失败语义见类型与签名。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/cache/cache.h",
+      "params": [
+        {
+          "name": "cache",
+          "type": "WsCache*",
+          "description": "调用期间有效。",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "const WsCachePruneOptions*",
+          "description": "所有字段必填，范围见类型条目。",
+          "required": true
+        },
+        {
+          "name": "result",
+          "type": "WsCachePruneResult*",
+          "description": "必填，调用开始归零，部分失败仍保留实际进度。",
+          "required": true
+        },
+        {
+          "name": "error / capacity",
+          "type": "char* / size_t",
+          "description": "错误缓冲。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "bool",
+          "description": "false为实际失败；预算未完成/锁忙是正常控制流，结果more或skipped_in_use。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "cache-compiler-prepare",
+      "name": "ws_compiler_prepare_source",
+      "signature": "int ws_compiler_prepare_source(const char *project,const char *entry,WsCache *cache,WsCacheLease **lease,char *out_root,size_t root_capacity,char *error,size_t error_capacity)",
+      "category": "源码准备与缓存",
+      "summary": "从同一WS快照透明准备server代码代。",
+      "description": [
+        "纯编译准备，不执行入口或gen；命中使用内容证明校验，未命中从捕获的同一份源码生成代码、映射及manifest，成功后pin精确物理代。"
+      ],
+      "status": "internal",
+      "language": "C",
+      "source": "src/compiler/compiler.h",
+      "params": [
+        {
+          "name": "project / entry",
+          "type": "const char*",
+          "description": "真实WS项目根与相对普通.ws入口，不接受test/gen入口。",
+          "required": true
+        },
+        {
+          "name": "cache",
+          "type": "WsCache*",
+          "description": "稳定缓存句柄；与项目根不互相包含。",
+          "required": true
+        },
+        {
+          "name": "lease",
+          "type": "WsCacheLease**",
+          "description": "输出pin，失败NULL；成功调用方release。",
+          "required": true
+        },
+        {
+          "name": "out_root / root_capacity",
+          "type": "char* / size_t",
+          "description": "精确物理代目录缓冲，非业务source_root。",
+          "required": true
+        },
+        {
+          "name": "error / error_capacity",
+          "type": "char* / size_t",
+          "description": "有界WS诊断/基础设施错误。",
+          "required": true
+        }
+      ],
+      "returns": [
+        {
+          "name": "status",
+          "type": "int",
+          "description": "0成功；1编译诊断；2调用/IO/预算失败。独立编译VM默认128MiB/10秒，文件/输出预算沿原编译器契约。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "宿主C调用片段；运行中在工作线程准备/清理",
+          "language": "c",
+          "code": "char error[256];\nWsCache *cache=ws_cache_open(NULL,error,sizeof error);\nif(!cache){ fprintf(stderr,\"%s\\n\",error); return 1; }\nWsCacheLease *lease=NULL;\nchar generation[4096];\nint status=ws_compiler_prepare_source(\"/srv/app/modules\",\"app/main.ws\",cache,\n    &lease,generation,sizeof generation,error,sizeof error);\nif(status) fprintf(stderr,\"%s\\n\",error);\n/* 成功时在所有使用generation的loader/VM关闭之后释放pin。 */\nws_cache_release(lease);\nWsCachePruneOptions opts={.max_age_seconds=30*86400,.max_scan=128,\n    .max_delete=16,.budget_ms=25};\nWsCachePruneResult result;\nif(!ws_cache_prune(cache,&opts,&result,error,sizeof error))\n    fprintf(stderr,\"%s\\n\",error); /* 宿主边界同时记录框架ERROR。 */\nws_cache_close(cache);"
+        }
+      ]
+    },
+    {
+      "id": "admin-cache-status",
+      "name": "admin.cache_status",
+      "signature": "admin.cache_status() → status",
+      "category": "源码准备与缓存",
+      "summary": "查询当前Runtime的缓存位置与清理状态。",
+      "description": [
+        "只允许真实管理实例或显式admin_modules授权。同步、不yield、不扫描缓存；不公布完整全局磁盘用量。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua兼容",
+      "source": "src/cache/runtime_adapter.inc",
+      "params": [],
+      "returns": [
+        {
+          "name": "status.directory",
+          "type": "string",
+          "description": "当前规范化私有缓存目录。",
+          "required": true
+        },
+        {
+          "name": "status.schema",
+          "type": "string",
+          "description": "ws-runtime-source-v1。",
+          "required": true
+        },
+        {
+          "name": "status.prune_pending",
+          "type": "boolean",
+          "description": "本Runtime有尚未取回的清理任务。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "使用方式；管理调用只能在管理实例任务中执行",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\");return admin.cache_status()"
+        }
+      ]
+    },
+    {
+      "id": "admin-cache-prune",
+      "name": "admin.cache_prune",
+      "signature": "admin.cache_prune(options?) → result",
+      "category": "源码准备与缓存",
+      "summary": "后台清理未使用的代码缓存。",
+      "description": [
+        "仅管理授权任务可调用；yield等待后台C任务返回，不阻塞调度器执行文件操作。每Runtime最多一个在途清理，忙时CACHE_PRUNE_BUSY；不启常驻线程，不保持空进程存活。",
+        "等待任务取消/VM关闭不撤销已完成删除；后台任务可继续，Runtime销毁等待回收。不得强删其它进程/本进程正在使用的代码代，进程间flock失败直接跳过。",
+        "实际失败安全ERROR，清理失败不改变其它业务结果。调用前非法参数/权限失败抛异常，已接纳失败返回ok=false。"
+      ],
+      "status": "implemented",
+      "language": "WS / Lua兼容",
+      "source": "src/cache/runtime_adapter.inc",
+      "params": [
+        {
+          "name": "options",
+          "type": "table|nil",
+          "description": "默认沿Runtime cache设置；未知字段拒绝。",
+          "required": false
+        },
+        {
+          "name": "options.max_bytes",
+          "type": "integer",
+          "description": "0..1099511627776字节；默认沿配置。",
+          "required": false
+        },
+        {
+          "name": "options.max_age_days",
+          "type": "integer",
+          "description": "0..36500天，0关闭；默认沿配置。",
+          "required": false
+        },
+        {
+          "name": "options.max_scan",
+          "type": "integer",
+          "description": "1..65536；默认沿配置。",
+          "required": false
+        },
+        {
+          "name": "options.max_delete",
+          "type": "integer",
+          "description": "0..65536；默认沿配置，0只扫描。",
+          "required": false
+        },
+        {
+          "name": "options.budget_ms",
+          "type": "integer",
+          "description": "1..60000毫秒软预算；默认沿配置。",
+          "required": false
+        },
+        {
+          "name": "options.clear",
+          "type": "boolean",
+          "description": "默认false；true删除所有符合安全条件的未使用条目，仍受数量/时间预算约束。",
+          "required": false
+        }
+      ],
+      "returns": [
+        {
+          "name": "result.ok",
+          "type": "boolean",
+          "description": "完成本批且无实际错误为true；锁忙/预算到期仍true。",
+          "required": true
+        },
+        {
+          "name": "result.error",
+          "type": "string|nil",
+          "description": "基础设施或部分清理失败安全错误码；进度不回滚。",
+          "required": true
+        },
+        {
+          "name": "result.scanned",
+          "type": "integer",
+          "description": "扫描数。",
+          "required": true
+        },
+        {
+          "name": "result.deleted",
+          "type": "integer",
+          "description": "完整删除条目数。",
+          "required": true
+        },
+        {
+          "name": "result.freed_bytes",
+          "type": "integer",
+          "description": "实际释放文件字节。",
+          "required": true
+        },
+        {
+          "name": "result.skipped_in_use",
+          "type": "integer",
+          "description": "使用中跳过数。",
+          "required": true
+        },
+        {
+          "name": "result.failed",
+          "type": "integer",
+          "description": "条目失败计数；接纳/打开失败可能为0。",
+          "required": true
+        },
+        {
+          "name": "result.total_bytes",
+          "type": "integer",
+          "description": "缓存根内完整代码内容的全局账本估计，非实际磁盘占用；锁忙时为0。",
+          "required": true
+        },
+        {
+          "name": "result.more",
+          "type": "boolean",
+          "description": "可能仍有待整理内容，可在稍后再次调用；禁止忙循环。",
+          "required": true
+        }
+      ],
+      "errors": [
+        {
+          "code": "CACHE_* / COMPILER_* / OUT_OF_MEMORY",
+          "description": "实际失败返回NULL/false/非零（C）或抛异常/返回ok=false（管理API）；错误文本有界，资源仍须按所有权释放。"
+        }
+      ],
+      "notes": [
+        "缓存不是发行物；WS源码、依赖与编译器身份决定代码版本。修改源码不会自动替换正在运行的VM，不等于保留状态热更新。"
+      ],
+      "examples": [
+        {
+          "title": "使用方式；管理调用只能在管理实例任务中执行",
+          "language": "lua",
+          "code": "local admin=require(\"ws.admin\")\nreturn admin.cache_prune({max_age_days=30,max_scan=128,max_delete=16})"
+        }
+      ]
+    }
+  ]
+}

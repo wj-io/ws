@@ -31,15 +31,16 @@
       "category": "module装载",
       "summary": "按目录按需加载C或WS框架module，并等待初始化完成。",
       "description": [
-        "返回精确实例名，可直接用于module.call/send。C来自module.dylib/so；WS来自已显式构建的current，不在加载时编译。",
+        "返回精确实例名，可直接用于module.call/send。C来自module.dylib/so；普通WS目录从原始源码透明准备私有代码缓存，显式编译目录保留兼容。",
         "可yield，只允许managed Task；源码加载/prepare、普通coroutine、测试predicate/micro或关闭期间拒绝。循环初始化依赖应报告错误，不无限相互等待。",
         "单例重复load等待同一实例READY；多例无id创建新实例，有id时复用该精确实例。已READY实例不会因重复load重新初始化。",
         "已有多例定义时，省略instance_mode沿用multiple，省略id仍创建新实例；不会隐式切回单例。",
         "ws.telnet_debug、ws.http_debug、ws.http_server、ws.mysql、ws.redis是保留系统module，来自固定可信部署目录。前两者是管理module，自动取得ws.admin；ws.http_server仅为普通MQ适配module，无管理权限；ws.mysql/ws.redis是普通原生module，无管理权限。ws.http是当前VM内的基础组件，无需module.load。",
         "内置ws.telnet_debug/ws.http_debug固定singleton，ws.http_server/ws.mysql/ws.redis固定multiple；省略模式沿用catalog值。CLI --mod默认参数且重复别名去重；应用module.load多例无id则每次创建新实例。",
-        "首次/新实例load仍只读取已发布入口，不因restart_sources自动编译；后续显式module.restart与auto_restart才按可信重启来源准备新候选。每个实例实际args由框架保留，重启不改用另一实例或定义当前参数。",
+        "首次/新实例load会从普通WS源码准备代码代；显式restart_sources继续控制兼容重编译来源。每个实例实际args由框架保留，重启不改用另一实例或定义当前参数。",
         "module.load也接受真实系统catalog的短别名telnet_debug、http_debug、http_server、mysql、redis，在定义/实例查找前原子归一为对应的ws.全名；随后仍核对固定可信来源和catalog模式，短名不是业务搜索根或授权绕过。未知短业务名仍INVALID_EXTENSION_NAME，普通目录module继续用c./ws.前缀。",
-        "系统原生module ws.mysql/ws.redis 通过 args.section 选择 ws.conf 段名，默认分别为 mysql/redis；多实例可各自读取不同段，section 只在 init 时生效。"
+        "系统原生module ws.mysql/ws.redis 通过 args.section 选择 ws.conf 段名，默认分别为 mysql/redis；多实例可各自读取不同段，section 只在 init 时生效。",
+        "普通WS目录可直接提供package.wd/main.ws，module_paths.ws指向源码目录；无需current或手动build，先后台严格检查编译再等待READY。内置系统catalog仍按可信固定来源加载，C原生module仍是平台动态库。"
       ],
       "status": "implemented",
       "language": "Lua",
@@ -232,7 +233,7 @@
         {
           "title": "使用样例",
           "language": "ws",
-          "code": "return {\n source_root=\"build/app/current\",\n module_paths={c=\"build/macos-arm64/modules/c\",ws=\"build/macos-arm64/modules/ws\"},\n modules={app={entry_script=\"app/main.ws\"}},start={{name=\"app\"}},\n}"
+          "code": "return {\n source_root=\"modules\",\n module_paths={c=\"build/macos-arm64/modules/c\",ws=\"build/macos-arm64/modules/ws\"},\n modules={app={entry_script=\"app/main.ws\"}},start={{name=\"app\"}},\n}"
         }
       ]
     },
@@ -280,7 +281,7 @@
         {
           "title": "使用样例",
           "language": "ws",
-          "code": "return {source_root=\"build/app/current\",modules={\n calc={native_library=\"build/macos-arm64/modules/c/counter/module.dylib\",startup_args={initial=3}},\n},start={{name=\"calc\"}}}"
+          "code": "return {source_root=\"modules\",modules={\n calc={native_library=\"build/macos-arm64/modules/c/counter/module.dylib\",startup_args={initial=3}},\n},start={{name=\"calc\"}}}"
         }
       ]
     },

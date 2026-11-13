@@ -54,7 +54,7 @@
 - VSCode统一WS Language扩展在`extensions/ws-language/`，一个VSIX同时提供语言工具与type=`ws`的launch/attach调试；旧Lua调试VSIX保留兼容。`make vscode-extension`打包，`make test-ide`验证协议；保持launch子进程所有权与外部attach分离行为明确。运行时仍保留权限、容量、序列化和生命周期检查。
 - `ws.telnet_debug`是按需启动的内置系统管理module，支持`module.load("ws.telnet_debug")`及`ws --mod telnet_debug [CONFIG.ws]`，无参数/配置段覆盖时默认监听`127.0.0.1:32323`；真实内置来源自动获得`ws.admin`，不得要求用户重复设置`admin_modules`。该配置仍可授权自定义管理实例；业务同名、package声明或搜索根覆盖不能冒充内置身份。`--mod`仅接受系统catalog名称，不将任意业务module自动授予管理权限。终端脚本示例优先直接单行/多行`exec`，不要求配置`admin_script_root`；可选`execfile`继续执行原有目录边界。统计开关默认关闭，不随终端加载自动开启。
 - 已实现来源格式为`ws-source-map-v1`，生成`.lua.wsmap`（WSMP1数据）绑定实际Lua SHA-256并封存原始WS字节、生成行表与绑定来源。未知行必须保持0；调试/日志等读取所属VM捕获版本，不用当前磁盘替换，也不按变量名前缀隐藏用户值。变更需同步编译器、loader、调试、采集和文档；行映射不等于完整列/表达式映射或活栈热更新。
-- examples业务源码与运行/测试配置统一`.ws`，目录声明统一`package.wd`（受限字面量元数据，不是一般类型声明）。业务先显式构建；生产与测试产物分离，`ws.tests.ws`可用source_root覆盖测试代。可信配置profile保留标准库/lax、宏禁、编译期不执行import；可信启动配置的生产.test.ws/_test.lua与ws.test禁令覆盖其loadfile/dofile/require及缓存/preload；业务VM的原生Lua路径不受该限制。
+- examples业务源码与运行/测试配置统一`.ws`，目录声明统一`package.wd`（受限字面量元数据，不是一般类型声明）。普通服务直接使用WS源码，由运行时严格检查并准备私有缓存；生产与测试产物分离，`ws.tests.ws`可用source_root覆盖测试代。可信配置profile保留标准库/lax、宏禁、编译期不执行import；可信启动配置的生产.test.ws/_test.lua与ws.test禁令覆盖其loadfile/dofile/require及缓存/preload；业务VM的原生Lua路径不受该限制。
 - 保留的API文档Lua片段标明兼容范围，不能未经逐项严格类型检查就改标签宣称全部WS通过；完整可运行WS示例维护在examples并运行其构建/执行检查。
 
 ## 全局配置分段
@@ -99,7 +99,7 @@
 - 可信启动配置 `restart_sources[定义名]={project_root,build_root?}` 最多 128 项，路径相对配置目录固定选择；默认输出 `project_root/.ws-restart/<定义名>`。仅普通 WS 入口适用（包括目录 module 的 main.ws），使用生产 server profile、独立缓存及 compiler report build_id 固定物理代；不得覆盖共享生产 output。拒系统 catalog 保留名、c. 或已知 native 入口，不接受 HTTP/业务 load 参数提供源码根。后台只接收复制的来源参数，不执行源码入口、不读取其它 VM 堆或借用调用方权限。
 - 重启缓存按真实路径检查冲突：不同定义不能共用同一真实 `build_root`，缓存根不能等于或包含进程初始 `source_root` / 各 Definition 的 `source_root`，不能位于内置系统 catalog 内部或包含其目录；项目输入/输出所有权继续由编译器检查。后台以 `RESTART_CACHE_CONFLICT` 写入 `restart_error` 并保留旧 VM，不修改启动配置或已有发布代，不能把异步准备失败伪装成接纳请求未发生。
 - 可选关闭回调由 `shutdown_export`（默认 `shutdown`）指定，参数为 `stop` / `restart`；定义和首次 `module.load` 的 `shutdown_timeout_ms` 默认 5000，范围 1..60000 毫秒。回调在旧 VM 的 QUIESCING 阶段可 yield，结束/报错/超时后取消剩余旧任务，完整关闭旧 VM 与原生资源才执行新实例 init。用户选择的策略为关闭异常记日志后强制旧关并继续重启；`shutdown_error` 独立保留，不由新 READY 清除。没有回调的普通 stop 保留原排空语义；fatal/OOM/初始化失败/进程销毁不调用业务回调。相关失败必须写 `ws.module` 错误日志，包含精确实例、编号、阶段和旧/新世代；日志自身失败有有界 stderr 兜底，不把恢复性准备失败计入进程致命错误。
-- 未登记源码项目时刷新保存的原 `source_root` 或受信 catalog/current，加载最新已发布 Lua/WS 代；仅修改磁盘原始 WS 不表示已有编译产物自动改变。manifest/wsmap/display 原始路径不是重编译读取权限。其它实例继续自己的不可变捕获；测试框架保持封存身份/profile 检查。C 动态库在实例重启期间不换载，原生库升级仍需宿主进程重启。完整热更新的多代状态/协程保留能力仍未实现。
+- 普通WS源码入口重启时从保存的原 `source_root` 或源码catalog准备最新代码，无需登记restart_sources；显式编译来源仍刷新已发布代。修改磁盘WS不会自行替换活跃VM。manifest/wsmap/display 原始路径不是重编译读取权限。其它实例继续自己的不可变捕获；测试框架保持封存身份/profile 检查。C 动态库在实例重启期间不换载，原生库升级仍需宿主进程重启。完整热更新的多代状态/协程保留能力仍未实现。
 
 ## WS 文档注释与编辑器导航
 
@@ -164,3 +164,10 @@
 - `ws.debug.list/call` 仅管理授权实例可用；call必须携带精确expected_incarnation并复用原生管理任务预算，不生成或执行拼接源码，不走业务dispatch。关闭VM自动撤销，重启重新注册；有副作用命令要求confirmed，超时不保证撤销副作用，不重试。错误日志只保留安全摘要与有界累计计数，日志失败有界宿主兜底。
 - Telnet通过tools/tool使用统一功能；Web业务工具页自动表单及metrics/table/form/json布局。自定义HTML/JS资源包未实现，不向主后台注入脚本。HTTP入口继续认证与Host/Origin/请求头检查，MQ不能冒充管理HTTP；页面绑定目录快照世代，实际失败进入持久错误对话框。
 - Telnet历史每连接100条/64KiB、不落盘、不保存auth与exec源码；上下键支持分包CSI/SS3、草稿恢复，history clear清理。字符模式通过ECHO/SGA协商，普通输出仍转义控制字符，固定编辑序列原样发送。注册、调用、关闭及永久OOM资源回收变更须维护对应端到端与故障注入验证。
+
+## 运行时源码准备与缓存
+
+- 开发者发行WS/WD/package.wd与业务资源，source_root/module_paths.ws指向源码；普通启动、module.load/start/spawn与源码restart共用独立编译器和不可变代码代，不要求预构建Lua。显式编译代与Lua兼容契约保留，ws check/build仍用于可选预检/高级显式输出，普通服务不执行gen指令。
+- 私有缓存优先级CLI --cache-dir > root cache.directory（相对CONFIG）> WS_CACHE_DIR > OS用户缓存。缓存与WS项目目录不相互包含；键绑定双次捕获的WS/WD/package源字节、入口、profile、编译器/SDK/catalog及VM/Host构建身份，验证代码代内容与映射后复用，损坏重建，新源码失败不回退旧缓存。
+- 每Runtime单槽初始准备队列，LOADING保留名称和incarnation；工作线程不访问业务堆，只传复制路径/独立结果，提交及VM建立在调度边界。stop取消候选不得复活；源码restart仍旧READY准备失败保留、成功安全关闭后新init。测试运行器继续使用封存测试代，不走生产自动源码编译。
+- 活跃VM/候选持有跨进程flock pin；清理不等待或强删使用中版本，只操作有所有权标记的条目，不跟随链接。启动日志/配置完成后有界清理，默认30天/1GiB代码内容全局估算配额、扫描128/删除16/25ms软预算，IO系统调用不可抢占，容量是全局代码内容账本估计而非实际磁盘硬限额。失败ERROR但缓存可用时不终止启动；底层ws_cache_prune保留部分结果，admin.cache_prune由管理任务yield等待后台工作，取消不回滚删除，无常驻线程。

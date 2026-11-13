@@ -350,8 +350,12 @@ static int native_load_continue(lua_State *L, int status,
     Module *target = task->load_target;
     task->load_target = NULL;
     lua_settop(L, 0);
-    if (task->load_error[0])
+    if (task->load_error[0]) {
+        if(target&&target->def->source_ws&&target->incarnation==task->load_incarnation&&
+           !strcmp(task->load_error,"MODULE_START_FAILED")&&target->failure[0])
+            return luaL_error(L,"MODULE_START_FAILED: %s",target->failure);
         return luaL_error(L, "%s", task->load_error);
+    }
     if (!target || target->incarnation != task->load_incarnation ||
         target->state != M_READY || target->fatal)
         return luaL_error(L, "MODULE_START_FAILED");
@@ -539,7 +543,10 @@ static int api_load_impl(lua_State *L) {
                 return luaL_error(L, "EXTENSION_NOT_FOUND: %s", name);
             }
         } else {
-            if (snprintf(folder, sizeof folder, "%s/current", resolved) >=
+            struct stat source_status;
+            bool raw=snprintf(folder,sizeof folder,"%s/main.ws",resolved)<(int)sizeof folder && !lstat(folder,&source_status) && S_ISREG(source_status.st_mode);
+            if(raw)snprintf(entry,sizeof entry,"%s",resolved);
+            else if (snprintf(folder, sizeof folder, "%s/current", resolved) >=
                     (int)sizeof folder ||
                 !realpath(folder, entry) || !native_below(root, entry)) {
                 ws_payload_clear(&arguments);

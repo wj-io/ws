@@ -89,7 +89,7 @@ make vscode-extension
 
 `make test` 需要 Node.js 18+。首次运行前，执行 `npm --prefix modules/ws/http_debug/web ci --no-audit --no-fund` 安装锁定的 React 页面交互测试依赖；普通构建不会隐式安装依赖或联网。编辑器调试插件测试可用 `TEST_IDE=0` 跳过，本机 socket 监控测试可用 `TEST_MONITOR=0` 跳过。
 
-每个系统的 `native` 构建生成唯一业务可执行入口 `build/<platform>/bin/ws`、独立 I/O 库 `build/<platform>/lib/libwsio.dylib`（macOS）或 `libwsio.so`（Linux），并构建 `build/<platform>/modules/c/`（包含 `ws.mysql`、`ws.redis` 原生动态库）与 `build/<platform>/modules/ws/` 中的具名扩展。`lualib/**/library.json` 登记的C类库仍静态链接、WS/Lua类库嵌入可执行文件，`.wd` 自动合并到SDK。Lua 已静态链接进 `ws`；部署保留 `bin/ws` 与 `lib/libwsio.*` 的相对位置，另带所需具名module动态库/构建代、业务构建代和配置，无需另带 `lua`。服务启动加载 I/O 库；`check/build/--version` 不加载该库。
+每个系统的 `native` 构建生成唯一业务可执行入口 `build/<platform>/bin/ws`、独立 I/O 库 `build/<platform>/lib/libwsio.dylib`（macOS）或 `libwsio.so`（Linux），并构建 `build/<platform>/modules/c/`（包含 `ws.mysql`、`ws.redis` 原生动态库）与 `build/<platform>/modules/ws/` 中的具名扩展。`lualib/**/library.json` 登记的C类库仍静态链接、WS/Lua类库嵌入可执行文件，`.wd` 自动合并到SDK。Lua 已静态链接进 `ws`；部署保留 `bin/ws` 与 `lib/libwsio.*` 的相对位置，另带所需具名module动态库/构建代、业务WS源码/声明/资源和配置，无需另带 `lua`。服务启动加载 I/O 库；`check/build/--version` 不加载该库。
 
 构建与测试会按需生成内部解释器 `build/<platform>/tools/lua`，供编译器自举、热更新模型与上游测试使用，不属于业务发布文件。
 
@@ -160,13 +160,21 @@ make install PREFIX="$HOME/tools/ws" BUILD=build/custom-native
 ```sh
 WS=$(make -s print-ws-path)
 "$WS" check --project examples/ws_language/modules
+# 可选：提前检查/构建；直接运行不需要此步
 python3 tools/build_examples.py --only ws_language
 "$WS" examples/ws_language/runtime.ws
 ```
 
-全部示例作者态均为`.ws`（目录元数据`package.wd`及YAML/INI/Python保留各自格式），说明见[examples/README.md](examples/README.md)。`make examples`统一生成10组生产代和2组独立测试代，`make demo`与运行测试依赖该构建；`python3 tests/test_examples.py`验证真实运行与测试隔离。运行/测试配置可用`runtime.ws`/`ws.tests.ws`，由可信控制面单文件编译，业务模块仍须显式构建。未指定测试配置时优先当前目录`ws.tests.ws`再回退兼容`ws.test.lua`；都不存在时自动发现源码测试；清单未指定runtime时，同目录优先`runtime.ws`再回退`runtime.lua`，显式字段优先。测试清单的`source_root`可覆盖到`build/examples/<name>-test/current`；`entry_script`和测试`file`可使用原`.ws`身份，运行时通过真实映射定位Lua，不做纯后缀改名。
+全部示例作者态均为`.ws`（目录元数据`package.wd`及YAML/INI/Python保留各自格式），说明见[examples/README.md](examples/README.md)。`make examples`统一生成10组生产代和2组独立测试代，`make demo`与运行测试依赖该构建；`python3 tests/test_examples.py`验证真实运行与测试隔离。运行/测试配置可用`runtime.ws`/`ws.tests.ws`，由可信控制面单文件编译，业务模块从WS源码透明检查并准备缓存。未指定测试配置时优先当前目录`ws.tests.ws`再回退兼容`ws.test.lua`；都不存在时自动发现源码测试；清单未指定runtime时，同目录优先`runtime.ws`再回退`runtime.lua`，显式字段优先。测试清单的`source_root`可覆盖到`build/examples/<name>-test/current`；`entry_script`和测试`file`可使用原`.ws`身份，运行时通过真实映射定位Lua，不做纯后缀改名。
 
-完整示例输出 `WS_LANGUAGE_RPC_OK … 42`，包含泛型、多返回值、`<close>` 和多 VM RPC。`.ws` 与现有源码一样用 `package.wd` 声明 module/public 归属；编译器提前拒绝跨 module 私有导入、生产测试引用和可静态发现的类型错误。产物在输出目录的独立 generation 中，完整构建成功后才原子切换 `current`；运行配置的 `source_root` 指向 `current`。
+完整示例输出 `WS_LANGUAGE_RPC_OK … 42`，包含泛型、多返回值、`<close>` 和多 VM RPC。`.ws` 与现有源码一样用 `package.wd` 声明 module/public 归属；编译器提前拒绝跨 module 私有导入、生产测试引用和可静态发现的类型错误。产物在输出目录的独立 generation 中，完整构建成功后才原子切换 `current`；普通运行配置的 `source_root` 指向WS源码目录；显式current路径仅保留兼容工具用途。
+
+运行时源码缓存默认位于macOS `~/Library/Caches/ws`、Linux `${XDG_CACHE_HOME:-~/.cache}/ws`；
+优先级为 `--cache-dir DIR` > 启动配置 `cache.directory` > `WS_CACHE_DIR` > 系统默认。
+缓存目录与WS项目目录必须分开，源码目录可以只读。代码版本固定源码/编译器/SDK/VM身份，校验完整性后复用；
+源码错误不会静默使用旧缓存。启动默认有界整理（30天、1GiB代码内容估算配额、128扫描/16删除/25ms软预算），
+管理实例可 `require("ws.admin").cache_prune({clear=true})` 显式后台清理，当前或其它进程使用中的版本跳过。
+`cache_status()` 查询位置与本Runtime清理状态；这些操作仅管理权限可用，不执行自定义业务源码。
 
 实现文件使用 `.ws`，接口/类型声明使用 `.wd`（WS Declaration）。框架 SDK 的 `.wd` 自动生成，普通业务不必为已有 `.ws` 实现重复写声明。`.wd` 不生成执行代码；C 库仍需实际绑定和框架注册/装载，单独声明不能让任意 C 库直接运行。旧声明后缀 `.d.ws` 会提示改用 `.wd`。
 
@@ -376,7 +384,7 @@ python3 tools/build_examples.py --only network
 
 ## 应用目录与配置
 
-完整示例见 [examples/demo/runtime.ws](examples/demo/runtime.ws)。`source_root` 相对配置文件目录解释；若指向业务源码根且存在 `.ws-build/current`，运行时会自动使用该构建代。`entry_script` 使用原 `.ws` 身份，通过真实 map 定位生成实现。业务源码仍需先显式 check/build。
+完整示例见 [examples/demo/runtime.ws](examples/demo/runtime.ws)。`source_root` 相对配置文件目录解释；普通服务直接从WS源码根自动准备内部缓存，不要求预构建。`entry_script` 使用原 `.ws` 身份，通过真实 map 定位生成实现。`ws check/build` 可用于提前验证，运行不依赖其输出。
 
 ```text
 app/
@@ -393,7 +401,7 @@ app/
 ```ws
 -- app/runtime.ws：可信控制面配置，与业务VM分开编译/执行
 return {
-    source_root = "../build/app/current",
+    source_root = "modules",
     call_timeout_ms = 5000,
     max_instances = 256,
     modules = {
@@ -744,7 +752,7 @@ admin socket 为 0600，拒绝覆盖已有路径。启用后增加 COUNT 安全�
 
 ## 当前边界与接下来的工程
 
-M1 的源码捕获是每实例整根两次扫描，限制 64 MiB 总源码、4 MiB 单文件、16384 项和 64 层；尚无跨实例内容缓存。运行期 require 可选择封存集合中的源码；自动静态依赖分析、运行时身份 sidecar 和细粒度多版本绑定待 M2/M3。原生共享配置仍是一份当前数据，不受源码捕获策略影响。
+loader的源码捕获仍按实例隔离，限制64MiB总源码、4MiB单文件、16384项和64层；普通WS模块的编译代码缓存可跨实例/进程复用，业务VM状态不共享。运行期 require 可选择封存集合中的源码；自动静态依赖分析、运行时身份 sidecar 和细粒度多版本绑定待 M2/M3。原生共享配置仍是一份当前数据，不受源码捕获策略影响。
 
 当前单 worker、内存 MQ、lua 一种协议，已提供同进程 TCP/UDP NIO，尚无 DNS/TLS、跨进程路由、持久队列、显式取消/ReplyToken、周期 timer 和完整维护 CLI。路由采用等权重、固定流量衰减窗口及可计量队列/任务压力，未实现业务权重和所有可调指标。停止是排空；实例名保留，尚无 remove/编号回收入口。重启预算目前按实例累计次数，滑动时间窗口和监督拓扑仍待实现。
 

@@ -63,7 +63,7 @@ NATIVE_SUFFIX = dylib
 endif
 LUA_NAMES = $(filter-out lua luac,$(basename $(notdir $(wildcard vendor/lua/5.5.1/src/*.c))))
 LUA_OBJS = $(addprefix $(BUILD)/obj/lua/,$(addsuffix .o,$(LUA_NAMES)))
-RUNTIME_NAMES = runtime main native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/section_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/debug_signal diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
+RUNTIME_NAMES = runtime main cache/cache native/library native/export lualib/library buffer/bytebuf extension/loader extension/io_dispatch message/codec loader/loader shared/shared log/log log/section_config conf/conf conf/yaml testing/runtime testing/loader testing/runner generation/generation execution/script diagnostics/profiler diagnostics/monitor diagnostics/debug_signal diagnostics/report diagnostics/fault debugger/debugger compiler/compiler
 RUNTIME_OBJS = $(addprefix $(BUILD)/obj/,$(addsuffix .o,$(RUNTIME_NAMES)))
 YAML_NAMES = api reader scanner parser writer emitter loader dumper
 YAML_OBJS = $(addprefix $(BUILD)/obj/yaml/,$(addsuffix .o,$(YAML_NAMES)))
@@ -430,6 +430,7 @@ test-runtime: $(BUILD)/bin/ws $(BUILD)/tests/test_runtime_faults examples
 	$(PYTHON) tests/test_native_modules.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_net.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_runtime.py --binary $(BUILD)/bin/ws
+	$(PYTHON) tests/test_source_cache.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_log.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_log_config.py --binary $(BUILD)/bin/ws
 	$(PYTHON) tests/test_conf.py --binary $(BUILD)/bin/ws

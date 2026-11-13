@@ -14,14 +14,17 @@ struct RestartJob {
     char system_catalog[PATH_MAX];
     char project[PATH_MAX], output[PATH_MAX];
     char error[2048];
-    bool native, compile, joined;
+    bool native, compile, joined, source_ws;
     char **other_outputs, **protected_sources;
     size_t other_count, protected_count;
     WsLoader *candidate;
+    WsCacheLease *cache_lease;
+    char cache_directory[PATH_MAX];
 };
 
 static void restart_job_free(RestartJob *job) {
     if (!job) return;
+    ws_cache_release(job->cache_lease);
     ws_loader_destroy(job->candidate);
     for (size_t i=0;i<job->other_count;++i) free(job->other_outputs[i]);
     for (size_t i=0;i<job->protected_count;++i) free(job->protected_sources[i]);
@@ -110,6 +113,8 @@ static void restart_inputs(Module *m, RestartJob *job, bool compile) {
     snprintf(job->definition, sizeof job->definition, "%s", d->name);
     snprintf(job->entry, sizeof job->entry, "%s", d->entry ? d->entry : "");
     job->native = d->native_library != NULL;
+    job->source_ws=d->source_ws;
+    if(m->rt->cache)snprintf(job->cache_directory,sizeof job->cache_directory,"%s",ws_cache_directory(m->rt->cache));
     snprintf(job->system_catalog,sizeof job->system_catalog,"%s",m->rt->system_ws_root);
     if (d->source_boundary) {
         snprintf(job->boundary, sizeof job->boundary, "%s", d->source_boundary);
@@ -131,7 +136,11 @@ static bool restart_resolve(RestartJob *job, char root[PATH_MAX]) {
         char boundary[PATH_MAX], path[PATH_MAX], package[PATH_MAX];
         if (realpath(job->boundary, boundary) && restart_join_path(path, boundary, job->source) &&
             realpath(path, package) && native_below(boundary, package) &&
-            restart_join_path(path, package, "current") && realpath(path, root) && native_below(package, root)) return true;
+            restart_join_path(path, package, "main.ws")) {
+            struct stat st;
+            if(job->source_ws||(!lstat(path,&st)&&S_ISREG(st.st_mode))){snprintf(root,PATH_MAX,"%s",package);return true;}
+            if(restart_join_path(path,package,"current")&&realpath(path,root)&&native_below(package,root))return true;
+        }
     }
     snprintf(job->error, sizeof job->error, "RESTART_SOURCE: cannot resolve an allowed current source for %.120s", job->definition);
     return false;
@@ -352,9 +361,21 @@ static void *restart_worker(void *context) {
     if (!atomic_load_explicit(&job->cancelled,memory_order_relaxed) &&
         (job->compile ? restart_build(job,root) : restart_resolve(job,root)) &&
         !atomic_load_explicit(&job->cancelled,memory_order_relaxed)) {
+        char entry[PATH_MAX];struct stat st;
+        if(job->source_ws && (!restart_join_path(entry,root,job->entry)||lstat(entry,&st)||!S_ISREG(st.st_mode))){copy_error(job->error,sizeof job->error,"SOURCE_ENTRY_MISSING");goto finished;}
+        if(!job->native && job->cache_directory[0] && restart_ordinary_ws(job->entry) &&
+           restart_join_path(entry,root,job->entry) && !lstat(entry,&st) && S_ISREG(st.st_mode)){
+            WsCache *cache=ws_cache_open(job->cache_directory,job->error,sizeof job->error);
+            char compiled[PATH_MAX];
+            int result=cache?ws_compiler_prepare_source(root,job->entry,cache,&job->cache_lease,compiled,sizeof compiled,job->error,sizeof job->error):2;
+            ws_cache_close(cache);
+            if(result)goto finished;
+            snprintf(root,sizeof root,"%s",compiled);
+        }
         job->candidate=ws_loader_create(root,job->definition,job->error,sizeof job->error);
         if (job->candidate && !restart_preflight(job)) { ws_loader_destroy(job->candidate);job->candidate=NULL; }
     }
+finished:
     atomic_store_explicit(&job->done,true,memory_order_release);
     return NULL;
 }
@@ -445,7 +466,7 @@ static bool restart_poll(Runtime *rt, uint64_t *next_deadline) {
             m->restart_preparing=false;
             copy_error(m->restart_error,sizeof m->restart_error,job->error[0]?job->error:"RESTART_PREPARE_FAILED");
             m->restart_pending=false;
-            lifecycle_error(m,"restart.prepare",m->restart_error,m->incarnation,0);
+            lifecycle_error(m,"restart.prepare",job->source_ws?"SOURCE_PREPARE_FAILED":m->restart_error,m->incarnation,0);
             /* A manual candidate can outlive a crash of the old serving VM.
              * Do not lose its existing automatic supervision on prepare error. */
             if (automatic || (m->state==M_FAILED && m->def->auto_restart && m->desired)) schedule_restart(m);
@@ -461,6 +482,7 @@ static bool restart_poll(Runtime *rt, uint64_t *next_deadline) {
             WsLoader *old=m->loader;
             if (m->L) close_module(m,"MODULE_RESTARTED");
             m->loader=job->candidate;job->candidate=NULL;
+            ws_cache_release(m->cache_lease);m->cache_lease=job->cache_lease;job->cache_lease=NULL;
             ws_loader_destroy(old);
             m->restart_preparing=false;
             m->restart_starting=true;

@@ -2,22 +2,22 @@
 
 所有业务源码与运行/测试配置使用 `.ws`；`package.wd` 继续保留框架规定的受限目录元数据格式，YAML、INI 与 Python 检查器使用各自格式。
 
-在仓库根目录先构建运行时和示例，再运行：
+在仓库根目录构建运行时后即可运行WS源码；示例预构建仅作为可选的完整编译检查：
 
 ```sh
 WS=$(make -s print-ws-path)
 make
-python3 tools/build_examples.py
+python3 tools/build_examples.py # 可选：提前检查全部示例
 "$WS" examples/demo/runtime.ws
 "$WS" test --project examples/testing/modules --config examples/testing/ws.tests.ws
 python3 tests/test_examples.py
 ```
 
-`tools/build_examples.py --only demo` 可只构建一组，`--only` 可以重复；`--binary build/<platform>/sanitize/bin/ws` 使用其他运行时构建。脚本不会自动调用 make，也不执行业务。源码在 `examples/<name>/modules`；多数示例的生产代在 `build/examples/<name>/current`，`mysql`/`redis` 使用源码根下的 `modules/.ws-build/current` 演示运行时自动解析。运行配置中的 `entry_script` 使用原 `.ws` 名称，由运行时根据受验证构建清单定位生成代码。
+运行配置的 `source_root="modules"` 始终指向WS源码；首次运行自动检查/编译，后续复用校验后的用户缓存，开发者不部署Lua/current。`entry_script` 使用原 `.ws` 路径。`tools/build_examples.py --only demo` 可选择性做提前完整编译检查；其输出不再是运行前提。缓存位置、启动清理及管理API见离线API手册“源码准备与代码缓存”。
 
 `ws test --project examples/testing/modules --module app` 自动发现 `*.test.ws` 并构建到源码根的 `.ws-test/current`，不要求配置和手写文件清单。测试助手同样用 `.test.ws`，可以 `require "helper.test"` 互引；普通代码不能引用它们。`--config` 只在需要 runtime、fixture 或预算配置时提供，配置名使用 `ws.tests.ws`。默认只输出终端汇总，`--report-dir` 才生成 HTML/JSON。
 
-兼容手动构建流程时，`testing` 和 `test_loading` 还生成独立的 `build/examples/<name>-test/current`，使用 `ws build --test` 编译测试源码；`ws.tests.ws` 通过 `source_root` 选择该测试代，普通 `runtime.ws` 始终选择生产代。生产构建排除 `.test.ws` 和 `.gen.ws` 入口，静态依赖仍完整检查；生产运行时继续拒绝测试文件及 `ws.test`。
+兼容手动构建流程时，`testing` 和 `test_loading` 还生成独立的 `build/examples/<name>-test/current`，使用 `ws build --test` 编译测试源码；`ws.tests.ws` 通过 `source_root` 选择该测试代，普通 `runtime.ws` 指向WS源码并以生产profile自动准备。生产构建排除 `.test.ws` 和 `.gen.ws` 入口，静态依赖仍完整检查；生产运行时继续拒绝测试文件及 `ws.test`。
 
 | 示例 | 内容 | 运行入口 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ python3 tests/test_examples.py
 | `mysql` | Web 控制台：配置连接、执行 SQL、查看池统计 | `examples/mysql/runtime.ws`（`127.0.0.1:8081`） |
 | `redis` | Web 控制台：配置连接、执行 Redis 命令、查看池统计 | `examples/redis/runtime.ws`（`127.0.0.1:8082`） |
 
-`config`、`debugging`、`monitoring` 是持续运行或观察类示例，可用 Ctrl+C 结束。调试支持原 `.ws` 的已映射行断点、栈和只读变量查看。可信 `.ws` 配置由控制面编译后执行，业务模块仍须先经过显式构建。`bad_sources` 和 `bad_*.ws` 是预期失败样例，不加入成功业务构建。
+`config`、`debugging`、`monitoring` 是持续运行或观察类示例，可用 Ctrl+C 结束。调试支持原 `.ws` 的已映射行断点、栈和只读变量查看。可信 `.ws` 配置由控制面编译后执行，业务模块由运行时自动进行严格检查和代码准备。`bad_sources` 和 `bad_*.ws` 是预期失败样例，不加入成功业务构建。
 
 Telnet裸启动默认监听本机`32323`；`examples/telnet_debug/telnet.ini`显式设置`2323`，因此该完整示例仍连接`2323`。
 

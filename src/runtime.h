@@ -12,6 +12,8 @@ typedef void *(*WsRuntimeAllocator)(void *context, void *pointer,
 typedef struct WsRuntimeOptions {
     const char *admin_socket;
     const char *debug_connect;
+    /* Internal code cache override; NULL selects WS_CACHE_DIR / user cache. */
+    const char *cache_directory;
     int debug_wait;
     /* Server-only signal activation, enabled unless explicitly disabled.
      * debug_signal is zero/SIGUSR1 or SIGUSR2. debug.conf is read from the

@@ -298,7 +298,7 @@
           "name": "CONFIG.ws / CONFIG.lua",
           "type": "path",
           "required": true,
-          "description": "正常业务启动配置。 支持可信WS配置单文件编译，兼容Lua文本；业务模块仍须先显式构建。"
+          "description": "正常业务启动配置。 支持可信WS配置单文件编译，兼容Lua文本；普通WS业务模块从源码透明准备缓存。"
         }
       ],
       "returns": [

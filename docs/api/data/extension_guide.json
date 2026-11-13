@@ -410,7 +410,7 @@
       "description": [
         "WS 目录 module 放在 modules/ws/<base>/，至少包含 package.wd 和 main.ws。package.wd 是受限元数据，用 return {module=\"ws.<base>\"} 声明完整逻辑名；不是普通类型声明文件。",
         "main.ws 返回 init、dispatch 等业务回调。文件顶层可以 require 基础类库并定义函数，但 module 操作、网络等待和共享数据读写要放到 init/dispatch 或已调度任务。",
-        "显式构建后输出 BUILD/modules/ws/<base>/current/。加载只读取已发布代，不在 module.load 时编译源码；仅修改磁盘原始 .ws 不等于已有产物自动更新。",
+        "普通WS目录直接提供package.wd/main.ws，module_paths.ws指向源码catalog；module.load在后台严格检查并准备不可变缓存。源码修改只在新实例准备或显式重启时生效，不自行替换活跃VM。",
         "运行配置用 module_paths.ws 指定 WS module 根目录；缺省取 ws 二进制目录的 ../modules/ws。普通业务名必须带 ws. 前缀。",
         "module.load(\"ws.<base>\", options) 等待 init 完成并返回精确实例名；之后用 module.call/module.send 路由。default 为单例；多例需 instance_mode=\"multiple\" 和/或 id。"
       ],
@@ -433,7 +433,7 @@
           "name": "3. 构建",
           "type": "步骤",
           "required": true,
-          "description": "用项目构建流程生成 BUILD/modules/ws/<base>/current/；module.load 不会为你编译。"
+          "description": "将package.wd/main.ws放在module_paths.ws/<base>/；module.load自动准备代码缓存。显式编译目录仍兼容。"
         },
         {
           "name": "4. module_paths.ws",
@@ -611,7 +611,7 @@
       "category": "添加具名 module",
       "summary": "理解单例/多例、启动参数、READY 等待和重复加载的行为。",
       "description": [
-        "module.load 按需创建或复用定义/实例，等待 init 完成后返回精确实例名。它只读取已发布入口，不在加载时编译源码。",
+        "module.load按需创建或复用定义/实例，普通WS源码透明准备代码缓存，等待init完成后返回精确实例名；C仍加载平台动态库。",
         "新定义默认单例。已有定义未指定 instance_mode 时沿用首次模式；多例省略 id 会创建新实例。显式模式冲突拒绝，已 READY 的重复单例或指定编号不会重复初始化。",
         "options.args 是启动参数表，缺省 {}，由框架保留给该实例；重启继续使用原参数，不会改用另一实例或定义当前参数。",
         "auto_restart 只支持单例，保留原有退避/次数规则；重启先准备候选，失败保留旧 READY 并记录 restart_error。",
@@ -725,7 +725,7 @@
       "summary": "把清单、实现、声明、SDK、文档和测试放进同一次可重复构建。",
       "description": [
         "类库由 make/native 自动发现 lualib/**/library.json，编译/嵌入并合并 SDK；不需要额外注册文件。构建失败会阻止发布，不能只手动拷一个 .wd 冒充类库。",
-        "具名 module 需要显式构建到 BUILD/modules/{ws,c}/<base>；普通 check/build 不编译 C、不 dlopen、不运行导出工具。module.load 只读取已发布入口。",
+        "WS具名module可直接从源码catalog加载，C具名module仍需显式构建平台库；普通check/build不编译C、不dlopen、不运行导出工具。",
         "原生能力库由 make framework-extensions 构建到 build/<platform>/extensions/native/；运行部署保留 bin/ws 与 lib/libwsio.* 相对布局。",
         "新增或修改公开接口必须同步 .wd、API 数据、SDK 和文档：依次运行 make stubs language-sdk docs，再运行 make check-stubs check-docs。",
         "按影响运行回归：类库改动用 make test-lualib；原生 module/能力库用 make framework-extensions test-framework-extensions；编译/语言改动用 make test-compiler。"

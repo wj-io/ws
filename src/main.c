@@ -84,6 +84,9 @@ int main(int argc, char **argv) {
                 fputs("at most 128 --conf options are allowed\n",stderr); return 2;
             }
             configuration_files[options.configuration_file_count++]=argv[++i];
+        } else if (!strcmp(argv[i], "--cache-dir")) {
+            if(i+1>=argc||!argv[i+1][0]||argv[i+1][0]=='-'){fputs("--cache-dir requires DIR\n",stderr);return 2;}
+            options.cache_directory=argv[++i];
         } else if (!strcmp(argv[i], "--admin-socket") && i + 1 < argc) {
             options.admin_socket = argv[++i];
         } else if (!strcmp(argv[i], "--debug-connect") && i + 1 < argc) {

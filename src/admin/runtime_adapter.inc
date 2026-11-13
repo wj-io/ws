@@ -884,12 +884,15 @@ static const luaL_Reg admin_methods[] = {
     {"modules", admin_modules_api}, {"status", admin_status_api}, {"log", admin_log_api},
     {"exec", admin_exec_api}, {"exec_file", admin_exec_file_api},
     {"set_stats", admin_set_stats_api}, {"stats_status", admin_stats_status_api},
+    {"cache_prune",admin_cache_prune_api},{"cache_status",admin_cache_status_api},
     {"runtime_info", admin_runtime_info_api}, {NULL, NULL}
 };
 
 static int push_admin_api(lua_State *L, Module *module) {
     if (!admin_allowed(module)) return luaL_error(L, "ADMIN_FORBIDDEN");
     lua_newtable(L); lua_pushlightuserdata(L, module); luaL_setfuncs(L, admin_methods, 1);
+    lua_pushlightuserdata(L,module);lua_pushlightuserdata(L,module);lua_pushcclosure(L,admin_cache_prune_impl,1);
+    lua_pushcclosure(L,admin_cache_prune_api,2);lua_setfield(L,-2,"cache_prune");
     return 1;
 }
 

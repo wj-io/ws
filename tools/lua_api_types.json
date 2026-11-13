@@ -758,6 +758,45 @@
       "entry": "debug-call",
       "prefix": "result.",
       "rows": "returns"
+    },
+    "WsCacheStatus": {
+      "fields": {
+        "directory": "string",
+        "schema": "string",
+        "prune_pending": "boolean"
+      },
+      "entry": "admin-cache-status",
+      "prefix": "status.",
+      "rows": "returns"
+    },
+    "WsCachePruneResult": {
+      "fields": {
+        "ok": "boolean",
+        "error": "string|nil",
+        "scanned": "integer",
+        "deleted": "integer",
+        "freed_bytes": "integer",
+        "skipped_in_use": "integer",
+        "failed": "integer",
+        "total_bytes": "integer",
+        "more": "boolean"
+      },
+      "entry": "admin-cache-prune",
+      "prefix": "result.",
+      "rows": "returns"
+    },
+    "WsCachePruneOptions": {
+      "fields": {
+        "max_bytes": "integer|nil",
+        "max_age_days": "integer|nil",
+        "max_scan": "integer|nil",
+        "max_delete": "integer|nil",
+        "budget_ms": "integer|nil",
+        "clear": "boolean|nil"
+      },
+      "entry": "admin-cache-prune",
+      "prefix": "options.",
+      "rows": "params"
     }
   },
   "functions": {
@@ -3530,6 +3569,35 @@
         ]
       ],
       "documented_signature": "debug.call(instance, tool, command, args, options) → result"
+    },
+    "admin.cache_status": {
+      "module": "admin",
+      "entry": "admin-cache-status",
+      "params": [],
+      "returns": [
+        [
+          "WsCacheStatus",
+          "result"
+        ]
+      ],
+      "documented_signature": "admin.cache_status() → status"
+    },
+    "admin.cache_prune": {
+      "module": "admin",
+      "entry": "admin-cache-prune",
+      "params": [
+        [
+          "options",
+          "WsCachePruneOptions|nil"
+        ]
+      ],
+      "returns": [
+        [
+          "WsCachePruneResult",
+          "result"
+        ]
+      ],
+      "documented_signature": "admin.cache_prune(options?) → result"
     }
   }
 }

@@ -318,7 +318,7 @@
         {
           "title": "2. runtime.ws：只声明统一预载文件，不声明 logging",
           "language": "lua",
-          "code": "-- settings.yaml 与本运行配置位于同一目录。\n-- 日志组件会自动创建输出文件缺失的父目录。\nreturn {\n    source_root = \".ws-build/current\",\n    conf_files = {\"settings.yaml\"},\n    modules = {app = {entry_script = \"app/main.ws\"}},\n    start = {{name = \"app\"}},\n}\n-- 先显式构建业务：ws build --project modules --out .ws-build app/main.ws\n-- 再启动：ws runtime.ws\n-- 也可省略 conf_files，改用 CLI 指定：ws --conf settings.yaml runtime.ws\n-- 运行日志配置的完整示例：examples/log_controls/runtime.ws\n"
+          "code": "-- settings.yaml 与本运行配置位于同一目录。\n-- 日志组件会自动创建输出文件缺失的父目录。\nreturn {\n    source_root = \"modules\",\n    conf_files = {\"settings.yaml\"},\n    modules = {app = {entry_script = \"app/main.ws\"}},\n    start = {{name = \"app\"}},\n}\n-- 直接启动；框架自动检查/准备业务代码缓存：ws runtime.ws\n-- 也可省略 conf_files，改用 CLI 指定：ws --conf settings.yaml runtime.ws\n-- 运行日志配置的完整示例：examples/log_controls/runtime.ws\n"
         },
         {
           "title": "INI 等价写法：文件和 console 同时输出",

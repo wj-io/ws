@@ -5,7 +5,6 @@
 ```sh
 make native
 WS=$(make -s print-ws-path)
-"$WS" build --project examples/named_instances/modules --out build/examples/named_instances app/main.ws worker/main.ws
 "$WS" examples/named_instances/runtime.ws
 ```
 
@@ -19,4 +18,4 @@ WS=$(make -s print-ws-path)
 - 精确自定义实例名优先于同名Definition的组路由；建议名称与定义名区分，例如worker定义与worker-east实例。没有精确自定义命中时，原多例定义名继续组路由。
 - 返回名称只表示接纳，init可能仍在执行；先查询READY再发送请求。init参数仍是定义的startup_args。
 
-动态目录加载是另一条路径：先 `module.load("ws.worker",{instance_mode="multiple"})` 按module_paths/catalog登记定义并等待首个实例READY，之后可以 `module.start("ws.worker","another-worker")`。业务目录必须真实存在并已显式构建；内置系统catalog有自己固定的单/多例模式。
+动态目录加载是另一条路径：先 `module.load("ws.worker",{instance_mode="multiple"})` 按module_paths/catalog登记定义并等待首个实例READY，之后可以 `module.start("ws.worker","another-worker")`。业务目录必须真实存在并满足WS项目/package归属规则，运行时自动检查编译；内置系统catalog有自己固定的单/多例模式。

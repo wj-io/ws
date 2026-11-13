@@ -207,6 +207,12 @@
           "required": false,
           "default": "0：SIGUSR1",
           "description": "0/SIGUSR1 或 SIGUSR2（平台 signal.h 常量）。仅在入口开启时登记；不支持其它信号。登记时保存 owner 线程此信号的屏蔽位并解除屏蔽，关闭时恢复；其它信号位不受影响。"
+        },
+        {
+          "name": "options.cache_directory",
+          "type": "const char*|NULL",
+          "description": "借用到runtime_run返回；覆盖cache.directory/WS_CACHE_DIR，NULL沿默认；相对cwd。",
+          "required": false
         }
       ],
       "returns": [],

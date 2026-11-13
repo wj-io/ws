@@ -52,12 +52,13 @@ typedef struct NativeInvocation NativeInvocation;
 typedef struct RestartJob RestartJob;
 typedef struct RestartSource RestartSource;
 typedef struct DebugSnapshot DebugSnapshot;
+typedef struct CachePruneJob CachePruneJob;
 #ifdef WS_RUNTIME_TESTING
 typedef struct TestContext TestContext;
 #endif
 
 enum ModuleState { M_CREATED, M_LOADING, M_STARTING, M_READY, M_QUIESCING, M_CLOSED, M_FAILED };
-enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_NET, T_WCP, T_LOAD, T_DONE };
+enum TaskState { T_READY, T_RUNNING, T_RPC, T_SLEEP, T_NET, T_WCP, T_LOAD, T_CACHE, T_DONE };
 enum TaskKind { K_STARTUP, K_EVENT, K_REQUEST, K_CHILD, K_ADMIN, K_SHUTDOWN
 #ifdef WS_RUNTIME_TESTING
     , K_TEST
@@ -90,6 +91,7 @@ struct Definition {
     char *source_locator, *source_boundary;
     WsNativeLibrary *native;
     bool extension;
+    bool source_ws;
     enum SystemRole system_role;
     bool startup_required;
     bool multiple, auto_restart, pull;
@@ -114,6 +116,8 @@ struct Module {
     bool restart_preparing, restart_starting, ever_ready;
     bool signal_debug_start;
     bool custom_name;
+    bool source_pending, prepared_incarnation, source_required;
+    WsCacheLease *cache_lease;
     uint64_t start_log_at,start_failures;
     bool shutdown_pending, shutdown_started, shutdown_complete;
     char failure[2048];
@@ -184,6 +188,7 @@ struct Task {
     WsWcpHandle wcp_handle;
     unsigned wcp_wait;
     WsByteBuf *wcp_result;
+    CachePruneJob *cache_prune;
     Module *load_target;
     uint64_t load_incarnation;
     char load_error[128];
@@ -215,6 +220,13 @@ struct Runtime {
     WsNetLimits net_limits;
     WsLogger *logger;
     WsLogConfig *log_config;
+    WsCache *cache;
+    WsCachePruneOptions cache_prune_options;
+    CachePruneJob *cache_jobs;
+    uint64_t cache_log_at,cache_failures;
+    RestartJob *source_job;
+    Module *source_target;
+    uint64_t source_incarnation;
     WsRuntimeOptions options;
     const char *configuration_path;
     WsDebugger *debugger;
@@ -304,6 +316,15 @@ static void restart_cancel(Module *m);
 static bool restart_poll(Runtime *rt, uint64_t *next_deadline);
 static void restart_shutdown(Runtime *rt);
 static WsLoader *restart_capture_current(Module *m, char *error, size_t capacity);
+static bool source_initial_needed(Module *m);
+static bool source_poll(Runtime *rt,uint64_t *next_deadline);
+static void source_shutdown(Runtime *rt);
+static bool cache_jobs_poll(Runtime *rt,uint64_t *next_deadline);
+static void cache_jobs_shutdown(Runtime *rt);
+static void cache_task_abandon(Task *task);
+static int admin_cache_prune_api(lua_State *L);
+static int admin_cache_prune_impl(lua_State *L);
+static int admin_cache_status_api(lua_State *L);
 static void lifecycle_error(Module *m, const char *phase, const char *error, uint64_t old_incarnation, uint64_t new_incarnation);
 static void load_request_error(Module *m, const char *target, const char *code, uint64_t task_id);
 static void shutdown_request(Module *m, const char *reason);
@@ -770,6 +791,7 @@ static void native_task_cleanup(Task *task);
 static void task_free(Task *task, bool close_thread) {
     wcp_task_clear(task);
     admin_task_abandon(task);
+    cache_task_abandon(task);
     native_task_cleanup(task);
     Module *m = task->module;
     ws_net_op_release(task->net_op); task->net_op = NULL;
@@ -1008,6 +1030,7 @@ static int api_stop(lua_State *L) {
     Module *target = find_module(m->rt, checked_name(L, 1));
     if (!target) return luaL_error(L, "NO_INSTANCE");
     target->desired = false;
+    if(target->source_pending){target->source_pending=false;target->prepared_incarnation=false;}
     restart_cancel(target);
     shutdown_request(target,"stop");
     lua_pushboolean(L, 1);
@@ -1410,7 +1433,7 @@ static int bootstrap(lua_State *L) {
 
 static int module_boot(Module *m) {
     Runtime *rt = m->rt;
-    m->previous_incarnation = m->incarnation;
+    m->previous_incarnation = m->prepared_incarnation ? 0 : m->incarnation;
     m->state = M_LOADING;
     m->loading = true;
     m->closing = false;
@@ -1422,11 +1445,12 @@ static int module_boot(Module *m) {
     m->consumer_ref = m->exports_ref = m->shutdown_ref = LUA_NOREF;
     m->shutdown_pending=m->shutdown_started=m->shutdown_complete=false;
     m->shutdown_deadline=0;
-    if (rt->next_incarnation == INT64_MAX) {
+    if (!m->prepared_incarnation && rt->next_incarnation == INT64_MAX) {
         copy_error(m->failure, sizeof m->failure, "INCARNATION_EXHAUSTED");
         goto failed;
     }
-    m->incarnation = ++rt->next_incarnation;
+    if(!m->prepared_incarnation)m->incarnation = ++rt->next_incarnation;
+    m->prepared_incarnation=false;
     m->task_cpu_ns = 0; m->cpu_seen = rt->stats_enabled;
     m->cpu_available = rt->stats_cpu_available;
     m->native_identity = (WsNativeInstanceV1){sizeof(WsNativeInstanceV1), m->name,
@@ -1484,6 +1508,7 @@ failed:
     }
     native_destroy_instance(m);
     ws_buf_owner_release(m->buffers); m->buffers = NULL;
+    ws_cache_release(m->cache_lease);m->cache_lease=NULL;
     m->closing = false;
     m->state = M_FAILED;
     return 0;
@@ -1544,6 +1569,13 @@ static Module *create_instance_named(Runtime *rt, Definition *d, uint64_t reques
     m->exports_ref = m->consumer_ref = m->shutdown_ref = LUA_NOREF;
     if (!m->name || !payload_copy(&m->startup_args, args)) {
         free(m->name); free(m); copy_error(error, error_cap, "OUT_OF_MEMORY"); return NULL;
+    }
+    if(source_initial_needed(m)){
+        if(rt->next_incarnation==INT64_MAX){ws_payload_clear(&m->startup_args);free(m->name);free(m);copy_error(error,error_cap,"INCARNATION_EXHAUSTED");return NULL;}
+        m->incarnation=++rt->next_incarnation;m->prepared_incarnation=true;m->source_pending=true;m->state=M_LOADING;
+        if(rt->modules_tail)rt->modules_tail->next=m;else rt->modules=m;
+        rt->modules_tail=m;++rt->instance_count;
+        return m;
     }
     m->loader = restart_capture_current(m, error, error_cap);
     if (!m->loader) { ws_payload_clear(&m->startup_args); free(m->name); free(m); return NULL; }
@@ -1715,6 +1747,7 @@ static void close_module(Module *m, const char *reason) {
     }
     native_destroy_instance(m);
     ws_buf_owner_release(m->buffers); m->buffers = NULL;
+    ws_cache_release(m->cache_lease);m->cache_lease=NULL;
     m->consumer_ref = m->exports_ref = m->shutdown_ref = LUA_NOREF;
     m->active = m->consumer_active = m->sessions = 0;
     m->closing = false;
@@ -1747,6 +1780,8 @@ static bool run_iteration(Runtime *rt, uint64_t *next_deadline) {
     progressed |= runtime_net_poll(rt, 0);
     *next_deadline = UINT64_MAX;
     progressed |= runtime_wcp_poll(rt, next_deadline);
+    progressed |= source_poll(rt,next_deadline);
+    progressed |= cache_jobs_poll(rt,next_deadline);
     for (Task *t = rt->tasks; t; t = t->next) {
         admin_cancel_poll(t);
         if (t->kind == K_ADMIN && t->state != T_DONE && t->reply->admin->deadline < *next_deadline)
@@ -1936,6 +1971,7 @@ static bool field_boolean(lua_State *L, int table, const char *field, bool fallb
 #include "restart/runtime_adapter.inc"
 #include "restart/shutdown.inc"
 #include "restart/log.inc"
+#include "cache/runtime_adapter.inc"
 #include "diagnostics/signal_debug.inc"
 
 static void configure_conf_files(lua_State *L, Runtime *rt, int config) {
@@ -2026,17 +2062,7 @@ static int configure(lua_State *L) {
         snprintf(rt->source_locator, sizeof rt->source_locator, "%s", root_path);
         char resolved_root[PATH_MAX];
         if (!realpath(root_path, resolved_root)) return luaL_error(L, "INVALID_CONFIG: source_root: %s", strerror(errno));
-        /* Developer convenience: a source root may carry its default build
-         * output at .ws-build/current. Production can still point directly at
-         * a published generation; entry identity remains the original .ws path. */
-        char implicit_build[PATH_MAX], resolved_build[PATH_MAX];
-        int length = snprintf(implicit_build, sizeof implicit_build, "%s/.ws-build/current", resolved_root);
-        if (length > 0 && length < (int)sizeof implicit_build && realpath(implicit_build, resolved_build)) {
-            snprintf(rt->source_locator, sizeof rt->source_locator, "%s", implicit_build);
-            snprintf(rt->source_root, sizeof rt->source_root, "%s", resolved_build);
-        } else {
-            snprintf(rt->source_root, sizeof rt->source_root, "%s", resolved_root);
-        }
+        snprintf(rt->source_root,sizeof rt->source_root,"%s",resolved_root);
     } else {
         if (!getcwd(rt->config_directory, sizeof rt->config_directory))
             return luaL_error(L, "INVALID_CONFIG: working directory: %s", strerror(errno));
@@ -2050,6 +2076,7 @@ static int configure(lua_State *L) {
     rt->log_config = ws_log_config_create(rt->logger, rt->configuration,
                                           rt->config_directory, log_error, sizeof log_error);
     if (!rt->log_config) return luaL_error(L, "%s", log_error);
+    configure_cache(L,rt,config);
     configure_module_paths(L, rt, config);
     configure_admin(L, rt, config);
     if (rt->debugger && path) {
@@ -2201,6 +2228,7 @@ static int configure(lua_State *L) {
         char error[256];
         Module *m = create_instance(rt, d, id, &d->startup_args, error, sizeof error);
         if (!m) return luaL_error(L, "%s", error);
+        if(m->source_pending)m->source_required=true;
         lua_pop(L, 1);
     }
     return 0;
@@ -2208,6 +2236,8 @@ static int configure(lua_State *L) {
 
 static void runtime_destroy(Runtime *rt) {
     rt->shutting_down = true;
+    source_shutdown(rt);
+    cache_jobs_shutdown(rt);
     restart_shutdown(rt);
     for (Module *m = rt->modules; m; m = m->next) {
         m->desired = false;
@@ -2228,6 +2258,7 @@ static void runtime_destroy(Runtime *rt) {
         Module *m = rt->modules;
         rt->modules = m->next;
         ws_loader_destroy(m->loader);
+        ws_cache_release(m->cache_lease);m->cache_lease=NULL;
         ws_payload_clear(&m->startup_args);
         free(m->name);
         free(m);
@@ -2257,6 +2288,7 @@ static void runtime_destroy(Runtime *rt) {
     for (size_t i = 0; i < rt->admin_module_count; ++i) free(rt->admin_modules[i]);
     free(rt->admin_modules); rt->admin_modules = NULL; rt->admin_module_count = 0;
     ws_debug_signal_destroy(rt->debug_signal); rt->debug_signal = NULL;
+    ws_cache_close(rt->cache);rt->cache=NULL;
 }
 
 #ifndef WS_RUNTIME_TESTING

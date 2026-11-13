@@ -11,7 +11,7 @@
         "当前核心位于src/compiler/core，私有namespace为ws.compiler.core.*，核心版本1.0.0、业务profile为ws-0.1。fork来源是Teal提交28b9e8148adf3aaec029c753c96034adcfd86c6b（0.25.0-alpha+dev）；core/ORIGIN.json与LICENSE记录原始来源和许可证。当前Lua源码由本项目维护，构建和测试不需要vendor/teal或外部tl。",
         "生成目标固定为 Lua 5.5，关闭兼容补丁生成。当前项目执行内核使用官方 Lua 5.5.1；WS 自有运行时已经负责 module、MQ、调度、共享数据和诊断。WS 类型通常在生成时擦除，Lua 内核执行生成代码。无初始化表达式的基础类型变量具有 WS 默认值，因此 WS 与 Teal 的全部运行语义并不相同。",
         "业务面向WS语言/API/工具链，当前前端核心与运行框架均由本项目维护，Lua作为执行后端。fork不等于从零重写，不改变已有类型/空值/泛型语义，也不把它们描述为完整运行安全保证。",
-        "运行/测试配置可直接使用可信.ws单文件控制面编译，保留标准库和宽松Lua兼容边界；业务模块依旧严格显式构建。现有.lua程序仍可通过兼容路径执行。首版 WS 编译器的项目输入为 .ws、.wd 和 package.wd，不在同一次类型检查中自动混合导入任意 .lua 源码，也不保证任意动态 Lua 程序能直接通过 WS 的静态规则。",
+        "运行/测试配置可直接使用可信.ws单文件控制面编译，保留标准库和宽松Lua兼容边界；业务模块由运行时以严格profile透明检查并缓存编译代码。现有.lua程序仍可通过兼容路径执行。首版 WS 编译器的项目输入为 .ws、.wd 和 package.wd，不在同一次类型检查中自动混合导入任意 .lua 源码，也不保证任意动态 Lua 程序能直接通过 WS 的静态规则。",
         "核心继承Teal MIT授权实现，保留Copyright 2019 Hisham Muhammad及完整许可证。当前核心是可直接编辑的Lua源码，不以外部Teal编译器自举作为构建前提。历史上游文档可用于理解起源，实际WS规则以当前实现、回归和本参考为准。"
       ],
       "examples": [
@@ -1191,7 +1191,7 @@
         "接纳后restart_pending=true，旧READY在准备期间继续处理业务，state/incarnation仍为旧值。后台只捕获和检查/编译候选，不执行入口；失败清pending、记录最多2047字节restart_error并保留旧VM。成功才安全关闭旧VM与旧任务/MQ/RPC/net，创建新VM和新incarnation，以保存的原实例startup_args重新init，name/#id保持。",
         "restart_sources只在可信启动配置中按定义名登记，最多128项，project_root必需、build_root可选，启动时按配置目录保存绝对选择路径，后台准备时解析真实项目根；缺省输出project_root/.ws-restart/<定义名>。只编译原entry_script普通.ws（普通目录WS为main.ws），server生产profile，独立缓存并按报告build_id固定代，不覆盖共享生产output。拒系统catalog保留名、c.及已知native定义，不能借配置替换内置管理代码或C库。",
         "重启缓存按真实路径隔离：不同定义不能共用同一真实build_root，缓存根不能等于或包含进程初始source_root/各Definition.source_root，不能位于内置系统catalog内部或包含其目录；项目输入/输出所有权继续由编译器检查。隔离冲突在后台以RESTART_CACHE_CONFLICT报告，不可解析的缓存路径或末级符号链接以RESTART_CACHE_PATH报告，旧VM保留，不改配置或已有发布current。",
-        "未登记源码项目时，刷新保存的原source_root或catalog/current并加载最新已发布Lua/WS构建代；不从WSMP1/display路径、manifest中的原始根或HTTP请求推导读取权限。编译和loader继续检查package.wd的module/public边界，不读取别的VM堆，不继承管理调用者权限。",
+        "普通WS入口从保存的原source_root或源码catalog重新准备最新代码；显式编译目录继续刷新已发布代。不从WSMP1/display路径、manifest中的原始根或HTTP请求推导额外读取权限。编译和loader继续检查package.wd的module/public边界，不读取别的VM堆，不继承管理调用者权限。",
         "pending覆盖自动退避、后台准备、切换和新init的STARTING；进入READY或FAILED后结束，成功清错。新init失败已关闭旧VM，不承诺回滚初始化副作用；stop取消未提交准备会立即清pending并记录RESTART_CANCELLED，后台编译只丢结果而不能强制中断。",
         "auto_restart仍遵守原退避/次数，但同样使用新来源。C动态库保持驻留，只重建原生实例；WS测试框架保持原捕获身份及profile限制。共享数据最后发布值不因重启隐式清空。完整保状态热更新继续未实现，不将重启、重新init或取消旧协程描述为热更新。",
         "入口可提供shutdown(reason)关闭回调，默认导出名shutdown，可用shutdown_export更改。shutdown_timeout_ms默认5000ms、范围1..60000；字段来自定义或首次module.load，不能后续改写定义。候选准备成功才在旧VM/旧源码捕获中执行回调，旧VM完整关闭后新init才开始。",
@@ -1513,6 +1513,34 @@
       "sources": [
         "../../examples/named_instances/README.md",
         "../api/index.html#module-start"
+      ]
+    },
+    {
+      "id": "framework-runtime-source-cache",
+      "title": "WS源码发行与内部代码缓存",
+      "section": "框架与 module",
+      "status": "implemented",
+      "summary": "运行时从WS源码自动准备，启动/管理清理仅删除未使用代码代。",
+      "description": [
+        "source_root和普通module_paths.ws指向WS目录；入口使用原WS路径，运行时捕获源码、检查类型/框架规则并编译，不要求开发者预构建或部署Lua。ws check/build保留可选预检；不自动执行gen。",
+        "代码版本绑定源内容、依赖、编译器/SDK/catalog及VM身份；完整性校验后复用，失效重建，源码失败不回退旧缓存。每Runtime单槽初始准备、独立编译VM，调度边界创建VM；多实例复用不可变代码字节但各有自己的Lua对象。",
+        "缓存默认OS用户缓存目录，可由--cache-dir/root cache.directory/WS_CACHE_DIR设置；源码目录不要求可写。启动初始化日志/配置后有界清理，admin.cache_prune管理权限、yield后台执行，flock保护各进程活跃版本，部分删除不回滚。",
+        "代码准备和旧代保存不等于保留状态热更新。源码restart保留既有安全边界；原生动态库仍需真实平台库，标准Lua require不由此变成受控WS加载路径。"
+      ],
+      "examples": [
+        {
+          "title": "WS源码直接启动配置",
+          "language": "ws",
+          "expect": "pass",
+          "code": "return {source_root=\"modules\",cache={max_age_days=30,prune_on_start=true},modules={app={entry_script=\"app/main.ws\"}},start={{name=\"app\"}}}"
+        }
+      ],
+      "notes": [
+        "清理容量/耗时为本批best effort软预算；详见API手册cache与admin.cache_prune。完整运行验证见tests/test_source_cache.py。"
+      ],
+      "sources": [
+        "../api/index.html#cache-startup",
+        "../../tests/test_source_cache.py"
       ]
     }
   ]

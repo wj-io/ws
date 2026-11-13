@@ -1,5 +1,5 @@
 return {
-    source_root = "../../build/examples/test_loading/current",
+    source_root = "modules",
     modules = {app = {entry_script="app/main.ws"}},
     start = {{name="app"}},
 }

@@ -3,6 +3,7 @@
 
 #include "lua.h"
 #include <stddef.h>
+#include "cache/cache.h"
 
 /* Arguments exclude "ws check" / "ws build". Compilation uses an isolated,
  * bounded Lua state and never executes application entry points. Return codes:
@@ -29,6 +30,13 @@ int ws_compiler_build_project_report(const char *project,const char *out,
                                     const char *const *entries,size_t count,const char *profile,
                                     char **report_json,size_t *report_size,
                                     char *error,size_t error_size);
+
+/* Prepare a strict server entry from a single immutable source snapshot.
+ * Owns no business VM; lease pins the exact immutable cache generation until
+ * ws_cache_release. Returns0 success; out_root identifies internal code only. */
+int ws_compiler_prepare_source(const char *project,const char *entry,WsCache *cache,
+                               WsCacheLease **lease,char *out_root,size_t root_capacity,
+                               char *error,size_t error_capacity);
 
 /* Internal management snippet compiler. It never reads project files,
  * executes imports, or publishes artifacts. Dynamic globals/project imports

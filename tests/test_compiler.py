@@ -116,7 +116,7 @@ class CompilerScenarios(unittest.TestCase):
         self.accepted(build, built)
         self.assertEqual(checked["build_id"], built["build_id"])
         configuration = (example / "runtime.ws").read_text(encoding="utf-8")
-        configuration = configuration.replace("../../build/examples/ws_language/current", str(self.output / "current"))
+        configuration = configuration.replace('source_root = "modules"', 'source_root = '+json.dumps(str(self.output / "current")))
         runtime = self.directory / "runtime.ws"
         runtime.write_text(configuration, encoding="utf-8")
         run = subprocess.run([str(BINARY), str(runtime)], cwd=ROOT, capture_output=True,

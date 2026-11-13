@@ -1,5 +1,5 @@
 return {
-    source_root = "../../build/examples/demo/current",
+    source_root = "modules",
     modules = {
         config = {
             instance_mode = "singleton",

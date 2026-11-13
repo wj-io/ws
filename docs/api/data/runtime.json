@@ -553,7 +553,8 @@
         "显式请求的系统module初始化失败时进程非零退出，即使其他应用任务仍在运行，也不把未成功启动的管理终端报告为成功。",
         "CONFIG.conf_files先于CLI --conf预载，所有接受在module VM创建前完成；后接受的文件同名段整段优先。预载即注册open/close，不保留业务File或启动watch；需要持续更新时由业务File:reload/watch重新管理。",
         "未显式args或全局配置段覆盖时，内置Telnet默认监听127.0.0.1:32323，HTTP Debug默认127.0.0.1:32324；预载telnet_debug/http_debug段可分别覆盖。",
-        "普通服务运行默认登记 SIGUSR1 的按需调试触发器；仅登记信号，不预加载 debug module、不创建调试端口或配置 watcher。可用 --debug-signal USR2 改选，或 --no-signal-debug 关闭。check/build/run/gen/test/bench/report 子命令不因此启用此服务信号入口。"
+        "普通服务运行默认登记 SIGUSR1 的按需调试触发器；仅登记信号，不预加载 debug module、不创建调试端口或配置 watcher。可用 --debug-signal USR2 改选，或 --no-signal-debug 关闭。check/build/run/gen/test/bench/report 子命令不因此启用此服务信号入口。",
+        "普通source_root是WS项目目录；CLI --cache-dir及root cache设置管理内部代码缓存，见源码准备与代码缓存。无需部署生成Lua。"
       ],
       "status": "implemented",
       "language": "Shell",
@@ -599,6 +600,12 @@
           "required": false,
           "default": "不指定：默认开启",
           "description": "完全关闭本功能，不安装/占用信号处理器，也不因信号读取 debug.conf；原信号处置仍生效，默认 SIGUSR1/SIGUSR2 可能终止进程。"
+        },
+        {
+          "name": "--cache-dir DIR",
+          "type": "path",
+          "required": false,
+          "description": "覆盖运行时私有代码缓存目录，路径相对cwd；优先于配置cache.directory和WS_CACHE_DIR，默认OS用户缓存。源码目录不要求可写。"
         }
       ],
       "returns": [
@@ -658,7 +665,7 @@
         "所有时长单位均为毫秒，sleep 和 RPC 期限采用单调时钟。",
         "默认make/build生成本机ws、独立I/O库、框架module/发布包、SDK/声明、API与语言HTML以及两个VSIX；make native仅生成原生产物；内部tools/lua供构建与测试使用。make all另行编排macOS和Linux。",
         "启动配置仍是受信任 Lua，保留 io/load 等能力；正常文件入口检查不是操作系统沙箱，不追踪经 io 读取后交给 load(reader) 的源码来源。",
-        "业务模块先显式构建；完整WS示例见examples/README.md，运行配置entry_script可引用原.ws并经已验证map定位Lua实现。配置profile保留stdlib/lax，不代表任意可信配置都通过严格业务检查。"
+        "业务模块从WS源码自动检查并准备缓存，显式build仅用于可选提前验证；完整WS示例见examples/README.md，运行配置entry_script可引用原.ws并经已验证map定位Lua实现。配置profile保留stdlib/lax，不代表任意可信配置都通过严格业务检查。"
       ],
       "examples": [
         {
@@ -788,7 +795,7 @@
         "上述限制保留正常加载入口的错误约定：loadfile 命中限制返回 nil,error；dofile、require 与 Lua 文件搜索器抛错。配置可以自行处理这些错误；未处理错误才使配置执行失败。",
         "module_paths提供C/WS目录module根；按需使用module.load等待READY。显式定义可native_library替代entry_script，动态库不是普通require共享函数。",
         "admin_modules保留为自定义管理module的精确实例授权名单，默认空；真实内置系统module ws.telnet_debug通过框架可信来源自动获得ws.admin，不需重复登记。仅同名业务代码不能获得内置身份。授权不会开启额外统计，仍需stats on/off或admin.set_stats显式控制。",
-        "restart_sources按定义名显式授权重启时读取/编译原WS项目；缺省只刷新原source_root或目录module的catalog/current中最新已发布代。来源映射和产物manifest中的原始路径只用于显示/身份校验，不授予重新访问源码的权限。",
+        "普通WS源码入口按保存的source_root或目录catalog准备最新源码，无需restart_sources。显式restart_sources保留兼容来源规则；显式编译代按原规则刷新发布代。产物manifest和WSMP1显示路径不授予其它源码读取权限。",
         "conf_files与重复CLI --conf在任何业务/系统module VM创建前预载配置数据，根列表先、CLI列表后，各按给定顺序接受，不做命令/源码执行或自动watch；所有module均可读取接受的section。",
         "统一预载 conf_files/--conf 成功后先初始化日志：从已接受的 [log] 段读取并验证基线，然后才初始化其它运行时配置和 module。runtime.logging 已移除且明确报错；日志文件和配置监听统一交由 ws.conf 管理，日志本身只在启动或显式管理 reload 时读取全局缓存。"
       ],
@@ -800,7 +807,7 @@
           "type": "string",
           "required": false,
           "default": ".",
-          "description": "已存在的源码根目录，可为绝对路径；所有业务源码与 package.wd 在此根下捕获。 若该路径是业务源码根且存在 .ws-build/current，运行时会自动使用该构建代；entry_script 仍使用原 .ws 身份，不需要写 Lua 路径。"
+          "description": "已存在的WS源码项目根，可为绝对路径；所有业务源码与package.wd在此根下捕获。普通WS入口自动检查/编译至私有缓存，不自动切向源码内的.ws-build/current；entry_script使用原.ws路径。显式指定编译代仍保留兼容。"
         },
         {
           "name": "modules",
@@ -1230,9 +1237,9 @@
       ],
       "examples": [
         {
-          "title": "可信WS运行配置：业务先显式构建，后续重启重新编译原源码",
+          "title": "可信WS运行配置：业务直接使用WS源码，后续重启自动重新准备原源码",
           "language": "ws",
-          "code": "return {\n source_root=\"../../build/examples/demo/current\",\n restart_sources={room={project_root=\"modules\",build_root=\"../../build/restart/room\"}},\n modules={room={entry_script=\"room/main.ws\",instance_mode=\"multiple\",startup_args={region=\"east\"}}},\n start={{name=\"room\",id=17}},\n}\n-- 路径相对本runtime.ws；module.restart(\"room#17\")只更新该实例，复用其原args。"
+          "code": "return {\n source_root=\"modules\",\n restart_sources={room={project_root=\"modules\",build_root=\"../../build/restart/room\"}},\n modules={room={entry_script=\"room/main.ws\",instance_mode=\"multiple\",startup_args={region=\"east\"}}},\n start={{name=\"room\",id=17}},\n}\n-- 路径相对本runtime.ws；module.restart(\"room#17\")只更新该实例，复用其原args。"
         }
       ]
     },

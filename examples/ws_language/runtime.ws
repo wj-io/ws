@@ -1,6 +1,6 @@
 -- Paths are relative to this configuration file.
 return {
-   source_root = "../../build/examples/ws_language/current",
+   source_root = "modules",
    modules = {
       worker = {
          instance_mode = "multiple",

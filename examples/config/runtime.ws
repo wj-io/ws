@@ -2,7 +2,7 @@
 -- "$(make -s print-ws-path)" examples/config/runtime.ws
 -- Edit app.yaml while this process runs; press Ctrl+C to exit.
 return {
-    source_root = "../../build/examples/config/current",
+    source_root = "modules",
     modules = {
         config = {instance_mode = "singleton", entry_script = "config/main.ws", auto_restart = true},
         consumer = {instance_mode = "singleton", entry_script = "consumer/main.ws"},

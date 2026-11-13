@@ -7,6 +7,7 @@
 #include "lauxlib.h"
 #include "lualib.h"
 #include "ws_compiler_bundle.h"
+#include "ws_build.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +35,8 @@ typedef struct Invocation {
     uint64_t deadline;
     unsigned timeout_ms;
     bool build, json, test, gen, script, version;
+    WsCache *cache;
+    WsCacheLease *lease;
     Blob *sources, *outputs;
     char *manifest;
     size_t manifest_size;
@@ -586,6 +589,24 @@ static int run_invocation(Invocation *v,bool silent,char **report_json,size_t *r
         if(!strcmp(v->output,v->root)||within(v->output,v->root)){fail(v,"COMPILER_OUTPUT_PATH","output cannot contain the input project");goto failed;}
     }
     if(!capture(v))goto failed;
+    if(v->cache){
+        Digest identity={.h={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}};
+        const char *parts[]={"ws-runtime-source-v1",WS_LANGUAGE_COMPILER_BUILD_ID,WS_VM_BUILD_ID,WS_VM_ABI,WS_HOST_ABI,v->root,v->entry_args[0],"server"};
+        for(unsigned i=0;i<sizeof parts/sizeof parts[0];i++)digest_update(&identity,(const unsigned char *)parts[i],strlen(parts[i])+1);
+        for(Blob *b=v->sources;b;b=b->next){char hash[65];sha256(b->bytes,b->size,hash);digest_update(&identity,(const unsigned char *)b->path,strlen(b->path)+1);digest_update(&identity,(const unsigned char *)hash,65);}
+        /* Canonical digest state is serialized explicitly, excluding padding. */
+        char state[256],key[65];size_t used=0;
+        for(unsigned i=0;i<8;i++)used+=(size_t)snprintf(state+used,sizeof state-used,"%08" PRIx32,identity.h[i]);
+        used+=(size_t)snprintf(state+used,sizeof state-used,"/%" PRIu64 "/%zu/",identity.count,identity.used);
+        for(size_t i=0;i<identity.used;i++)used+=(size_t)snprintf(state+used,sizeof state-used,"%02x",identity.block[i]);
+        sha256((const unsigned char *)state,used,key);
+        const char *cache_root=ws_cache_directory(v->cache);
+        if(within(v->root,cache_root)||within(cache_root,v->root)){fail(v,"CACHE_SOURCE_CONFLICT","cache and source roots must be disjoint");goto failed;}
+        bool hit=false;v->lease=ws_cache_acquire(v->cache,key,&hit,v->error,sizeof v->error);
+        if(!v->lease)goto failed;
+        snprintf(v->output,sizeof v->output,"%s",ws_cache_output(v->lease));
+        if(hit){outcome=0;goto done;}
+    }
     L=lua_newstate(allocate,v,0);if(!L){fail(v,"COMPILER_OUT_OF_MEMORY","cannot create compiler VM");goto failed;}
     lua_atpanic(L,ws_fault_lua_panic);*(Invocation **)lua_getextraspace(L)=v;v->deadline=milliseconds()+v->timeout_ms;lua_sethook(L,timeout_hook,LUA_MASKCOUNT,10000);
     lua_pushcfunction(L,operation);lua_pushlightuserdata(L,v);int status=lua_pcall(L,1,1,0);
@@ -594,15 +615,34 @@ static int run_invocation(Invocation *v,bool silent,char **report_json,size_t *r
     bool accepted=lua_toboolean(L,-1);lua_pop(L,1);outcome=accepted?0:1;
     lua_close(L);L=NULL; /* All allocating work and finalizers precede publication. */
     if(accepted&v->build&&!publish(v))goto failed;
+    if(accepted&&v->cache&&!ws_cache_publish(v->lease,v->build_id,v->error,sizeof v->error))goto failed;
     if(!silent)print_report(v,accepted);
     goto done;
 failed:
     outcome=2;if(!silent)print_failure(v);
 done:
+    if(v->cache&&outcome==1&&v->report_text&&v->report_text[0])snprintf(v->error,sizeof v->error,"%.4000s",v->report_text);
     if(L)lua_close(L);blobs_free(v->sources);blobs_free(v->outputs);free(v->manifest);free(v->report_text);
     if(outcome==1&&v->report_json&&!v->error[0])snprintf(v->error,sizeof v->error,"COMPILER_DIAGNOSTICS: source checks failed");
     if(report_json&&outcome<=1){*report_json=v->report_json;if(report_size)*report_size=v->report_json_size;v->report_json=NULL;}
     free(v->report_json);return outcome;
+}
+
+int ws_compiler_prepare_source(const char *project,const char *entry,WsCache *cache,
+                               WsCacheLease **lease,char *root,size_t root_capacity,char *error,size_t error_capacity){
+    if(lease)*lease=NULL;
+    if(!project||!entry||!cache||!lease||!root||!root_capacity){if(error_capacity)snprintf(error,error_capacity,"COMPILER_ARGUMENT");return 2;}
+    Invocation v={.project_arg=project,.build=true,.cache=cache,.timeout_ms=10000,.memory_limit=128u*1024u*1024u};
+    const char *entries[]={entry};v.entry_args=entries;v.entry_count=1;
+    int result=run_invocation(&v,true,NULL,NULL);
+    if(!result && strlen(ws_cache_generation(v.lease))<root_capacity){
+        snprintf(root,root_capacity,"%s",ws_cache_generation(v.lease));*lease=v.lease;
+    }else{
+        if(!result)result=2;
+        if(error_capacity)snprintf(error,error_capacity,"%s",v.error[0]?v.error:"SOURCE_COMPILE_FAILED: run ws check for diagnostics");
+        ws_cache_release(v.lease);
+    }
+    return result;
 }
 
 int ws_compiler_main(int argc,char **argv,int build) {

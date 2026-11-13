@@ -1,4 +1,4 @@
--- source_root 指向业务源码根；运行时自动使用 modules/.ws-build/current 构建代。
+-- source_root 指向业务源码根；运行时从WS源码自动准备私有代码缓存。
 -- 先运行 python3 tools/build_examples.py --only <name> 或 ws build --project modules。
 return {
    conf_files={"database.ini"},

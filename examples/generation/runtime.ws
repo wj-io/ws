@@ -1,5 +1,5 @@
 return {
-    source_root = "../../build/examples/generation/current",
+    source_root = "modules",
     modules = {catalog={entry_script="catalog/main.ws"}},
     start = {{name="catalog"}},
 }
