@@ -233,7 +233,7 @@
         {
           "title": "统一预载日志配置段",
           "language": "c",
-          "code": "const char *files[]={\"settings.yaml\"};\nWsRuntimeOptions options={.configuration_files=files,.configuration_file_count=1};\nreturn ws_runtime_run_options(\"runtime.ws\",1000000,&options);"
+          "code": "const char *files[]={\"settings.yaml\"};\nWsRuntimeOptions options={.configuration_files=files,.configuration_file_count=1};\nreturn ws_runtime_run_options(\"runtime.ws\",0,&options);"
         }
       ],
       "source": "src/runtime.h",
@@ -329,7 +329,7 @@
           "name": "max_steps",
           "type": "unsigned long long",
           "required": true,
-          "description": "最大调度轮次；CLI默认1000000，不能限制单次Lua/C长调用。"
+          "description": "整个Runtime的最大调度轮次（含空闲等待轮次）；0表示不限制，正数启用上限。CLI默认不限制，任务和等待资源耗尽时仍正常退出；不能限制单次Lua/C长调用。"
         },
         {
           "name": "options",
@@ -369,12 +369,12 @@
         {
           "title": "使用示例",
           "language": "c",
-          "code": "return ws_runtime_run_options(\"examples/demo/runtime.ws\",1000000,NULL);"
+          "code": "return ws_runtime_run_options(\"examples/demo/runtime.ws\",0,NULL);"
         },
         {
           "title": "独立启动内置管理终端",
           "language": "c",
-          "code": "const char *modules[]={\"telnet_debug\"};\nWsRuntimeOptions options={.startup_modules=modules,.startup_module_count=1};\nreturn ws_runtime_run_options(NULL,1000000ULL,&options);"
+          "code": "const char *modules[]={\"telnet_debug\"};\nWsRuntimeOptions options={.startup_modules=modules,.startup_module_count=1};\nreturn ws_runtime_run_options(NULL,0,&options);"
         }
       ],
       "source": "src/runtime.h",

@@ -33,7 +33,7 @@ class RuntimeScenarios(unittest.TestCase):
         starts: str,
         *,
         shared: str = "{}",
-        max_steps: int = 100000,
+        max_steps: int | None = 100000,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory(prefix="ws-runtime-") as temporary:
             directory = Path(temporary)
@@ -59,7 +59,9 @@ class RuntimeScenarios(unittest.TestCase):
                 encoding="utf-8",
             )
             return subprocess.run(
-                [str(BINARY), "--max-steps", str(max_steps), str(config)],
+                [str(BINARY)]
+                + ([] if max_steps is None else ["--max-steps", str(max_steps)])
+                + [str(config)],
                 cwd=directory,
                 capture_output=True,
                 text=True,
@@ -107,14 +109,44 @@ class RuntimeScenarios(unittest.TestCase):
         result = subprocess.run([str(BINARY), "log", "--help"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertNotIn("Usage: ws log", result.stdout)
-        result = subprocess.run(
-            [str(BINARY), "--max-steps", "-1", "missing.lua"],
-            capture_output=True,
-            text=True,
-            check=False,
+        for value in ("-1", "0", "18446744073709551616"):
+            with self.subTest(max_steps=value):
+                result = subprocess.run(
+                    [str(BINARY), "--max-steps", value, "missing.lua"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("invalid --max-steps", result.stderr)
+
+    def test_default_scheduler_budget_allows_more_than_one_million_rounds(self) -> None:
+        result = self.run_fixture(
+            {"app/main.lua": '''
+local module = require "ws.module"
+return {init=function()
+    for _=1,1000001 do module.sleep(0) end
+    print("UNLIMITED_SCHEDULER_OK")
+end}
+'''},
+            [module_definition("app")], '{name="app"}', max_steps=None,
         )
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("invalid --max-steps", result.stderr)
+        self.assert_success(result, "UNLIMITED_SCHEDULER_OK")
+
+    def test_explicit_scheduler_budget_still_limits_idle_waits(self) -> None:
+        result = self.run_fixture(
+            {"app/main.lua": '''
+local module = require "ws.module"
+return {init=function()
+    print("WAIT_STARTED")
+    module.sleep(60000)
+    print("WAIT_COMPLETED")
+end}
+'''},
+            [module_definition("app")], '{name="app"}', max_steps=5,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("STEP_BUDGET_EXCEEDED", result.stdout + result.stderr)
+        self.assertIn("WAIT_STARTED", result.stdout)
+        self.assertNotIn("WAIT_COMPLETED", result.stdout)
 
     def test_production_rejects_test_entries_and_transitive_imports_before_execution(self) -> None:
         for kind in ("entry", "direct", "transitive"):

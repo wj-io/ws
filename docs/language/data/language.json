@@ -889,7 +889,7 @@
       "status": "implemented",
       "summary": "自动严格检查并执行指定.ws，可读写文件、接收arg，保留调用cwd，不启动module。",
       "description": [
-        "ws run FILE.ws直接执行顶层并忽略返回值；runtime.ws返回配置table也不会因此启动服务。要启动服务仍使用ws runtime.ws。允许普通.ws或.gen.ws，禁止测试/声明/metadata入口，普通脚本也不能导入测试或gen作为依赖。",
+        "ws run FILE.ws直接执行顶层并忽略返回值；runtime.ws返回配置table也不会因此启动服务。要启动服务仍使用ws runtime.ws。服务默认不限制累计调度轮次；仅显式指定--max-steps N（正整数）时启用整个Runtime的预算，包含空闲等待轮次。任务和等待资源耗尽时仍正常退出，轮次预算不能抢占Lua/C长调用。允许普通.ws或.gen.ws，禁止测试/声明/metadata入口，普通脚本也不能导入测试或gen作为依赖。",
         "没有--project时项目根为脚本所在目录，相对FILE基调用cwd；显式--project时相对FILE基该根，已有目录归属仍有效。缺根声明时在产物中合成public，不在源码旁写package.wd。",
         "arg[0]是源脚本canonical绝对路径；文件后参数进入arg[1...]，可用--分隔。执行cwd仍为命令启动cwd；从--ws:gen启动时，cwd由生成指令先设为源文件目录。",
         "script profile提供typed io/os文件操作、arg及标准纯库；不注册服务用ws.module/shared/test。用ws check/build --script或VSCode显式profile=script检查这些独立文件，不放宽生产server规则。",

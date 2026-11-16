@@ -30,7 +30,9 @@ int main(int argc, char **argv) {
     Allocation baseline = {0};
     WsRuntimeOptions options = {.allocator=allocate, .allocator_context=&baseline,
                                 .admin_socket=argc == 3 ? argv[2] : NULL};
-    int result = ws_runtime_run_options(argv[1], 10000, &options);
+    /* Zero is the unlimited production budget; positive budgets are exercised
+     * by the allocation-failure runs below. */
+    int result = ws_runtime_run_options(argv[1], 0, &options);
     if (result || baseline.bytes || ws_cache_live_for_testing() || ws_runtime_debug_storage_live_for_testing() || ws_runtime_admin_jobs_live_for_testing()) {
         fprintf(stderr, "baseline=%d leaked=%zu native_admin_jobs=%zu native_debug_storage=%zu\n", result, baseline.bytes,
                 ws_runtime_admin_jobs_live_for_testing(),ws_runtime_debug_storage_live_for_testing()); return 1;

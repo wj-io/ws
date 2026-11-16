@@ -57,10 +57,11 @@ int main(int argc, char **argv) {
              "--mod telnet_debug starts the Telnet console; --mod http_debug starts the Web console.\n"
              "SIGUSR1 enables debug on demand by default; reads initial-cwd debug.conf.\n"
              "--no-signal-debug disables signal activation; --debug-signal selects USR1 or USR2.\n"
-             "A configuration is optional when --mod is specified.");
+             "A configuration is optional when --mod is specified.\n"
+             "Scheduler rounds are unlimited unless --max-steps N (positive) is specified.");
         return 0;
     }
-    unsigned long long max_steps = 1000000;
+    unsigned long long max_steps = 0;
     const char *path = NULL;
     WsRuntimeOptions options = {0};
     const char *startup_modules[128];

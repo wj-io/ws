@@ -1535,7 +1535,7 @@
           "name": "max_steps",
           "type": "unsigned long long",
           "required": true,
-          "description": "正数调度轮次，不抢占C。"
+          "description": "整个Runtime的最大调度轮次（含空闲等待轮次）；0表示不限制，正数启用上限。任务和等待资源耗尽时仍正常退出，不抢占Lua/C长调用。"
         },
         {
           "name": "socket_path",

@@ -1057,7 +1057,7 @@
       "description": [
         "业务File已成功接受到全局缓存后即可watch，不要求显式shared.publish。每File最多一个当前循环，重复watch返回原任务；module.spawn_child/sleep每轮调用reload，不创建OS watcher线程。无registry内部/standalone旧工厂仍要求先有shared writer。",
         "加载失败会保留旧 shared 数据并继续下一轮。last_error 记录当前失败；错误发生变化时使用日志名 config 输出警告，并在提供 on_error 时调用它。回调抛错会额外记录 CONF_CALLBACK 诊断，不终止下一轮。",
-        "监控任务属于当前 module VM。停止/重启该 VM 会结束旧监控；新 VM 需要重新 open/publish/watch。活动监控包含定时等待，会使运行器保持有工作可等待，直到 unwatch、close、module 排空停止或进程退出；仍受全局 --max-steps 调度预算约束。",
+        "监控任务属于当前 module VM。停止/重启该 VM 会结束旧监控；新 VM 需要重新 open/publish/watch。活动监控包含定时等待，会使运行器保持有工作可等待，直到 unwatch、close、module 排空停止或进程退出；显式设置全局 --max-steps 时也受该调度预算约束。",
         "对于 conf.load 返回的句柄，每次成功重载还会同步更新最初绑定的所有对象；失败时对象与 shared 均保留上一份成功值。",
         "成功reload同时提交全局缓存；错误时保留原File、绑定对象、全局段和shared。若同源被其它句柄接受，则原watch的reload可能持续CONF_SOURCE_STALE，应主动换用新句柄，不能用轮询覆盖新一代。"
       ],

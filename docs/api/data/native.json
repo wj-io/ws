@@ -47,7 +47,7 @@
           "name": "max_steps",
           "type": "unsigned long long",
           "required": true,
-          "description": "最大调度轮次，调用方应提供正数。0 会立即触发调度预算失败；轮次预算不抢占正在运行的长 Lua/C 调用。"
+          "description": "整个 Runtime 的最大调度轮次（含空闲等待轮次）；0 表示不限制，正数启用上限。轮次预算不抢占正在运行的长 Lua/C 调用，任务和等待资源耗尽时仍正常退出。"
         }
       ],
       "returns": [
@@ -64,7 +64,7 @@
         },
         {
           "code": "STEP_BUDGET_EXCEEDED",
-          "description": "调度轮数耗尽。"
+          "description": "显式设置的正数调度轮次预算耗尽。"
         },
         {
           "code": "NO_PROGRESS",
@@ -83,7 +83,7 @@
         {
           "title": "内部启动器",
           "language": "c",
-          "code": "int main(void) {\n    return ws_runtime_run(\"examples/demo/runtime.ws\", 1000000ULL);\n}"
+          "code": "int main(void) {\n    return ws_runtime_run(\"examples/demo/runtime.ws\", 0);\n}"
         }
       ],
       "source": "src/runtime.c"

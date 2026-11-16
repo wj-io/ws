@@ -112,7 +112,7 @@ demo 会输出 `DEMO_OK` 和 `ROOM_CONTINUATION_OK`。它创建 config、room#1�
 
 `language/sdk`、`stubs`、HTML 文档和全部源码保留，包括生成器写出的业务 `.ws` 源文件。清理不是 `git clean`，不按忽略规则删除所有未跟踪文件，也不猜测任意 `--out`、`--report-dir` 或临时文件的位置。不会跟随符号链接删除其目标；真实删除错误返回非零，不静默忽略。删除不是跨目录事务，之前已经成功删除的生成物不会自动恢复。
 
-执行器读取配置后运行到任务、定时等待、MQ 和网络资源全部结束再退出；失败返回非零。`--max-steps N` 限制调度轮次，不能抢占正在执行的 Lua 长循环或阻塞 C 调用。活动 socket 会保持事件循环运行。
+执行器读取配置后运行到任务、定时等待、MQ 和网络资源全部结束再退出；失败返回非零。默认不限制累计调度轮次；只有显式指定 `--max-steps N`（正整数）才限制整个 Runtime 的调度轮次（含空闲等待轮次），不能抢占正在执行的 Lua 长循环或阻塞 C 调用。活动 socket 会保持事件循环运行。
 
 ## 安装运行时
 
@@ -574,7 +574,7 @@ WS=$(make -s print-ws-path)
 
 Telnet 每次启动/重启按 **默认值 < 原 load args < 全局 telnet_debug 段** 合并并校验。重载配置不会切换当前监听和 token，下一次重启才应用；`help` 列出用途与语法，`help COMMAND` 查看详细参数和示例。
 
-`cfg:status()` 查看状态，`cfg:unwatch()` 停止监控，`cfg:close()` 关闭本地句柄；传入对象及已发布 shared 保留最后成功值。默认每秒轮询一次，一个文件使用一个 module 子任务，不创建 OS 线程。监控仍受 `--max-steps` 预算约束；停止监控或 module 排空时，等待任务在最多 100ms 的分段唤醒后退出，实际读盘仍按完整轮询间隔执行。
+`cfg:status()` 查看状态，`cfg:unwatch()` 停止监控，`cfg:close()` 关闭本地句柄；传入对象及已发布 shared 保留最后成功值。默认每秒轮询一次，一个文件使用一个 module 子任务，不创建 OS 线程。显式设置 `--max-steps` 时，监控也受该预算约束；停止监控或 module 排空时，等待任务在最多 100ms 的分段唤醒后退出，实际读盘仍按完整轮询间隔执行。
 
 `conf.parse`/`conf.open` 保留显式 `defaults`、`types`、`required`、`validate` 等高级选项；`parse` 默认 INI，可传 `{format="yaml"}`，`open` 按扩展名选择，也可显式指定格式。INI 未提供目标类型时保持原有字符串解析行为，YAML 按标量类型解析。完整参数、变量展开、YAML 子集与错误行为见 [配置 API](docs/api/index.html#system-conf)。
 

@@ -2352,7 +2352,8 @@ int ws_runtime_run_options(const char *configuration_path, unsigned long long ma
     lua_close(control); control = NULL;
     if (status == LUA_OK) {
         unsigned long long steps = 0;
-        for (; steps < max_steps; ++steps) {
+        /* Unlimited runs do not accumulate a counter that could wrap. */
+        for (; !max_steps || steps < max_steps; steps += (max_steps != 0)) {
             uint64_t next_deadline;
             bool progressed = run_iteration(&rt, &next_deadline);
             if (rt.system_startup_failed) break;
@@ -2374,7 +2375,7 @@ int ws_runtime_run_options(const char *configuration_path, unsigned long long ma
                 }
             }
         }
-        if (steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");
+        if (max_steps && steps == max_steps) report(&rt, "scheduler", "STEP_BUDGET_EXCEEDED");
     }
 cleanup:
     if (control) lua_close(control);

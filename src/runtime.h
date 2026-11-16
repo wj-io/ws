@@ -33,6 +33,10 @@ typedef struct WsRuntimeOptions {
     size_t configuration_file_count;
 } WsRuntimeOptions;
 
+/* Blocking run entry points: max_steps == 0 leaves scheduler rounds unlimited;
+ * positive values bound the entire Runtime, including idle waiting rounds.
+ * The budget does not preempt a running Lua/C call. Runs still end when work
+ * and waiting resources are exhausted. */
 int ws_runtime_run_options(const char *configuration_path,
                            unsigned long long max_steps,
                            const WsRuntimeOptions *options);
