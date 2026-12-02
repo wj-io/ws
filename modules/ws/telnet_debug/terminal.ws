@@ -64,11 +64,12 @@ local function feed(parser: P.Parser, input: string, maximum: integer): {P.Event
       if value == 27 then parser.escape=1;return true end
       if parser.pending_cr then
          parser.pending_cr = false
-         if value == 0 then return true end -- CR NUL is a lone carriage return.
+         -- A CR already submitted the command; consume its NVT suffix,
+         -- even when CRLF/CR-NUL arrives in separate TCP packets.
+         if value == 0 or value == 10 then return true end
       end
-      if value == 13 then
-         parser.pending_cr = true
-      elseif value == 10 then
+      if value == 13 or value == 10 then
+         parser.pending_cr = value == 13
          remember()
          if parser.echo then event("reply","\r\n") end
          event("line", parser.line)

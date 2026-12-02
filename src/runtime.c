@@ -198,6 +198,18 @@ struct Task {
 #endif
 };
 
+/* Allocated only by an explicit bounded Web profile request. No idle hook. */
+typedef struct WebProfile {
+    Module *target;
+    uint64_t id, incarnation, started, deadline, expires;
+    unsigned duration;
+    bool pending, starting, function_metrics;
+    lua_State *control;
+    size_t lua_bytes;
+    WsPayload result;
+    char reason[40], error[40];
+} WebProfile;
+
 struct Runtime {
     char source_root[PATH_MAX];
     char source_locator[PATH_MAX];
@@ -238,6 +250,8 @@ struct Runtime {
     unsigned errors;
     WsProfiler *profiler;
     WsMonitor *monitor;
+    WebProfile *web_profile;
+    uint64_t next_web_profile, profile_request_log_at, profile_request_failures;
     WsDebugSignal *debug_signal;
     char run_directory[PATH_MAX];
     uint64_t signal_debug_requests, signal_debug_failures, signal_debug_log_at;
@@ -304,6 +318,8 @@ static uint64_t deadline_after(uint64_t now, uint64_t delay) {
 static void runtime_observe_coroutine(Module *m, lua_State *caller, lua_State *co, uint64_t task_id);
 static void runtime_observe_vm_close(Module *m);
 static void runtime_monitor_poll(Runtime *rt);
+static void web_profile_poll(Runtime *rt);
+static void web_profile_clear(Runtime *rt);
 static void signal_debug_poll(Runtime *rt);
 static void runtime_debug_poll(Runtime *rt);
 static void runtime_debug_hook(Runtime *rt, lua_State *co, lua_Debug *event);
@@ -325,6 +341,7 @@ static void cache_task_abandon(Task *task);
 static int admin_cache_prune_api(lua_State *L);
 static int admin_cache_prune_impl(lua_State *L);
 static int admin_cache_status_api(lua_State *L);
+static void profile_request_error(Module *m, uint64_t failures);
 static void lifecycle_error(Module *m, const char *phase, const char *error, uint64_t old_incarnation, uint64_t new_incarnation);
 static void load_request_error(Module *m, const char *target, const char *code, uint64_t task_id);
 static void shutdown_request(Module *m, const char *reason);
@@ -1320,7 +1337,7 @@ static int coroutine_control(lua_State *L) {
     Module *m = lua_touserdata(L, lua_upvalueindex(3));
     lua_State *observed = NULL;
     if (target && (m->rt->monitor || m->rt->profiler || m->rt->debugger || shutdown_hook_count(m->rt,L))) {
-        runtime_set_diagnostic_hook(m->rt,target);
+        runtime_observe_coroutine(m, L, target, 0);
         bool running = target == L;
         for (unsigned i = 0; i < m->rt->diagnostic_depth; ++i)
             running |= m->rt->diagnostic_stack[i] == target;
@@ -2237,6 +2254,7 @@ static int configure(lua_State *L) {
 static void runtime_destroy(Runtime *rt) {
     rt->shutting_down = true;
     source_shutdown(rt);
+    web_profile_clear(rt);
     cache_jobs_shutdown(rt);
     restart_shutdown(rt);
     for (Module *m = rt->modules; m; m = m->next) {

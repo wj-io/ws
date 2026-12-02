@@ -103,6 +103,7 @@ return {
 | Module 总览 | 搜索实例、状态、任务 / MQ、会话、资源占用；加载具名单例/多例并指定编号与参数；启动、停止、运行中重启及重启诊断；导出当前诊断 JSON。 |
 | WS 工作台 | 选择单个精确实例或全部 READY module，直接输入多行 WS 代码执行；按实例查看打印、返回值、错误与截断状态；设置执行预算和终端 print 回显；保留当前页面最多 10 条会话记录。 |
 | 日志管理 | 全局/按名等级与开关、终端/滚动文件输出、临时屏蔽与解除、JSON 配置补丁、YAML/INI 文件加载、重置覆盖、重载基线、刷新输出及状态查询。 |
+| 性能采集 | 选择精确实例和 VM 世代，设置 0.1–1000 秒，查看指令样本火焰图或导出 speedscope JSON。 |
 | 运行能力 | 显示当前产品版本、后台监听信息、热更新与 Web 性能采集能力。 |
 
 在**Module总览右侧第4张“CPU / 内存采集”卡**点击“开启采集”，或使用列表上方同名引导按钮；开启后按钮变为“停止采集”。该开关控制当前进程全部module，默认关闭，打开页面不会自动开启。CPU至少需要两个同统计代、同VM世代的有效样本，首次开启请等待采样；它不是函数级profiler或火焰图开关。
@@ -191,7 +192,7 @@ HTTP后台使用日志名`http_debug`、ERROR等级记录`event=operation_failed
 
 静态资源与 `/api/v1/*` 在同一 HTTP origin。受保护 API 要求 `X-WS-Debug-Request: 1`；POST 使用 `application/json`；配置 token 时同时要求 `Authorization: Bearer <token>`。后台校验 Host 与浏览器 Origin，不开放跨域 CORS。响应采用 `{ok:true,data:...}` 或 `{ok:false,error:{code,message,uncertain?}}`；完整路径、参数与错误见 [API 手册](../../../docs/api/index.html)。
 
-当前热更新引擎尚不支持保留业务状态与旧协程的完整代码更新，页面如实显示不可用，预留接口返回明确的未实现结果；Module 重启不是热更新。Web 函数级性能采集尚未接入，已有 `ws monitor` 可独立按原有预算采集，不能将资源曲线当作函数级火焰图。
+当前热更新引擎尚不支持保留业务状态与旧协程的完整代码更新，页面如实显示不可用，预留接口返回明确的未实现结果；Module 重启不是热更新。Web 支持有时限的 WS/Lua 指令栈采样，已有 `ws monitor` 仍可独立按原有预算采集。火焰图宽度表示指令样本占比，不是 CPU 时间百分比；不能细分原生 C 内部耗时。
 
 ## 前端维护
 
@@ -221,3 +222,21 @@ make test-http
 `POST /api/v1/modules/start` 可传 `{name:"worker",instance_name:"worker-east"}`，
 为已登记的多例定义创建全局唯一名称；返回实际 `data.name`。省略instance_name时保留既有关闭记录的restart兼容行为。
 页面现有start按钮仍限制单例；具名多例也可从WS工作台调用module.start，或在Telnet使用start NAME INSTANCE。
+
+## 有时限的火焰图采集
+
+从 Module 行的“火焰图”按钮或侧栏“性能采集”进入，选择实例与时长（0.1–1000 秒，默认 3 秒），点击“开始采集”。绑定点击时的 `name/incarnation`，目标换代或停止即结束，不改投新 VM。同进程最多一个 Web/monitor collector；已连接 DAP 时拒绝开始。支持提前停止、函数来源/行号查看、点击放大和导出离线 speedscope JSON。
+
+仅显式开始时才安装 COUNT 采样 hook（函数计时时另启 CALL/RET）、分配固定 collector；不采集时不安装 hook、不新增采集线程或计时任务、不维护额外 coroutine 注册表。结束由宿主 scheduler/指令安全点的单调时钟截止控制，先卸载 hook，再有界序列化并释放 collector/控制 VM；页面关闭、切页、隐藏或断线不延长采集。长时间不返回的 C 调用不能抢占，停止可能延迟。
+
+保留最近一个不超过 1MiB wire 的结果 60 秒，新采集替换旧结果；导出/控制 VM 内存预算 4MiB，失败仍卸载采样。返回的浏览器结果可在当前页面继续查看。栈来源使用目标 VM 封存版本，未知行号保持 0。全窗口采用最多 128 个样本的有界 reservoir 保留；显示丢样/截断/PARTIAL，空样本不会显示成 CPU 为0。采集默认关闭且与 CPU/内存统计开关独立。
+
+`GET /api/v1/profile` 查询最近会话；`POST /api/v1/profile` 的 `op=start/status/stop/result` 由 `ws.admin.profile` 执行，start 必须带 `instance/expected_incarnation/duration_ms`，stop/result 必须带 `id`。沿用同源、请求头和 token 校验，POST 不自动重试。运行时新增接口需要升级二进制；旧进程不能仅重启 Web module 获得该能力。
+
+### CPU 与函数调用统计
+
+“CPU 时间与调用次数”默认勾选；仅在显式采集窗口内启用函数调用/返回hook，开销高于仅指令采样，取消勾选可保持原先的采样方式。新内核通过 `profiling_metrics_supported` 和 HTTP `capabilities.profiling.function_metrics` 公布能力。
+
+结果增加目标 VM 运行段的 CPU 时间、窗口平均单核 CPU、运行段经过时间，以及可按自身 CPU/调用进入次数/经过时间排序的函数表。表中区分自身/含子调用 CPU、实际观察到的调用进入、完整返回、不完整与尾调用，以及累计经过时间、自身运行时间、完整返回的平均/最大单次耗时。含子调用仅指同协程同步调用，跨协程运行分别归属，避免重复计数；含子调用数据存在嵌套，不能逐行求和；窗口边界上的调用单列，平均值只用完整返回计算。
+
+线程 CPU 由 owner 线程时钟差值测量，包含采集开销，不包含原生后台线程。同步 C 调用可被观察到边界 CPU/经过时间，但不能细分其内部 IO；yield 挂起期间不计入该 VM CPU。经过时间包含等待与子调用，不能直接标为 IO 耗时。时钟或函数指标不可用时显示未采集；指令火焰图宽度仍然是样本占比。完整 JSON 导出包含这些指标，原 speedscope 导出继续仅包含指令样本。

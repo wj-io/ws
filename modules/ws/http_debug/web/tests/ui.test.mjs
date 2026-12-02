@@ -210,3 +210,54 @@ test('business tools use a generation snapshot, explicit execution and persisten
   await ui.tick();
   assert.ok(ui.dialog(),'poll success must not clear tool failure');
 });
+
+test('profiling requires an explicit duration-bound start, binds incarnation and stops by session ID',async t=>{
+  const state=snapshot();state.capabilities={profiling:{supported:true,function_metrics:true}};
+  let session={state:'idle'};
+  const profile={status:'COMPLETE',function_metrics_available:true,thread_cpu_available:false,duration_ns:1000000000,selected_cpu_ns:0,selected_running_ns:5000000,frames:[{name:'work',file:'project/main.ws',line:12,entered_calls:17,calls:18,completed:16,incomplete:2,tail_replaced:0,observed_cpu_ns:0,observed_self_cpu_ns:0,observed_elapsed_ns:4000000,observed_self_ns:2000000,elapsed_ns:3000000,max_ns:1000000}],observed_samples:2,speedscope:{shared:{frames:[{name:'<script>hot</script>',file:'project/main.ws',line:12}]},profiles:[{samples:[[0],[0]],weights:[1,1]}]}};
+  const ui=await mount(t,(path,body)=>{
+    if(path!=='/profile')return;
+    if(!body)return ok(session);
+    if(body.op==='start'){session={id:8,state:'collecting',instance:'app',incarnation:1,duration_ms:1000000,remaining_ms:1000000};return ok(session);}
+    if(body.op==='stop'){session={...session,state:'complete',remaining_ms:0,stop_reason:'STOPPED'};return ok(session);}
+    if(body.op==='result')return ok({...session,profile});
+  },{state});
+  assert.equal(ui.requests.filter(request=>request.path==='/profile').length,0,'idle overview must not poll profiling');
+  await ui.click(ui.nav('性能采集'));
+  assert.equal(ui.requests.filter(request=>request.body?.op==='start').length,0);
+  await ui.change(ui.host.querySelector('[aria-label="采集时长（秒）"]'),'1000');
+  await ui.submit(ui.host.querySelector('form'));
+  assert.deepEqual(ui.requests.find(request=>request.body?.op==='start').body,{op:'start',instance:'app',expected_incarnation:1,duration_ms:1000000,function_metrics:true});
+  assert.ok(ui.button('开始采集').disabled);assert.match(ui.host.textContent,/剩余 1000.0 秒/);
+  await ui.click(ui.button('提前停止'));
+  assert.deepEqual(ui.requests.find(request=>request.body?.op==='stop').body,{op:'stop',id:8});
+  assert.ok(ui.host.querySelector('.flame-graph'));
+  assert.match(ui.host.textContent,/CPU \/ 函数调用统计/);
+  assert.match(ui.host.querySelector('.profile-functions').textContent,/17/);
+  assert.match(ui.host.querySelector('.profile-metrics').textContent,/未采集/);
+  assert.doesNotMatch(ui.host.querySelector('.profile-metrics').textContent,/0\.00%/);
+  assert.equal(ui.host.querySelector('script'),null);
+  assert.match(ui.host.textContent,/宽度不是 CPU 百分比/);
+  assert.ok(ui.host.querySelector('g[aria-label*="project/main.ws:12"]'));
+  await ui.click(ui.host.querySelectorAll('.flame-graph g')[1]);
+  assert.equal(ui.button('返回全部调用栈').disabled,false);
+  await ui.click(ui.nav('Module 总览'));
+  const requests=ui.requests.length;await ui.tick();
+  assert.equal(ui.requests.slice(requests).filter(request=>request.path==='/profile').length,0);
+});
+
+test('older runtime cannot submit a profile and does not poll its missing API',async t=>{
+  const ui=await mount(t);await ui.click(ui.nav('性能采集'));await ui.tick();
+  assert.match(ui.host.textContent,/需要升级内核并重启服务/);
+  assert.equal(ui.requests.filter(request=>request.path==='/profile').length,0);
+});
+
+test('function metrics are optional and only the clicked collection carries the option',async t=>{
+  const state=snapshot();state.capabilities={profiling:{supported:true,function_metrics:true}};
+  const ui=await mount(t,(path,body)=>path==='/profile'?ok(body?{state:'collecting',id:9,instance:'app',incarnation:1,remaining_ms:3000}:{state:'idle'}):undefined,{state});
+  await ui.click(ui.nav('性能采集'));
+  assert.equal(ui.requests.filter(request=>request.body?.op==='start').length,0);
+  const checkbox=ui.host.querySelector('[aria-label="CPU 时间与调用次数"]');assert.ok(checkbox.checked);
+  await ui.click(checkbox);await ui.submit(ui.host.querySelector('form'));
+  assert.equal(ui.requests.find(request=>request.body?.op==='start').body.function_metrics,false);
+});

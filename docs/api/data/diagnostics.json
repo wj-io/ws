@@ -109,7 +109,8 @@
       "description": [
         "elapsed是调用开始至结束的单调墙钟时间，可包含等待；on-worker是实际resume运行片段之和，也会包含原生阻塞和OS抢占；thread CPU仅在平台时钟支持时提供，含collector扰动，不能用elapsed冒充。父子函数inclusive值重叠，不能相加当进程总CPU。",
         "函数按源码范围分组、ID仅在会话内有效，不强持Lua闭包/旧版本。递归activation独立。普通coroutine与managed task通过切换观察去重；无法观测的切换或溢出明确标记。",
-        "当前固定采集上限：同时登记256个coroutine（退役slot复用、ID单调增加），metadata历史环512条，深度128、4096 symbols、1024 samples、4096 invocation、4096 trace。控制协议导出最多512 frames、128 samples、256 invocation和256 trace；超出则export_truncated=true并PARTIAL。metadata淘汰也标PARTIAL，不承诺无限原始trace持久化。"
+        "当前固定采集上限：同时登记256个coroutine（退役slot复用、ID单调增加），metadata历史环512条，深度128、4096 symbols、1024 samples、4096 invocation、4096 trace。控制协议导出最多512 frames、128 samples、256 invocation和256 trace；超出则export_truncated=true并PARTIAL。metadata淘汰也标PARTIAL，不承诺无限原始trace持久化。",
+        "Web组合模式lua-samples-calls同时提供指令样本和函数聚合；function_metrics_available区分真实函数计数与仅采样模式。selected_cpu_ns是目标VM运行段的线程CPU差值，selected_running_ns为这些运行段的经过时间；都包含采集开销。frames新增entered_calls、self_cpu_ns、observed_self_cpu_ns，分别为实际观察到的进入事件、完整调用自身CPU、全部观察片段自身CPU。线程CPU不可用时不能把0显示为测得值。"
       ],
       "params": [
         {
@@ -184,6 +185,30 @@
           "required": false,
           "description": "在线RSS/profile内存告警时可为true：collector先释放，只返回小PARTIAL结果，省略frames/trace等大快照。",
           "default": "false"
+        },
+        {
+          "name": "function_metrics_available / thread_cpu_available",
+          "type": "boolean",
+          "required": true,
+          "description": "函数调用指标与线程CPU时钟是否有效，false时相关0不能当已采集值。"
+        },
+        {
+          "name": "selected_cpu_ns / selected_running_ns",
+          "type": "integer ns",
+          "required": true,
+          "description": "被选VM运行段CPU与经过时间，跨coroutine不重复计数；CPU包括采集开销，不含原生后台线程。"
+        },
+        {
+          "name": "frames[].entered_calls",
+          "type": "integer",
+          "required": true,
+          "description": "实际观察到的调用进入事件数，包含尾调用；区别于calls包含边界恢复的激活数。仅函数hook模式有效。"
+        },
+        {
+          "name": "frames[].self_cpu_ns / observed_self_cpu_ns",
+          "type": "integer ns",
+          "required": true,
+          "description": "完整返回调用/所有已观察片段的自身线程CPU；排除同协程子调用以及协程挂起期间的CPU。"
         }
       ],
       "returns": [
@@ -512,11 +537,12 @@
     {
       "id": "c-profile-source",
       "name": "WsProfileSource",
-      "signature": "const char *(*WsProfileSource)(void *context, const char *source_tag)",
+      "signature": "const char *(*WsProfileSource)(void *context, const char *source_tag, int *line, int *last_line)",
       "category": "内部C接口",
       "summary": "将原始Lua source tag映射到规范化源码路径。",
       "description": [
-        "回调返回借用字符串，必须不执行Lua、不分配、不抛错、不留存输入指针；由loader只读元数据提供。"
+        "回调返回借用字符串，必须不执行Lua、不分配、不抛错、不留存输入指针；由loader只读元数据提供。",
+        "line/last_line 是输入生成行、输出原始WS定义范围的可写指针，未知映射写0；Runtime resolver 读取所属VM封存的wsmap，不读取当前磁盘。"
       ],
       "params": [
         {
@@ -530,6 +556,18 @@
           "type": "const char *",
           "required": true,
           "description": "当前Lua debug source标记，借用。"
+        },
+        {
+          "name": "line",
+          "type": "int *",
+          "required": true,
+          "description": "非NULL行号输入/输出指针；原地写入封存来源的行号，未知为0。"
+        },
+        {
+          "name": "last_line",
+          "type": "int *",
+          "required": true,
+          "description": "非NULL行号输入/输出指针；原地写入封存来源的行号，未知为0。"
         }
       ],
       "returns": [
@@ -566,7 +604,8 @@
       "category": "内部C接口",
       "summary": "固定预分配采集器。",
       "description": [
-        "模式runtime/lua-samples/calls；filter小于768字节。分配失败、未知模式或过滤器过长返回NULL；collector开始记录单调epoch。"
+        "模式runtime/lua-samples/calls；filter小于768字节。分配失败、未知模式或过滤器过长返回NULL；collector开始记录单调epoch。",
+        "额外的lua-samples-calls仅用于Web组合采集，同时启用CALL/RET/COUNT。CLI仍只接受原有runtime/lua-samples/calls；组合模式的sample单位不变，函数CPU/调用统计通过独立字段表达。"
       ],
       "params": [
         {
@@ -1881,6 +1920,62 @@
       "status": "internal",
       "source": "src/diagnostics/report_tools.lua",
       "language": "Lua"
+    },
+    {
+      "id": "c-profiler-select-instance",
+      "name": "ws_profiler_select_instance",
+      "signature": "void ws_profiler_select_instance(WsProfiler *profiler, const char *module, uint64_t incarnation);",
+      "category": "内部 C 接口",
+      "summary": "为新建 collector 固定一个精确实例的输出范围。",
+      "status": "implemented",
+      "language": "C",
+      "source": "src/diagnostics/profiler.h",
+      "description": [
+        "仅 owner 线程、注册 coroutine 之前调用。其它 coroutine 仍跟踪嵌套切换，但不导出其函数帧或事件；不持有 module 字符串指针。Web会话绑定世代，换代后结束。"
+      ],
+      "params": [
+        {
+          "name": "profiler",
+          "type": "WsProfiler *",
+          "required": true,
+          "description": "由 ws_profiler_create 成功创建、尚未注册的 collector，调用方继续持有并释放。"
+        },
+        {
+          "name": "module",
+          "type": "const char *",
+          "required": true,
+          "description": "1..127字节精确实例名称，复制入固定缓冲。"
+        },
+        {
+          "name": "incarnation",
+          "type": "uint64_t",
+          "required": true,
+          "description": "大于0的固定VM世代。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "void",
+          "type": "void",
+          "description": "不分配内存，不执行Lua，不yield；之后由原持有者destroy。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "内部调用前提",
+          "description": "不接受NULL profiler；调用方须确保参数契约，不作为业务入口。"
+        }
+      ],
+      "notes": [
+        "Lua指令样本不是等时间CPU采样。"
+      ],
+      "examples": [
+        {
+          "title": "内部Web会话开始前固定身份",
+          "language": "c",
+          "code": "ws_profiler_select_instance(collector, \"project#3\", incarnation);"
+        }
+      ]
     }
   ]
 }

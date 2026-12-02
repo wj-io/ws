@@ -2,7 +2,7 @@
   "name": "ws-language",
   "displayName": "WS Language",
   "description": "WS source navigation, EmmyLua-style documentation, compiler diagnostics and multi-process debugging.",
-  "version": "0.5.1-dev",
+  "version": "0.6.0-dev",
   "publisher": "ws-framework",
   "license": "UNLICENSED",
   "private": true,

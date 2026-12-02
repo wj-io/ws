@@ -107,7 +107,7 @@ ws> help help
 
 `log configure` 不执行 WS/Lua 配置代码。文件遵循 `ws.conf.open` 的路径规则：相对运行配置文件所在目录，也可使用绝对路径；不受 `admin_script_root` 定位。返回的配置快照独立于已关闭的读取句柄，关闭句柄不会删除已提交的日志配置。格式、输出目标、滚动及渲染限制均可写入配置文件；YAML 保留数字和布尔类型，INI 的字符串与分段规则仍遵循 `ws.conf`。读取、解析或日志验证失败不提交半成品。
 
-协议采用有限 NVT 行模式，兼容普通 TCP 行客户端：支持分片 CRLF、裸 LF、独立 CR-NUL、IAC-IAC、BS/DEL、Ctrl-U、IAC EC/EL，Ctrl-C/IP 放弃当前输入，Ctrl-D 关闭。CR-NUL 不提交命令。未知 DO/WILL 分别回复 WONT/DONT；不启用远程回显，不实现完整 ANSI、历史或选项子协商。子协商只跳过，最多 1024 原始字节。输出规范化 CRLF/CR-NUL、转义 IAC，ESC 等控制字符以可见文本显示。规则依据 [RFC 854](https://www.rfc-editor.org/rfc/rfc854) 和 [RFC 855](https://www.rfc-editor.org/rfc/rfc855)。
+协议采用有限 NVT 命令行模式，兼容普通 TCP 行客户端：CR、LF、CRLF 和 CR-NUL 均提交命令；CR 立即提交，紧随其后的 LF/NUL 即使跨 TCP 分片也会被吞掉，不重复执行。支持 IAC-IAC、BS/DEL、Ctrl-U、IAC EC/EL，Ctrl-C/IP 放弃当前输入，Ctrl-D 关闭。协商 ECHO/SGA 后由服务端回显并支持字符输入与上下键历史；其余未知 DO/WILL 分别回复 WONT/DONT，不实现完整 ANSI 编辑或选项子协商。子协商只跳过，最多 1024 原始字节。输出规范化 CRLF/CR-NUL、转义 IAC，ESC 等控制字符以可见文本显示。规则依据 [RFC 854](https://www.rfc-editor.org/rfc/rfc854) 和 [RFC 855](https://www.rfc-editor.org/rfc/rfc855)。
 
 每个会话使用一个框架子任务，顺序读、执行和写；不无限排队输出，ByteBuf 用完即关闭。慢客户端写失败或超时后关闭。停止、故障或重启 module 时宿主关闭其全部 socket，等待中的 accept/read/write 随之退出；不会循环重试已经关闭的监听器。框架的 `max_active` 必须给监听子任务、会话和管理 RPC 留出额度。
 

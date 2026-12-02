@@ -433,17 +433,17 @@ end}
         self.assertIn("READY", response)
         client.socket.sendall(b"garbage\x15statux\x7fs app\r\n")
         self.assertIn("READY", client.until())
-        client.socket.sendall(b"stats status\r\x00")
-        client.socket.settimeout(0.05)
-        pending=b""
-        try:
-            while True:pending+=client.socket.recv(4096)
-        except socket.timeout:pass
-        self.assertNotIn(b"ws> ",pending)
-        self.assertNotIn(b"false",pending)
+        # Character-mode Telnet Enter may send CR-NUL or just CR.
+        for suffix in (b"\r\x00", b"\r"):
+            client.socket.sendall(b"stats status" + suffix)
+            self.assertIn("false", client.until())
+        # A delayed NVT suffix must not submit a second (empty) command.
+        client.socket.sendall(b"\x00")
+        client.socket.settimeout(0.1)
+        with self.assertRaises(socket.timeout):
+            client.socket.recv(4096)
         client.socket.settimeout(8)
-        client.socket.sendall(b"\n")
-        self.assertIn("false", client.until())
+        self.assertIn("READY", client.command("status app"))
 
     def test_builtin_needs_no_explicit_admin_authorization(self):
         self.start()

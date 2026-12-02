@@ -26,7 +26,7 @@ enum {
     EXPORT_TRACES = 256
 };
 
-enum Mode { MODE_RUNTIME, MODE_SAMPLES, MODE_CALLS };
+enum Mode { MODE_RUNTIME, MODE_SAMPLES, MODE_CALLS, MODE_COMBINED };
 enum Completion { COMPLETE, TAIL_REPLACED, INCOMPLETE };
 
 typedef struct Symbol {
@@ -34,14 +34,14 @@ typedef struct Symbol {
     int line, last_line;
     bool selected, native;
     uint64_t source_key;
-    uint64_t calls, completed, partial, tails, samples;
-    uint64_t elapsed, running, self, cpu, minimum, maximum;
-    uint64_t observed_elapsed, observed_running, observed_self, observed_cpu;
+    uint64_t calls, entered_calls, completed, partial, tails, samples;
+    uint64_t elapsed, running, self, cpu, self_cpu, minimum, maximum;
+    uint64_t observed_elapsed, observed_running, observed_self, observed_cpu, observed_self_cpu;
     uint64_t maximum_observed, maximum_incomplete;
 } Symbol;
 
 typedef struct Activation {
-    uint64_t id, parent, start, running, self, cpu;
+    uint64_t id, parent, start, running, self, cpu, self_cpu;
     unsigned symbol;
     bool partial;
 } Activation;
@@ -81,7 +81,8 @@ typedef struct Trace {
 
 struct WsProfiler {
     enum Mode mode;
-    char filter[768];
+    char filter[768], target[128];
+    uint64_t target_incarnation, reservoir_random, selected_cpu, selected_running;
     uint64_t epoch, next_activation, next_coroutine, metadata_evicted, dropped, truncated, unknown_coroutines;
     uint64_t observed_samples, incomplete, tail_replaced, untracked_switches;
     bool partial, stopped, cpu_available;
@@ -97,6 +98,9 @@ struct WsProfiler {
 };
 
 static _Thread_local WsProfiler *current_profiler;
+
+static bool tracks_calls(const WsProfiler *p) { return p->mode == MODE_CALLS || p->mode == MODE_COMBINED; }
+static bool tracks_samples(const WsProfiler *p) { return p->mode == MODE_SAMPLES || p->mode == MODE_COMBINED; }
 
 static uint64_t now_ns(void) {
     struct timespec ts;
@@ -139,7 +143,12 @@ static Coroutine *find_coroutine(WsProfiler *p, lua_State *L) {
     return NULL;
 }
 
+static bool profile_selected(WsProfiler *p, Coroutine *co) {
+    return !p->target[0] || (!strcmp(p->target, co->module) && p->target_incarnation == co->incarnation);
+}
+
 static void trace_slice(WsProfiler *p, Coroutine *co, uint64_t now) {
+    if (p->target[0] || !profile_selected(p, co)) return;
     if (!co->running) return;
     if (p->trace_count == MAX_TRACES) { lost(p); return; }
     Trace *event = &p->traces[p->trace_count++];
@@ -165,7 +174,11 @@ static void accumulate(WsProfiler *p, Coroutine *co, uint64_t now) {
         co->stack[i].running += elapsed;
         co->stack[i].cpu += consumed;
     }
-    if (co->depth) co->stack[co->depth - 1].self += elapsed;
+    if (profile_selected(p, co)) { p->selected_cpu += consumed; p->selected_running += elapsed; }
+    if (co->depth) {
+        co->stack[co->depth - 1].self += elapsed;
+        co->stack[co->depth - 1].self_cpu += consumed;
+    }
     co->segment_start = now;
     co->cpu_start = cpu;
 }
@@ -180,6 +193,7 @@ static void finish_activation(WsProfiler *p, Coroutine *co,
     symbol->observed_running += frame->running;
     symbol->observed_self += frame->self;
     symbol->observed_cpu += frame->cpu;
+    symbol->observed_self_cpu += frame->self_cpu;
     if (elapsed > symbol->maximum_observed) symbol->maximum_observed = elapsed;
     if (frame->partial) completion = INCOMPLETE;
     if (completion == COMPLETE) {
@@ -188,6 +202,7 @@ static void finish_activation(WsProfiler *p, Coroutine *co,
         symbol->running += frame->running;
         symbol->self += frame->self;
         symbol->cpu += frame->cpu;
+        symbol->self_cpu += frame->self_cpu;
         if (elapsed < symbol->minimum) symbol->minimum = elapsed;
         if (elapsed > symbol->maximum) symbol->maximum = elapsed;
     } else if (completion == TAIL_REPLACED) {
@@ -200,7 +215,7 @@ static void finish_activation(WsProfiler *p, Coroutine *co,
     }
     if (completion != COMPLETE && elapsed > symbol->maximum_incomplete)
         symbol->maximum_incomplete = elapsed;
-    if (!symbol->selected) return;
+    if (!symbol->selected || p->target[0]) return;
     if (p->invocation_count == MAX_INVOCATIONS) { lost(p); return; }
     Invocation *record = &p->invocations[p->invocation_count++];
     record->id = frame->id;
@@ -216,7 +231,8 @@ static void finish_activation(WsProfiler *p, Coroutine *co,
 }
 
 static unsigned symbol_for(WsProfiler *p, Coroutine *co, lua_Debug *info) {
-    const char *path = co->resolver ? co->resolver(co->context, info->source) : NULL;
+    int line = info->linedefined, last_line = info->lastlinedefined;
+    const char *path = co->resolver ? co->resolver(co->context, info->source, &line, &last_line) : NULL;
     if (!path) {
         path = info->source ? info->source : "[unknown]";
         if (path[0] == '@') ++path;
@@ -237,7 +253,7 @@ static unsigned symbol_for(WsProfiler *p, Coroutine *co, lua_Debug *info) {
     }
     for (unsigned i = 0; i < p->symbol_count; ++i) {
         Symbol *symbol = &p->symbols[i];
-        if (symbol->line == info->linedefined && symbol->last_line == info->lastlinedefined &&
+        if (symbol->line == line && symbol->last_line == last_line &&
             symbol->native == native && symbol->source_key == key)
             return i;
     }
@@ -245,8 +261,8 @@ static unsigned symbol_for(WsProfiler *p, Coroutine *co, lua_Debug *info) {
     unsigned index = p->symbol_count++;
     Symbol *symbol = &p->symbols[index];
     text_copy(symbol->file, sizeof symbol->file, path);
-    symbol->line = info->linedefined;
-    symbol->last_line = info->lastlinedefined;
+    symbol->line = line;
+    symbol->last_line = last_line;
     symbol->native = native;
     symbol->source_key = key;
     if (strlen(path) >= sizeof symbol->file) p->partial = true;
@@ -256,7 +272,7 @@ static unsigned symbol_for(WsProfiler *p, Coroutine *co, lua_Debug *info) {
     else {
         const char *base = strrchr(symbol->file, '/');
         if (!base) base = symbol->file; else ++base;
-        (void)snprintf(symbol->name, sizeof symbol->name, "%.150s:%d", base, info->linedefined);
+        (void)snprintf(symbol->name, sizeof symbol->name, "%.150s:%d", base, line);
     }
     char selector[768];
     (void)snprintf(selector, sizeof selector, "%s:%d", symbol->file, symbol->line);
@@ -295,6 +311,7 @@ static void open_activation(WsProfiler *p, Coroutine *co, unsigned symbol,
     frame->partial = partial;
     ++co->depth;
     ++p->symbols[symbol].calls;
+    if (!partial) ++p->symbols[symbol].entered_calls;
 }
 
 static void sync_stack(WsProfiler *p, Coroutine *co, const unsigned *actual,
@@ -310,7 +327,9 @@ static void sync_stack(WsProfiler *p, Coroutine *co, const unsigned *actual,
 void ws_profiler_hook(WsProfiler *p, lua_State *L, lua_Debug *event) {
     if (!p || p->stopped || p->mode == MODE_RUNTIME) return;
     uint64_t now = now_ns();
-    if (difference(now, p->epoch) > UINT64_C(60000000000)) {
+    /* Web sessions allow up to 1000s; CLI collectors retain their 60s cap. */
+    uint64_t maximum = p->target[0] ? UINT64_C(1000000000000) : UINT64_C(60000000000);
+    if (difference(now, p->epoch) > maximum) {
         p->stopped = true; p->partial = true; return;
     }
     Coroutine *co = find_coroutine(p, L);
@@ -319,10 +338,11 @@ void ws_profiler_hook(WsProfiler *p, lua_State *L, lua_Debug *event) {
         p->partial = true;
         return;
     }
+    if (!profile_selected(p, co)) return;
     accumulate(p, co, now);
     unsigned stack[MAX_DEPTH];
     unsigned depth = visible_stack(p, co, stack);
-    if (p->mode == MODE_CALLS) {
+    if (tracks_calls(p)) {
         if (event->event == LUA_HOOKTAILCALL) {
             if (co->depth) finish_activation(p, co, now, TAIL_REPLACED);
             sync_stack(p, co, stack, depth, now, true);
@@ -332,13 +352,30 @@ void ws_profiler_hook(WsProfiler *p, lua_State *L, lua_Debug *event) {
                 finish_activation(p, co, now, COMPLETE);
         }
     }
-    if (p->mode != MODE_SAMPLES || event->event != LUA_HOOKCOUNT) return;
+    if (!tracks_samples(p) || event->event != LUA_HOOKCOUNT) return;
     ++p->observed_samples;
     bool selected = false;
     for (unsigned i = 0; i < depth; ++i) selected |= p->symbols[stack[i]].selected;
     if (!selected) return;
-    if (p->sample_count == MAX_SAMPLES) { lost(p); return; }
-    Sample *sample = &p->samples[p->sample_count++];
+    Sample *sample;
+    if (p->target[0]) {
+        /* Web sessions retain a bounded reservoir across the whole window,
+         * rather than only the first few milliseconds of a busy VM. */
+        if (p->sample_count < EXPORT_SAMPLES) sample = &p->samples[p->sample_count++];
+        else {
+            uint64_t random = p->reservoir_random;
+            random ^= random << 13; random ^= random >> 7; random ^= random << 17;
+            p->reservoir_random = random;
+            uint64_t index = random % p->observed_samples;
+            if (index >= EXPORT_SAMPLES) return;
+            sample = &p->samples[index];
+            for (unsigned i = 0; i < sample->depth; ++i)
+                --p->symbols[sample->frames[i]].samples;
+        }
+    } else {
+        if (p->sample_count == MAX_SAMPLES) { lost(p); return; }
+        sample = &p->samples[p->sample_count++];
+    }
     sample->at = difference(now, p->epoch);
     sample->coroutine = co->id;
     sample->depth = depth;
@@ -352,7 +389,7 @@ static void profile_hook(lua_State *L, lua_Debug *event) {
 
 int ws_profiler_hook_mask(const WsProfiler *p) {
     return !p || p->mode == MODE_RUNTIME ? 0 :
-           p->mode == MODE_CALLS ? LUA_MASKCALL | LUA_MASKRET | LUA_MASKCOUNT : LUA_MASKCOUNT;
+           tracks_calls(p) ? LUA_MASKCALL | LUA_MASKRET | LUA_MASKCOUNT : LUA_MASKCOUNT;
 }
 
 int ws_profiler_hook_count(const WsProfiler *p) {
@@ -360,11 +397,11 @@ int ws_profiler_hook_count(const WsProfiler *p) {
 }
 
 WsProfiler *ws_profiler_create(const char *mode, const char *filter) {
-    if (!mode || (strcmp(mode, "runtime") && strcmp(mode, "lua-samples") && strcmp(mode, "calls")))
+    if (!mode || (strcmp(mode, "runtime") && strcmp(mode, "lua-samples") && strcmp(mode, "calls") && strcmp(mode, "lua-samples-calls")))
         return NULL;
     WsProfiler *p = calloc(1, sizeof *p);
     if (!p) return NULL;
-    p->mode = !strcmp(mode, "runtime") ? MODE_RUNTIME : !strcmp(mode, "calls") ? MODE_CALLS : MODE_SAMPLES;
+    p->mode = !strcmp(mode, "runtime") ? MODE_RUNTIME : !strcmp(mode, "calls") ? MODE_CALLS : !strcmp(mode, "lua-samples-calls") ? MODE_COMBINED : MODE_SAMPLES;
     if (filter && strlen(filter) >= sizeof p->filter) { free(p); return NULL; }
     text_copy(p->filter, sizeof p->filter, filter);
     p->epoch = now_ns();
@@ -379,6 +416,12 @@ WsProfiler *ws_profiler_create(const char *mode, const char *filter) {
 }
 
 size_t ws_profiler_memory_required(void) { return sizeof(WsProfiler); }
+
+void ws_profiler_select_instance(WsProfiler *p, const char *module, uint64_t incarnation) {
+    text_copy(p->target, sizeof p->target, module);
+    p->target_incarnation = incarnation;
+    p->reservoir_random = p->epoch ? p->epoch : 1;
+}
 
 void ws_profiler_destroy(WsProfiler *p) {
     if (!p) return;
@@ -486,7 +529,7 @@ void ws_profiler_unregister_vm(WsProfiler *p, lua_State *vm) {
 
 void ws_profiler_event(WsProfiler *p, const char *name, const char *module,
                        uint64_t task_id, uint64_t call_id) {
-    if (!p) return;
+    if (!p || p->target[0]) return;
     if (p->trace_count == MAX_TRACES) { lost(p); return; }
     Trace *event = &p->traces[p->trace_count++];
     event->at = difference(now_ns(), p->epoch);
@@ -517,6 +560,7 @@ static void push_frames(WsProfiler *p, lua_State *L) {
         number_field(L, "last_line", symbol->last_line > 0 ? (uint64_t)symbol->last_line : 0);
         number_field(L, "samples", symbol->samples);
         number_field(L, "calls", symbol->calls);
+        number_field(L, "entered_calls", symbol->entered_calls);
         number_field(L, "completed", symbol->completed);
         number_field(L, "incomplete", symbol->partial);
         number_field(L, "tail_replaced", symbol->tails);
@@ -524,12 +568,14 @@ static void push_frames(WsProfiler *p, lua_State *L) {
         number_field(L, "running_ns", symbol->running);
         number_field(L, "self_ns", symbol->self);
         number_field(L, "cpu_ns", symbol->cpu);
+        number_field(L, "self_cpu_ns", symbol->self_cpu);
         number_field(L, "min_ns", symbol->minimum == UINT64_MAX ? 0 : symbol->minimum);
         number_field(L, "max_ns", symbol->maximum);
         number_field(L, "observed_elapsed_ns", symbol->observed_elapsed);
         number_field(L, "observed_running_ns", symbol->observed_running);
         number_field(L, "observed_self_ns", symbol->observed_self);
         number_field(L, "observed_cpu_ns", symbol->observed_cpu);
+        number_field(L, "observed_self_cpu_ns", symbol->observed_self_cpu);
         number_field(L, "max_observed_ns", symbol->maximum_observed);
         number_field(L, "max_incomplete_ns", symbol->maximum_incomplete);
         lua_pushboolean(L, symbol->selected); lua_setfield(L, -2, "selected");
@@ -612,15 +658,19 @@ void ws_profiler_push_result(WsProfiler *p, lua_State *L) {
     for (unsigned i = 0; i < p->coroutine_count; ++i)
         while (p->coroutines[i].depth) finish_activation(p, &p->coroutines[i], now, INCOMPLETE);
     lua_createtable(L, 0, 22);
-    string_field(L, "mode", p->mode == MODE_RUNTIME ? "runtime" : p->mode == MODE_CALLS ? "calls" : "lua-samples");
+    string_field(L, "mode", p->mode == MODE_RUNTIME ? "runtime" : p->mode == MODE_CALLS ? "calls" : p->mode == MODE_COMBINED ? "lua-samples-calls" : "lua-samples");
     bool export_partial = p->symbol_count > EXPORT_SYMBOLS || p->sample_count > EXPORT_SAMPLES ||
         p->invocation_count > EXPORT_INVOCATIONS || p->trace_count > EXPORT_TRACES;
     string_field(L, "status", p->partial || export_partial ? "PARTIAL" : "COMPLETE");
-    string_field(L, "unit", p->mode == MODE_SAMPLES ? "lua_instruction_samples" : "nanoseconds");
+    string_field(L, "unit", tracks_samples(p) ? "lua_instruction_samples" : "nanoseconds");
+    string_field(L, "sampling_strategy", p->target[0] ? "bounded-reservoir" : "bounded-prefix");
     string_field(L, "filter", p->filter);
     string_field(L, "function_identity", "source-range-grouped; session-local; no closure retention");
     string_field(L, "cpu_attribution", "worker-thread observations include collector overhead; runtime/native/unattributed costs remain separate");
-    number_field(L, "duration_ns", difference(now_ns(), p->epoch));
+    number_field(L, "duration_ns", difference(now, p->epoch));
+    lua_pushboolean(L, tracks_calls(p)); lua_setfield(L, -2, "function_metrics_available");
+    number_field(L, "selected_cpu_ns", p->selected_cpu);
+    number_field(L, "selected_running_ns", p->selected_running);
     number_field(L, "dropped", p->dropped);
     number_field(L, "truncated_stacks", p->truncated);
     number_field(L, "unknown_coroutines", p->unknown_coroutines);
@@ -660,7 +710,7 @@ void ws_profiler_push_result(WsProfiler *p, lua_State *L) {
         lua_rawseti(L, -2, (lua_Integer)i + 1);
     }
     lua_setfield(L, -2, "coroutines");
-    if (p->mode == MODE_SAMPLES) {
+    if (tracks_samples(p)) {
     lua_createtable(L, 0, 4);
     string_field(L, "$schema", "https://www.speedscope.app/file-format-schema.json");
     string_field(L, "exporter", "ws-profiler@1");

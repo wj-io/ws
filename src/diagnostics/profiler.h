@@ -8,18 +8,24 @@
 /* Internal, owner-thread-only diagnostic collector. Lua states and context
  * are borrowed, never retained through a Lua strong reference. */
 typedef struct WsProfiler WsProfiler;
-typedef const char *(*WsProfileSource)(void *context, const char *source_tag);
+typedef const char *(*WsProfileSource)(void *context, const char *source_tag,
+                                       int *line, int *last_line);
 
-/* mode is runtime, lua-samples or calls. NULL/unknown modes return NULL. */
+/* mode is runtime, lua-samples, calls, or lua-samples-calls (Web combined
+ * collection). NULL/unknown modes return NULL. */
 WsProfiler *ws_profiler_create(const char *mode, const char *filter);
 /* Fixed upfront allocation, including all event buffers. No growth occurs
  * while collecting. Useful for a monitor's pre-allocation resource guard. */
 size_t ws_profiler_memory_required(void);
 void ws_profiler_destroy(WsProfiler *profiler);
+/* Select one immutable instance before registration. Other coroutines remain
+ * tracked for balanced nesting, but contribute no samples or runtime events. */
+void ws_profiler_select_instance(WsProfiler *profiler, const char *module, uint64_t incarnation);
 
 /* Register before resuming a new coroutine. main_vm identifies its VM even
  * when that coroutine later disappears through ordinary Lua GC. The optional
- * resolver returns a borrowed normalized source path and must not call Lua,
+ * resolver maps definition lines (unknown stays zero), returns a borrowed
+ * display source path, and must not call Lua,
  * allocate, throw or retain the input. */
 void ws_profiler_register_coroutine(WsProfiler *profiler, lua_State *coroutine,
                                   lua_State *main_vm, const char *module,

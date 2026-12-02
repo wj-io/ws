@@ -830,6 +830,102 @@ static int admin_stats_status_api(lua_State *L) {
     return 1;
 }
 
+/* The API never yields or borrows another VM's Lua objects. Only immutable
+ * wire bytes survive completion; failed serialization cannot leave hooks on. */
+static int admin_profile_impl(lua_State *L) {
+    Module *caller = admin_caller(L);
+    test_async_guard(L, caller);
+    Runtime *rt = caller->rt;
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_getfield(L, 1, "op");
+    const char *op = luaL_checkstring(L, -1);
+    if (rt->web_profile && rt->web_profile->reason[0] && runtime_clock_ms(rt) >= rt->web_profile->expires)
+        web_profile_clear(rt);
+    if (!strcmp(op, "start")) {
+        lua_getfield(L, 1, "duration_ms");
+        lua_Integer duration = luaL_checkinteger(L, -1);
+        if (duration < 100 || duration > 1000000) return luaL_error(L, "PROFILE_DURATION: expected 100..1000000ms");
+        lua_getfield(L, 1, "instance");
+        size_t length;
+        const char *name = luaL_checklstring(L, -1, &length);
+        if (!length || length > 127 || strlen(name) != length) return luaL_error(L, "PROFILE_TARGET");
+        Module *target = find_module(rt, name);
+        lua_getfield(L, 1, "expected_incarnation");
+        lua_Integer incarnation = luaL_checkinteger(L, -1);
+        if (incarnation < 1 || incarnation > INT64_C(9007199254740991)) return luaL_error(L, "PROFILE_INCARNATION");
+        if (!target) return luaL_error(L, "NO_INSTANCE");
+        if (target->incarnation != (uint64_t)incarnation) return luaL_error(L, "ADMIN_INSTANCE_CHANGED");
+        if (!target->L || target->state != M_READY || target->closing) return luaL_error(L, "MODULE_NOT_READY");
+        if (rt->profiler || (rt->web_profile && !rt->web_profile->reason[0])) return luaL_error(L, "PROFILE_BUSY");
+        if (ws_debugger_connected(rt->debugger)) return luaL_error(L, "DAP_ACTIVE");
+        if (rt->next_web_profile >= UINT64_C(9007199254740991)) return luaL_error(L, "PROFILE_ID_EXHAUSTED");
+        lua_getfield(L, 1, "function_metrics");
+        if (!lua_isnil(L, -1) && !lua_isboolean(L, -1)) return luaL_error(L, "PROFILE_METRICS_OPTION");
+        bool function_metrics = lua_isnil(L, -1) || lua_toboolean(L, -1);
+        WebProfile *session = calloc(1, sizeof *session);
+        if (!session) return luaL_error(L, "PROFILE_OUT_OF_MEMORY");
+        session->control = lua_newstate(web_profile_allocate, session, 0);
+        if (!session->control) { free(session); return luaL_error(L, "PROFILE_OUT_OF_MEMORY"); }
+        lua_atpanic(session->control, ws_fault_lua_panic);
+        session->target = target; session->incarnation = (uint64_t)incarnation;
+        session->id = ++rt->next_web_profile; session->duration = (unsigned)duration;
+        session->pending = true; session->function_metrics = function_metrics;
+        web_profile_clear(rt);
+        rt->web_profile = session;
+    } else if (strcmp(op, "status") && strcmp(op, "stop") && strcmp(op, "result"))
+        return luaL_error(L, "PROFILE_OPERATION");
+    WebProfile *session = rt->web_profile;
+    if (strcmp(op, "start")) {
+        lua_getfield(L, 1, "id");
+        if (!lua_isnil(L, -1)) {
+            lua_Integer id = luaL_checkinteger(L, -1);
+            if (!session || id < 1 || session->id != (uint64_t)id) return luaL_error(L, "PROFILE_NOT_FOUND");
+        } else if (strcmp(op, "status")) return luaL_error(L, "PROFILE_ID_REQUIRED");
+    }
+    if (session && !strcmp(op, "stop") && !session->reason[0]) web_profile_finish(rt, "STOPPED");
+    lua_newtable(L);
+    lua_pushstring(L, !session ? "idle" : !session->reason[0] ? "collecting" : session->error[0] ? "failed" : "complete");
+    lua_setfield(L, -2, "state");
+    if (!session) return 1;
+    lua_pushinteger(L, (lua_Integer)session->id); lua_setfield(L, -2, "id");
+    lua_pushstring(L, session->target->name); lua_setfield(L, -2, "instance");
+    lua_pushinteger(L, (lua_Integer)session->incarnation); lua_setfield(L, -2, "incarnation");
+    lua_pushinteger(L, session->duration); lua_setfield(L, -2, "duration_ms");
+    lua_pushboolean(L, session->function_metrics); lua_setfield(L, -2, "function_metrics");
+    uint64_t now = clock_ms();
+    uint64_t remaining = !session->reason[0] ? session->pending ? session->duration :
+        session->deadline > now ? session->deadline - now : 0 : 0;
+    lua_pushinteger(L, (lua_Integer)remaining); lua_setfield(L, -2, "remaining_ms");
+    lua_pushstring(L, session->reason); lua_setfield(L, -2, "stop_reason");
+    lua_pushstring(L, session->error); lua_setfield(L, -2, "error");
+    if (!strcmp(op, "result") && session->result.count) {
+        ws_payload_decode(L, &session->result);
+        lua_getfield(L, -1, "profile"); lua_remove(L, -2);
+        lua_setfield(L, -2, "profile");
+    }
+    return 1;
+}
+
+static int admin_profile_api(lua_State *L) {
+    Module *caller = admin_caller(L);
+    int arguments = lua_gettop(L);
+    lua_pushlightuserdata(L, caller); lua_pushcclosure(L, admin_profile_impl, 1);
+    lua_insert(L, 1);
+    if (lua_pcall(L, arguments, 1, 0) == LUA_OK) return 1;
+    /* HTTP owns request rejection diagnostics. Direct management callers use
+     * a bounded native boundary; never record request text or raw errors. */
+    Runtime *rt = caller->rt;
+    if (caller->def->system_role != SYSTEM_HTTP_DEBUG) {
+        uint64_t now = runtime_clock_ms(rt);
+        if (rt->profile_request_failures < INT64_MAX) ++rt->profile_request_failures;
+        if (!rt->profile_request_log_at || now >= rt->profile_request_log_at) {
+            rt->profile_request_log_at = deadline_after(now, 1000);
+            profile_request_error(caller,rt->profile_request_failures);
+        }
+    }
+    return lua_error(L);
+}
+
 static int admin_runtime_info_api(lua_State *L) {
     (void)admin_caller(L);
     lua_createtable(L, 0, 7);
@@ -839,7 +935,8 @@ static int admin_runtime_info_api(lua_State *L) {
     lua_pushboolean(L, false); lua_setfield(L, -2, "hot_update_supported");
     lua_pushliteral(L, "unavailable"); lua_setfield(L, -2, "hot_update_mode");
     lua_pushliteral(L, "ws-source-map-v1"); lua_setfield(L, -2, "source_map_kind");
-    lua_pushboolean(L, false); lua_setfield(L, -2, "profiling_web_supported");
+    lua_pushboolean(L, true); lua_setfield(L, -2, "profiling_web_supported");
+    lua_pushboolean(L, true); lua_setfield(L, -2, "profiling_metrics_supported");
     return 1;
 }
 
@@ -885,7 +982,7 @@ static const luaL_Reg admin_methods[] = {
     {"exec", admin_exec_api}, {"exec_file", admin_exec_file_api},
     {"set_stats", admin_set_stats_api}, {"stats_status", admin_stats_status_api},
     {"cache_prune",admin_cache_prune_api},{"cache_status",admin_cache_status_api},
-    {"runtime_info", admin_runtime_info_api}, {NULL, NULL}
+    {"profile", admin_profile_api}, {"runtime_info", admin_runtime_info_api}, {NULL, NULL}
 };
 
 static int push_admin_api(lua_State *L, Module *module) {

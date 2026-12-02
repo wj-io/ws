@@ -15,8 +15,11 @@ static void runtime_diagnostic_leave(Runtime *rt, lua_State *co, int status) {
         --rt->diagnostic_depth;
 }
 
-static const char *runtime_profile_source(void *context, const char *tag) {
-    return ws_loader_source_path(((Module *)context)->loader, tag);
+static const char *runtime_profile_source(void *context, const char *tag, int *line, int *last_line) {
+    WsLoader *loader = ((Module *)context)->loader;
+    *line = ws_loader_display_line(loader, tag, *line);
+    *last_line = ws_loader_display_line(loader, tag, *last_line);
+    return ws_loader_display_relative(loader, tag);
 }
 
 static void runtime_diagnostic_hook(lua_State *L, lua_Debug *event) {
@@ -30,7 +33,7 @@ static void runtime_diagnostic_hook(lua_State *L, lua_Debug *event) {
     }
     if (rt->profiler) ws_profiler_hook(rt->profiler, L, event);
     /* The collector's hook has returned before polling can retire it. */
-    if (rt->monitor) runtime_monitor_poll(rt);
+    if (rt->monitor || (rt->web_profile && event->event == LUA_HOOKCOUNT)) runtime_monitor_poll(rt);
     if (rt->debugger) runtime_debug_hook(rt, L, event);
 }
 
@@ -89,6 +92,16 @@ static void runtime_observe_vm_close(Module *m) {
 }
 
 static void runtime_profile_all(Runtime *rt, bool registering) {
+    /* Scheduler-owned tasks are enumerable without permanently tracking them.
+     * This also reaches tasks created before the first explicit collection. */
+    for (Task *task = rt->tasks; task; task = task->next) {
+        if (!task->co || task->co_closed || task->state == T_DONE) continue;
+        Module *m = task->module;
+        if (registering && rt->profiler)
+            ws_profiler_register_coroutine(rt->profiler, task->co, m->L, m->name,
+                m->incarnation, task->id, runtime_profile_source, m);
+        runtime_set_diagnostic_hook(rt, task->co);
+    }
     for (Module *m = rt->modules; m; m = m->next) {
         if (!m->L) continue;
         lua_rawgetp(m->L, LUA_REGISTRYINDEX, &observed_coroutines_key);
@@ -114,9 +127,13 @@ static int runtime_profile_start(void *context, const char *mode, const char *fi
     Runtime *rt = context;
     if (rt->shutting_down) { snprintf(error, error_capacity, "PROFILE_STOPPING"); return 0; }
     if (ws_debugger_connected(rt->debugger)) { snprintf(error, error_capacity, "DAP_ACTIVE"); return 0; }
-    if (rt->profiler) { snprintf(error, error_capacity, "PROFILE_BUSY"); return 0; }
+    if (rt->profiler || (rt->web_profile && !rt->web_profile->reason[0] && !rt->web_profile->starting)) {
+        snprintf(error, error_capacity, "PROFILE_BUSY"); return 0;
+    }
     rt->profiler = ws_profiler_create(mode, filter);
     if (!rt->profiler) { snprintf(error, error_capacity, "PROFILE_OUT_OF_MEMORY"); return 0; }
+    if (rt->web_profile && rt->web_profile->starting)
+        ws_profiler_select_instance(rt->profiler, rt->web_profile->target->name, rt->web_profile->incarnation);
     runtime_profile_all(rt, true);
     /* Reconstruct the actual nested coroutine chain, including a normal
      * coroutine currently executing below a managed task or bootstrap. */
@@ -159,9 +176,12 @@ static int runtime_profile_finish(void *context, lua_State *L, const char *stop_
     return 1;
 }
 
+#include "web_profile.inc"
+
 static void runtime_monitor_poll(Runtime *rt) {
     observed_runtime = rt;
     ws_log_tick(rt->logger, 0, 0);
+    if (rt->web_profile) web_profile_poll(rt);
     if (rt->monitor) ws_monitor_poll(rt->monitor, rt, runtime_profile_start, runtime_profile_finish);
 }
 

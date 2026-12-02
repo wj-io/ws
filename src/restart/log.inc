@@ -110,3 +110,10 @@ static void start_request_error(Module *m,const char *target,const char *code,ui
         .target=target,.operation="module.start",.task_id=task_id};
     lifecycle_write(&record);
 }
+
+static void profile_request_error(Module *m, uint64_t failures) {
+    LifecycleLogRecord record = {.module=m,.phase="profile.request",.error="PROFILE_REQUEST_FAILED",
+        .target=m->name,.operation="admin.profile",.failures=failures,
+        .old_incarnation=m->incarnation,.new_incarnation=m->incarnation};
+    lifecycle_write(&record);
+}

@@ -662,7 +662,8 @@
         "hot_update_supported": "boolean",
         "hot_update_mode": "string",
         "source_map_kind": "string",
-        "profiling_web_supported": "boolean"
+        "profiling_web_supported": "boolean",
+        "profiling_metrics_supported": "boolean"
       },
       "entry": "admin-runtime-info",
       "prefix": "info.",
@@ -3598,6 +3599,23 @@
         ]
       ],
       "documented_signature": "admin.cache_prune(options?) → result"
+    },
+    "admin.profile": {
+      "module": "admin",
+      "entry": "admin-profile",
+      "params": [
+        [
+          "request",
+          "table"
+        ]
+      ],
+      "returns": [
+        [
+          "table",
+          "session"
+        ]
+      ],
+      "documented_signature": "admin.profile(request) -> session"
     }
   }
 }

@@ -888,7 +888,12 @@
         {
           "name": "info.profiling_web_supported",
           "type": "boolean",
-          "description": "当前为 false；ws monitor 独立采集能力不等于 Web API。"
+          "description": "当前为 true；支持有时限的单实例 WS/Lua 栈采样，独立于 CPU/内存统计开关。"
+        },
+        {
+          "name": "info.profiling_metrics_supported",
+          "type": "boolean",
+          "description": "当前true；Web采集可组合指令栈样本与函数调用/返回hook，测量目标VM运行段CPU和函数调用次数。"
         }
       ],
       "errors": [
@@ -912,6 +917,175 @@
         }
       ],
       "source": "src/admin/runtime_adapter.inc"
+    },
+    {
+      "id": "admin-profile",
+      "name": "admin.profile",
+      "signature": "admin.profile(request) -> session",
+      "category": "管理API",
+      "summary": "对一个精确 VM 启动有截止时长的 WS/Lua 栈采样并查询结果。",
+      "status": "implemented",
+      "language": "Lua",
+      "source": "src/admin/runtime_adapter.inc",
+      "description": [
+        "显式 start 才分配 collector 和4MiB上限的独立控制VM，在下一 scheduler 边界开始采集；不要求 --admin-socket，不依赖 HTTP 客户端或 module 计时任务。与 ws monitor 共享一个 collector，拒绝并发；已连接 DAP 时拒绝启动。",
+        "空闲时不安装采样 hook、不维护新 coroutine 注册表、不启动采集线程/任务、不读取采样时钟。仅显式采集中安装 COUNT hook，function_metrics=true时另启CALL/RET；截止由 hook 和 scheduler 安全点检查，不返回的 C 函数可延迟停止，不能被抢占。截止/停止先卸载 hook 并释放 collector，再有界导出。",
+        "只输出所选实例与 incarnation 的栈样本；未知 source 行保持0，使用 VM 已捕获来源，不用当前磁盘替换。Lua 指令采样不是等时间 CPU 采样，不能把样本占比称为 CPU 百分比；无法细分 C 内部函数，也不能发现原生阻塞内部耗时。",
+        "关闭页面、断线或停止轮询不延长采集；目标退出/换代结束原会话，不转投新VM。stop 只停止诊断，不取消业务。结果最多1MiB wire，保留60秒；新 start 替换上次已结束结果；控制VM与collector在结束时释放，结果在下个scheduler/查询清理，不保持空进程存活。",
+        "导出有界，溢出/丢样/深度截断明确 PARTIAL；取样为空明确未取得样本。实际启动/导出失败保留安全错误并记录 ERROR；请求拒绝由管理调用边界记录，不改变业务返回/副作用。",
+        "整个采集窗口采用有界 reservoir 保留最多128个指令样本，sampling_strategy=bounded-reservoir；并非只保留窗口起始处。停止后重用scheduler现有时钟清理保留结果，不新增非采集路径的时钟读取。",
+        "默认function_metrics=true，profile.mode=lua-samples-calls；false时保持lua-samples。两种模式均输出目标VM运行段的selected_cpu_ns/selected_running_ns，CPU使用owner线程CPU时钟差值，嵌套coroutine不重复累计；只在thread_cpu_available=true时有意义，包含collector开销，不包含原生后台线程，不等于无采集时的真实开销。窗口平均CPU为selected_cpu_ns/duration_ns，单逻辑核100%。",
+        "函数统计按封存来源/定义范围分组，不是闭包唯一身份。entered_calls仅计实际观察到的调用进入（含尾调用），calls还含窗口边界恢复出的激活；completed仅完整返回，incomplete与tail_replaced单列。经过时间含挂起、同步阻塞和子调用，不能直接称IO时间；自身运行时间排除子调用与未运行的挂起段。含子调用CPU只含同协程同步调用，有嵌套，不可逐行相加；嵌套coroutine分别归属，不重复计入父协程CPU。",
+        "Web只保留有界函数聚合与指令样本，不存逐次调用记录；函数指标不从128个样本反推。未完成的窗口边界部分单列并标PARTIAL；平均/最大单次耗时仅用completed完整调用。导出完整JSON包含函数指标，另保留speedscope样本导出；两个导出都只含诊断元数据、不含局部变量或参数。关闭采集后不保留CALL/RET/COUNT采样hook，不新增常驻任务或线程。"
+      ],
+      "params": [
+        {
+          "name": "request",
+          "type": "table",
+          "required": true,
+          "description": "普通请求表；只能从授权管理 VM 调用，不 yield。"
+        },
+        {
+          "name": "request.op",
+          "type": "string",
+          "required": true,
+          "description": "start/status/stop/result。start 接纳采集；status 只查状态；stop 提前停采；result 复制已结束结果。"
+        },
+        {
+          "name": "request.instance",
+          "type": "string",
+          "required": false,
+          "default": "无",
+          "description": "start 必填，1..127 字节精确实例名；不广播，不重试，不投向同名新 VM。"
+        },
+        {
+          "name": "request.expected_incarnation",
+          "type": "integer",
+          "required": false,
+          "default": "无",
+          "description": "start 必填，1..9007199254740991，在 owner 线程原子检查目标世代。目标须 READY 且 VM 存在。"
+        },
+        {
+          "name": "request.duration_ms",
+          "type": "integer",
+          "required": false,
+          "default": "无",
+          "description": "start 必填，100..1000000 毫秒，单调时钟截止，不接受无限采集。"
+        },
+        {
+          "name": "request.id",
+          "type": "integer",
+          "required": false,
+          "default": "status 查询最近会话",
+          "description": "stop/result 必填，1..9007199254740991，精确绑定会话；过期或被新会话替换时报 PROFILE_NOT_FOUND。"
+        },
+        {
+          "name": "request.function_metrics",
+          "type": "boolean",
+          "required": false,
+          "default": "true",
+          "description": "true组合采集函数调用/返回/尾调用与指令栈样本，CPU时间与调用次数可用但采集期间开销更高；false仅指令采样，函数指标标记未采集。"
+        }
+      ],
+      "returns": [
+        {
+          "name": "session",
+          "type": "table",
+          "description": "独立快照，不共享业务对象指针；idle 只有 state，其余字段见下。"
+        },
+        {
+          "name": "session.state",
+          "type": "string",
+          "description": "idle/collecting/complete/failed；collecting 包含等待下一个 scheduler 边界安装 hook。"
+        },
+        {
+          "name": "session.id / instance / incarnation",
+          "type": "integer / string / integer",
+          "description": "精确会话与目标身份；会话 ID 进程内递增。"
+        },
+        {
+          "name": "session.duration_ms / remaining_ms",
+          "type": "integer",
+          "description": "请求时长与剩余毫秒；结束后 remaining_ms=0，非采集消耗 CPU 时间。"
+        },
+        {
+          "name": "session.stop_reason / error",
+          "type": "string",
+          "description": "采集中为空；DURATION 到时、STOPPED 手动结束、TARGET_CHANGED 目标退出或换代、START_FAILED 启动失败。error 为空或安全的 PROFILE_START_FAILED/PROFILE_RESULT_LIMIT。"
+        },
+        {
+          "name": "session.profile",
+          "type": "table|nil",
+          "description": "仅 result 且结束后提供。包含 mode=lua-samples-calls或lua-samples、unit=lua_instruction_samples、status COMPLETE/PARTIAL、frames、speedscope sampled stacks/weights、observed_samples/dropped/export_truncated 等既有有界 profiler 数据。样本下标从0开始，对应 frames；导出最多512 frame、128 sample、128层栈。无样本不代表 CPU 为0。"
+        },
+        {
+          "name": "session.function_metrics",
+          "type": "boolean",
+          "description": "本会话是否请求函数调用与计时，不是采集是否正在运行的开关。"
+        },
+        {
+          "name": "session.profile.function_metrics_available / thread_cpu_available",
+          "type": "boolean",
+          "description": "分别表示启用函数hook指标、线程CPU时钟有效。false时对应字段数字不得当作已采集的0。"
+        },
+        {
+          "name": "session.profile.selected_cpu_ns / selected_running_ns / duration_ns",
+          "type": "integer",
+          "description": "纳秒；目标VM运行段的线程CPU、经过时间与全窗口经过时间。前两者不重复累计协程嵌套，不含其他VM执行；running包含同步阻塞C函数，不能直接称作CPU时间。"
+        },
+        {
+          "name": "session.profile.frames[].entered_calls / calls / completed / incomplete / tail_replaced",
+          "type": "integer",
+          "description": "实际进入、观察到的激活（含窗口边界）、完整返回、不完整、尾调用替换次数；非负，只在function_metrics_available时解释。"
+        },
+        {
+          "name": "session.profile.frames[].observed_self_cpu_ns / observed_cpu_ns",
+          "type": "integer",
+          "description": "纳秒，已观察窗口内自身/含子调用线程CPU；包括未完成调用的已观察部分，不包含挂起期间其他VM CPU；自身CPU份额以selected_cpu_ns为分母。"
+        },
+        {
+          "name": "session.profile.frames[].observed_elapsed_ns / observed_self_ns / observed_running_ns",
+          "type": "integer",
+          "description": "纳秒，所有观察到激活的经过时间、自身运行时间、含子调用运行段时间；elapsed可包含yield挂起和同步阻塞，递归/嵌套不可直接求和。"
+        },
+        {
+          "name": "session.profile.frames[].self_cpu_ns / cpu_ns / elapsed_ns / max_ns",
+          "type": "integer",
+          "description": "纳秒，仅完整返回调用的自身CPU、含子调用CPU、累计经过时间、单次最大经过时间；平均为elapsed_ns/completed，completed=0时不显示平均/最大0。"
+        }
+      ],
+      "errors": [
+        {
+          "code": "ADMIN_FORBIDDEN / PREPARE_EFFECT_FORBIDDEN / MODULE_STOPPING",
+          "description": "沿用管理权限与生命周期限制。"
+        },
+        {
+          "code": "PROFILE_BUSY / DAP_ACTIVE",
+          "description": "其它 Web/monitor 采集中或已连接调试器，未启动新采集。"
+        },
+        {
+          "code": "NO_INSTANCE / ADMIN_INSTANCE_CHANGED / MODULE_NOT_READY",
+          "description": "精确目标不存在、换代或未就绪；未采集新目标。"
+        },
+        {
+          "code": "PROFILE_DURATION / PROFILE_TARGET / PROFILE_INCARNATION / PROFILE_OPERATION / PROFILE_ID_REQUIRED / PROFILE_NOT_FOUND / PROFILE_METRICS_OPTION",
+          "description": "无效请求、缺少必填项或会话已失效；不修改其它采集。"
+        },
+        {
+          "code": "PROFILE_OUT_OF_MEMORY / PROFILE_ID_EXHAUSTED",
+          "description": "接纳前资源失败；原有已结束结果不被替换。"
+        }
+      ],
+      "notes": [
+        "返回 collecting 仅表示接纳，不能证明已经取得样本；轮询 status 后再 result。结果与活跃 VM 不共享对象。"
+      ],
+      "examples": [
+        {
+          "title": "管理任务中开始短时采集，随后用返回ID查询",
+          "language": "lua",
+          "code": "local admin = require(\"ws.admin\")\nlocal info = assert(admin.status(\"project#3\"))\nlocal session = admin.profile({op=\"start\",instance=info.name,expected_incarnation=info.incarnation,duration_ms=3000})\nprint(session.id)\n-- 在后续管理请求中：\n-- admin.profile({op=\"status\",id=session.id})\n-- admin.profile({op=\"result\",id=session.id})\n-- admin.profile({op=\"stop\",id=session.id})"
+        }
+      ]
     }
   ]
 }

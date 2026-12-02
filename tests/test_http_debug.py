@@ -45,7 +45,7 @@ class HttpDebug(unittest.TestCase):
     def start(self, *, token=None, host="127.0.0.1", cli=False, options=None,
               conf_text=None, conf_format="yaml", conf_reader="open", preload=None,
               include_default_args=True, expect_failure=False, app_shutdown_failure=False,
-              file_size_limit=None):
+              file_size_limit=None, profile_workload=False):
         if cli and conf_text is None:
             with socket.socket() as probe:
                 try: probe.bind(("127.0.0.1",32324))
@@ -69,20 +69,42 @@ class HttpDebug(unittest.TestCase):
         (app / "main.lua").write_text('''local m=require("ws.module")
 local conf=require("ws.conf")
 local settings
+local profile_rounds,profile_idle_rounds,profile_block_idle=0,0,false
+local function profile_hotspot()
+ local total=0
+ for i=1,120000 do total=total+i%13 end
+ return total
+end
 return {init=function()
  assert(m.caller()==nil)
  local admin_ok,err=pcall(require,"ws.admin"); assert(not admin_ok and tostring(err):find("ADMIN_FORBIDDEN"))
  local first=m.now_ms(); m.sleep(2); assert(m.now_ms()>=first)
  CONFIGURATION_LOAD
  m.load("ws.http_debug",{args=OPTIONS})
+ PROFILE_WORKLOAD
  print("APP_READY")
 end,dispatch=function(cmd)
+ if cmd=="profile_block" then
+  local finish=m.now_ms()+350
+  repeat profile_hotspot() until m.now_ms()>=finish
+  profile_block_idle=debug.gethook()==nil
+  return true
+ end
+ if cmd=="profile_probe" then return {rounds=profile_rounds,idle=profile_idle_rounds,block_idle=profile_block_idle} end
  if cmd=="caller" then return m.caller() end
  if cmd=="reload_conf" then assert(settings,"configuration was not opened");return settings:reload(true) end
  if cmd=="restart_debug" then return m.restart("ws.http_debug") end
  return "pong"
 end,SHUTDOWN}
 '''.replace('OPTIONS',lua(arguments)).replace('CONFIGURATION_LOAD',configuration_load)
+            .replace('PROFILE_WORKLOAD', """m.spawn_child(function()
+  -- This task and ordinary coroutine both predate the first collection.
+  local work=coroutine.create(function() while true do profile_hotspot();coroutine.yield() end end)
+  while true do
+   if debug.gethook()==nil then profile_idle_rounds=profile_idle_rounds+1 end
+   assert(coroutine.resume(work));profile_rounds=profile_rounds+1;m.sleep(3)
+  end
+ end)""" if profile_workload else '')
             .replace('SHUTDOWN', 'shutdown=function() error("SHUTDOWN_PRIVATE_CAUSE") end' if app_shutdown_failure else ''))
         config = self.root / "runtime.lua"
         configuration={'source_root':'modules','modules':{'app':{'entry_script':'app/main.lua','max_payload_bytes':2097152,'mq_bytes':16777216}},'start':[{'name':'app'}]}
@@ -148,6 +170,137 @@ end,SHUTDOWN}
     def api(self,path,body=None,**kwargs):
         status,headers,data=self.request('/api/v1'+path,body,**kwargs)
         return status,json.loads(data)
+
+    def test_profile_deadline_samples_exact_vm_and_uninstalls_idle_hooks(self):
+        self.start(profile_workload=True)
+        def probe():
+            values=self.execute_in_app('local m=require("ws.module");local p=m.call("app","lua","profile_probe") as {string:integer};return p.rounds,p.idle')['values']
+            return {"rounds":int(values[0]),"idle":int(values[1])}
+        time.sleep(.03)
+        before=probe()
+        self.assertGreater(before['idle'],0)
+        _,state=self.api('/state')
+        target=next(row for row in state['data']['modules'] if row['name']=='app')
+        request={'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':200}
+        for invalid in (0,99,1000001,2**40):
+            self.assertEqual(self.api('/profile',{**request,'duration_ms':invalid})[0],400)
+        self.assertEqual(self.api('/profile',{**request,'expected_incarnation':target['incarnation']+1})[0],409)
+        _,idle=self.api('/profile');self.assertEqual(idle['data']['state'],'idle')
+        status,accepted=self.api('/profile',request)
+        self.assertEqual(status,200,accepted)
+        session=accepted['data']['id']
+        self.assertEqual(self.api('/profile',request)[0],409)
+        # No polling or browser timer: the host must stop on its own deadline.
+        time.sleep(.4)
+        status,outcome=self.api('/profile',{'op':'result','id':session})
+        self.assertEqual(status,200,outcome)
+        data=outcome['data'];profile=data['profile']
+        self.assertEqual(data['state'],'complete');self.assertEqual(data['stop_reason'],'DURATION')
+        self.assertEqual(data['remaining_ms'],0)
+        self.assertGreater(profile['observed_samples'],0)
+        self.assertEqual(profile['unit'],'lua_instruction_samples')
+        self.assertEqual(profile['sampling_strategy'],'bounded-reservoir')
+        self.assertTrue(profile['function_metrics_available'])
+        self.assertEqual(profile['mode'],'lua-samples-calls')
+        hotspot=next(frame for frame in profile['frames'] if frame['name']=='profile_hotspot')
+        self.assertGreater(hotspot['entered_calls'],0)
+        self.assertGreater(hotspot['completed'],0)
+        self.assertGreater(hotspot['observed_elapsed_ns'],0)
+        self.assertGreaterEqual(hotspot['observed_cpu_ns'],hotspot['observed_self_cpu_ns'])
+        if profile['thread_cpu_available']:
+            self.assertGreater(profile['selected_cpu_ns'],0)
+            self.assertGreater(hotspot['observed_self_cpu_ns'],0)
+        self.assertLess(profile['duration_ns'],500000000)
+        frames=profile['speedscope']['shared']['frames']
+        self.assertTrue(any('profile_hotspot' in frame['name'] for frame in frames),frames)
+        samples=profile['speedscope']['profiles'][0]['samples']
+        self.assertTrue(samples);self.assertLessEqual(len(samples),128)
+        self.assertTrue(all(0<=frame<len(frames) for stack in samples for frame in stack))
+        # The only sampled coroutine metadata must belong to the bound VM.
+        metadata={row['id']:row for row in profile['coroutines']}
+        for sample in profile['sample_metadata']:
+            self.assertEqual(metadata[sample['coroutine']]['module'],'app')
+            self.assertEqual(metadata[sample['coroutine']]['incarnation'],target['incarnation'])
+        after=probe();time.sleep(.04);later=probe()
+        self.assertGreater(later['idle'],after['idle'],'sampling hook leaked after deadline')
+        self.assertEqual(later['rounds']-after['rounds'],later['idle']-after['idle'])
+        frozen=self.api('/profile',{'op':'result','id':session})[1]['data']['profile']
+        self.assertEqual(frozen,profile,'result must freeze at deadline')
+        self.assertEqual(self.api('/profile',{'op':'stop','id':session+1})[0],409)
+        status,again=self.api('/profile',{**request,'duration_ms':1000000})
+        self.assertEqual(status,200,again)
+        self.assertEqual(again['data']['duration_ms'],1000000)
+        next_id=again['data']['id'];self.assertGreater(next_id,session)
+        _,stopped=self.api('/profile',{'op':'stop','id':next_id})
+        self.assertEqual(stopped['data']['stop_reason'],'STOPPED')
+        self.assertEqual(self.api('/profile',{'op':'result','id':session})[0],409)
+
+    def test_profile_function_metrics_can_be_disabled_and_option_is_strict(self):
+        self.start(profile_workload=True)
+        _,state=self.api('/state');target=next(row for row in state['data']['modules'] if row['name']=='app')
+        request={'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':100}
+        self.assertEqual(self.api('/profile',{**request,'function_metrics':'true'})[0],400)
+        status,accepted=self.api('/profile',{**request,'function_metrics':False})
+        self.assertEqual(status,200,accepted)
+        self.assertFalse(accepted['data']['function_metrics'])
+        time.sleep(.2)
+        _,result=self.api('/profile',{'op':'result','id':accepted['data']['id']})
+        profile=result['data']['profile']
+        self.assertEqual(profile['mode'],'lua-samples')
+        self.assertFalse(profile['function_metrics_available'])
+        self.assertTrue(profile['speedscope']['profiles'][0]['samples'])
+        self.assertTrue(all(frame['entered_calls']==0 for frame in profile['frames']))
+        if profile['thread_cpu_available']:self.assertGreater(profile['selected_cpu_ns'],0)
+
+    def test_profile_rejection_logs_only_safe_operation_metadata(self):
+        self.start()
+        self.route_http_errors()
+        status,result=self.api('/profile',{'op':'start','instance':'app','expected_incarnation':1,
+                                          'duration_ms':0,'token':'PROFILE_SECRET_NEVER_LOG'})
+        self.assertEqual(status,400,result)
+        self.assertFalse(result['error']['uncertain'])
+        logs=self.http_errors()
+        self.assertIn('operation_failed',logs)
+        self.assertIn('/api/v1/profile',logs)
+        self.assertNotIn('PROFILE_SECRET_NEVER_LOG',logs)
+
+    def test_profile_deadline_unhooks_cpu_bound_lua_before_task_returns(self):
+        self.start(profile_workload=True)
+        _,state=self.api('/state');target=next(row for row in state['data']['modules'] if row['name']=='app')
+        self.api('/profile',{'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':100})
+        self.execute_in_app('local m=require("ws.module");m.send("app","lua","profile_block")')
+        # This RPC only completes after the CPU-bound dispatch returns.
+        probe=self.execute_in_app('local m=require("ws.module");local p=m.call("app","lua","profile_probe") as {string:any};return p.block_idle')
+        self.assertEqual(probe['values'],['true'],probe)
+        _,result=self.api('/profile',{'op':'result','id':1})
+        self.assertEqual(result['data']['stop_reason'],'DURATION',result)
+        self.assertLess(result['data']['profile']['duration_ns'],250000000)
+
+    def test_profile_empty_waiting_vm_and_get_security_do_not_start_collection(self):
+        self.start()
+        _,state=self.api('/state');target=next(row for row in state['data']['modules'] if row['name']=='app')
+        self.assertEqual(self.api('/profile',headers={'Origin':'http://evil.invalid'})[0],403)
+        self.assertEqual(self.api('/profile',{'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':100},headers={'Content-Type':'text/plain'})[0],415)
+        _,idle=self.api('/profile');self.assertEqual(idle['data']['state'],'idle')
+        self.api('/profile',{'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':100})
+        time.sleep(.2)
+        _,result=self.api('/profile',{'op':'result','id':1})
+        self.assertEqual(result['data']['profile']['speedscope']['profiles'][0]['samples'],[])
+
+    def test_profile_stops_on_target_restart_and_preserves_security_checks(self):
+        self.start(token='profile-private-token',profile_workload=True)
+        self.assertEqual(self.api('/profile',auth=False)[0],401)
+        _,state=self.api('/state');target=next(row for row in state['data']['modules'] if row['name']=='app')
+        _,accepted=self.api('/profile',{'op':'start','instance':'app','expected_incarnation':target['incarnation'],'duration_ms':10000})
+        self.assertEqual(self.api('/modules/restart',{'name':'app'})[0],200)
+        deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            _,state=self.api('/profile')
+            if state['data']['state']=='complete':break
+            time.sleep(.01)
+        self.assertEqual(state['data']['stop_reason'],'TARGET_CHANGED',state)
+        _,data=self.api('/profile',{'op':'result','id':accepted['data']['id']})
+        self.assertEqual(data['data']['incarnation'],target['incarnation'])
 
     def wait_for_terminal(self, text):
         deadline=time.monotonic()+2

@@ -758,7 +758,7 @@
         "来源显示不授予导入权限；原始.ws入口根据真实map定位实现，不是直接改后缀。",
         "当前支持行与绑定区间；DAP调试尚不支持任意表达式求值或写变量，不承诺完整列级/表达式映射或活栈热更新。",
         "稳定ScriptID/FunctionID/VarID和持久Cell热更新协议仍为后续设计。",
-        "WS日志上下文已映射原文件/行；profiler图表目前仍显示生成代码位置，完整采集/报告来源映射继续演进。"
+        "WS日志与Runtime profiler已使用所属VM封存的原始WS路径及定义行范围，未知行保持0；函数身份仍为会话内来源范围分组，不代表稳定FunctionID或完整列/表达式映射。"
       ],
       "sources": []
     },
@@ -1298,7 +1298,7 @@
         "全部执行最多4并发，单目标失败继续其它目标。时间、指令和内存仍是每VM独立预算；批次文本输出总预算1MiB。N为快照READY数，每目标max_output_bytes=min(用户设定,max(1024,floor(1048576/N)))；N=0不发请求。当前实例列表最多1000项。页面保留的output/values/error文本也总计限1MiB，按UTF-8边界截断，逐实例显示结果/错误/跳过/未知。",
         "点击“停止调度”、离开工作台或卸载页面只停止未开始目标并结束浏览器等待；在途目标标为结果未知，服务器任务和副作用可能继续，不回滚已完成目标。所有POST均不自动重试，整批不是事务或跨module一致性快照。",
         "Module页面允许直接重启运行中实例；请求仅接纳后台准备，准备时旧READY继续工作，结合restart_pending/restart_error和incarnation追踪切换。失败准备保留旧VM，成功后按原实例args新建VM；新init失败无法回滚。页面start按钮仍限单例；module.start支持已登记多例并可指定精确名称，当前后台不能通过页面自停/自重启。",
-        "完整热更新与Web profiler适配当前均未实现，页面如实显示；hot-update接口返回501，不用重启冒充热更新。",
+        "完整热更新仍未实现，hot-update接口返回501，不用重启冒充热更新。Web 已支持通过 ws.admin.profile 对精确实例进行100..1000000ms的WS/Lua指令栈采样；到时在安全点自动停采并卸载hook，不采集时不安装采样hook。指令样本火焰图不是等时间CPU采样；默认同时通过调用hook提供函数CPU时间、实际调用进入与完整返回次数，function_metrics=false可仅指令采样。函数CPU来自线程时钟并包含采集开销，挂起经过时间不等于IO时间；长C调用可延迟停止。",
         "每次init先建立host=127.0.0.1、port=32324、max_clients=32、allowed_hosts空数组、token=nil的默认值，复制原load args，再用conf.load_section(\"http_debug\",对象)读取当前Runtime全局段，最后严格configured校验并bind；优先级为默认值 < load args < [http_debug]。CLI --mod没有module参数，但同样读取全局段。",
         "只有CONF_SECTION_NOT_FOUND可忽略并沿用默认值/原args；其它读取错误、未知字段、非法类型/范围或Host/token安全检查失败均拒绝启动。仅init读取一次，文件reload或后续缓存更新不会在线修改监听地址、端口、token或allowed_hosts；对已READY单例重复load不重新初始化。restart保留最初原args并重新读取最新缓存；段不存在时回到原args/default，若其它文件仍有同名段则按缓存整段回退规则选择。",
         "启动根conf_files和可重复--conf在任何module前预载，根列表先于CLI列表；相对CONFIG目录，无CONFIG时cwd。业务conf.load/open及已提交File:reload也会发布全局来源，须在本module init前成功接受。读段本身无文件I/O、MQ或yield，返回本VM快照；所有module可读取缓存字段，包括token，不提供秘密隔离。",

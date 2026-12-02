@@ -473,8 +473,8 @@
       "category": "终端扩展",
       "summary": "支持普通Telnet客户端和有界行模式输入。",
       "description": [
-        "增量解析跨TCP分片的CRLF、裸LF、IAC命令和子协商。CR NUL表示单独回车，不提交命令。支持BS/DEL删除及Ctrl-U清空当前行，客户端负责本地回显。",
-        "不实现完整ANSI编辑、历史记录或补全。未知DO/WILL选项分别拒绝为WONT/DONT，DONT/WONT不重复响应；子协商和行缓冲有界。",
+        "增量解析跨TCP分片的CRLF、CR-NUL、裸CR/LF、IAC命令和子协商。CR立即提交命令，紧随的LF/NUL即使跨包也被吞掉，不重复提交；兼容字符模式Telnet按Enter发送CR-NUL。支持BS/DEL删除及Ctrl-U清空当前行，协商ECHO后由服务端回显。",
+        "支持有限的上下键历史与草稿恢复，不实现完整ANSI编辑或补全。支持ECHO/SGA协商；其他未知DO/WILL选项分别拒绝为WONT/DONT，DONT/WONT不重复响应；子协商和行缓冲有界。",
         "有限连接、输入行、脚本和输出预算用于避免空闲或慢客户端无限保留资源；写超时或协议/输入超限可关闭该连接。授权token不写日志。"
       ],
       "params": [],

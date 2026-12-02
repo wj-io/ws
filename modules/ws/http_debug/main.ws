@@ -37,7 +37,7 @@ local observed_count: integer
 local known_routes: {string:boolean} = {
    ["/"]=true,["/app.js"]=true,["/app.css"]=true,["/licenses.txt"]=true,
    ["/api/v1/tools"]=true,["/api/v1/tools/call"]=true,["/api/v1/meta"]=true,["/api/v1/state"]=true,["/api/v1/capabilities"]=true,
-   ["/api/v1/stats"]=true,["/api/v1/cpu"]=true,["/api/v1/log"]=true,
+   ["/api/v1/profile"]=true,["/api/v1/stats"]=true,["/api/v1/cpu"]=true,["/api/v1/log"]=true,
    ["/api/v1/log/configure-file"]=true,["/api/v1/exec"]=true,["/api/v1/exec-file"]=true,
    ["/api/v1/modules/load"]=true,["/api/v1/modules/start"]=true,
    ["/api/v1/modules/stop"]=true,["/api/v1/modules/restart"]=true,["/api/v1/hot-update"]=true}
@@ -63,7 +63,7 @@ local function safe_incarnation(value: any): integer | nil
 end
 
 local function identify_target(context: FailureContext, body: {string:any})
-   if context.route == "/api/v1/exec" or context.route == "/api/v1/exec-file" or context.route == "/api/v1/hot-update" or context.route == "/api/v1/tools/call" then
+   if context.route == "/api/v1/profile" or context.route == "/api/v1/exec" or context.route == "/api/v1/exec-file" or context.route == "/api/v1/hot-update" or context.route == "/api/v1/tools/call" then
       context.target=safe_target(body.instance)
       context.expected_incarnation=safe_incarnation(body.expected_incarnation)
    elseif context.route:sub(1,16) == "/api/v1/modules/" then
@@ -213,7 +213,8 @@ local function capabilities(): table
    local info = admin.runtime_info()
    return {hot_update={supported=info.hot_update_supported,mode=info.hot_update_mode,
       reason="当前执行内核尚未实现保留状态及旧协程的完整代码热更新；重启不会作为热更新执行。"},
-      profiling={supported=info.profiling_web_supported,reason="Web 采集适配器尚未接入；现有 ws monitor 可独立按预算采集。"}}
+      profiling={supported=info.profiling_web_supported,function_metrics=info.profiling_metrics_supported,mode="lua-samples-calls",min_duration_ms=100,max_duration_ms=1000000,
+         reason="按精确实例与世代采集 WS/Lua 指令栈，100..1000000ms 到时自动停止；不采集时不安装采样 hook。"}}
 end
 
 local function response(context: FailureContext, status: integer, value: any): P.Response
@@ -321,7 +322,38 @@ local function cpu_sample(body: {string:any}): table
 end
 
 local function execute(path: string, body: {string:any}): any
-   if path == "/api/v1/tools/call" then
+   if path == "/api/v1/profile" then
+      local op=text(body.op,"op",16)
+      if op ~= "start" and op ~= "stop" and op ~= "status" and op ~= "result" then error("PROFILE_OPERATION") end
+      if op == "start" then
+         text(body.instance,"instance",127)
+         if not safe_incarnation(body.expected_incarnation) then error("PROFILE_INCARNATION") end
+         integer(body.duration_ms,0,100,1000000)
+         if body.function_metrics ~= nil and type(body.function_metrics) ~= "boolean" then error("PROFILE_METRICS_OPTION") end
+      elseif op ~= "status" and not safe_incarnation(body.id) then error("PROFILE_ID_REQUIRED") end
+      local result=admin.profile(body) as {string:any}
+      if result.state == "failed" then error("PROFILE_RESULT_LIMIT") end
+      local profile=result.profile
+      if profile is table then
+         local data=profile as {string:any}
+         for _,key in ipairs({"frames","invocations","traceEvents","coroutines","sample_metadata"}) do
+            local collection=data[key]
+            if collection is table then json.array(collection as table) end
+         end
+         local speed=data.speedscope as {string:any}
+         if speed then
+            local shared=speed.shared as {string:any}
+            json.array(shared.frames as table)
+            local profiles=speed.profiles as {{string:any}}
+            json.array(profiles)
+            for _,entry in ipairs(profiles) do
+               json.array(entry.samples as table);json.array(entry.weights as table)
+               for _,sample in ipairs(entry.samples as {table}) do json.array(sample) end
+            end
+         end
+      end
+      return result
+   elseif path == "/api/v1/tools/call" then
       local target=text(body.instance,"instance",127)
       local budget=exec_options(body.options,body.expected_incarnation) as {string:any}
       budget.echo_print=false
@@ -419,6 +451,7 @@ local function handle(req: P.Request, context: FailureContext): P.Response
    if req.method == "GET" or req.method == "HEAD" then
       if req.path == "/api/v1/state" then return success(context,{version=admin.runtime_info().ws_version,stats=admin.stats_status(),
          modules=json.array(limited_modules()),capabilities=capabilities(),server={host=options.host,port=bound_port,module_name=module.self(),debug_module_name=module.self()}})
+      elseif req.path == "/api/v1/profile" then return success(context,admin.profile({op="status"}))
       elseif req.path == "/api/v1/capabilities" then return success(context,capabilities())
       elseif req.path == "/api/v1/tools" then
          local providers=tools.list()
@@ -452,11 +485,14 @@ local function handle(req: P.Request, context: FailureContext): P.Response
    local ok, result = pcall(execute,req.path,body)
    if not ok then
       local message=tostring(result):sub(1,2048)
-      for _, code in ipairs({"ADMIN_INSTANCE_CHANGED","NO_INSTANCE","MODULE_NOT_READY","INSTANCE_ACTION_BUSY","RESTART_BUSY","RESTART_PENDING","MODULE_BUSY"}) do
+      for _, code in ipairs({"ADMIN_INSTANCE_CHANGED","NO_INSTANCE","MODULE_NOT_READY","INSTANCE_ACTION_BUSY","RESTART_BUSY","RESTART_PENDING","MODULE_BUSY","PROFILE_BUSY","DAP_ACTIVE","PROFILE_NOT_FOUND"}) do
          if message:find(code,1,true) then return failure(context,409,code,message,false) end
       end
       if req.path == "/api/v1/tools/call" then
          return failure(context,400,"DEBUG_EXECUTION_FAILED","业务工具执行失败或结果不确定，请先查询业务状态再决定是否重试。",true)
+      end
+      if req.path == "/api/v1/profile" then
+         return failure(context,400,"PROFILE_FAILED","采集请求失败，请检查目标世代、采集时长与会话状态。",false)
       end
       local timed_out=message:find("TIMEOUT",1,true) ~= nil
       return failure(context,timed_out and 504 or 400,timed_out and "OPERATION_RESULT_UNKNOWN" or "OPERATION_FAILED",message,true)
