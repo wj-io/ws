@@ -1,0 +1,1 @@
+{"documents":[{"id":"inventory-engineering-system-1","title":"实现文件与符号索引 1"},{"id":"source-doc-2-1","title":"AGENTS.md 原文 1"},{"id":"source-doc-2-2","title":"AGENTS.md 原文 2"}],"id":"engineering-system","kind":"subsystem","links":[],"parent_id":"ws","summary":"统一版本、平台隔离构建、不可变安装快照、受控清理与离线文档生成。","title":"构建、安装与发布"}

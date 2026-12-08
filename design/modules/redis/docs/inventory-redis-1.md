@@ -1,0 +1,15 @@
+# redis 实现文件与符号索引
+
+基线 HEAD `9492372c896a1489b9218b21fe82fbe12fbb291b`；工作区文件哈希是本次同步捕获的实际字节。
+
+符号为词法提取的定位辅助（含内部函数），不等同公开 API 或完整语义分析。完整接口契约见功能节点。
+
+## modules/c/redis/README.md
+
+大小 2285 字节；行数 83；SHA-256 `4e7d83fd1309e3d21ed14f8d62ed31b3556519a2e57df84229689b3c0c1a8fa8`。
+
+## modules/c/redis/module.c
+
+大小 92653 字节；行数 2015；SHA-256 `1bfa6a3b8ce60bcf29005373a0ff1bf1d884f30ebcc21e67b32cbdbfef058cad`。
+
+`JobKind` L40；`ReplyShape` L42；`TtlMode` L44；`TtlUnit` L45；`TtlUnit` L51；`JobKind` L55；`ReplyShape` L56；`TtlMode` L57；`now_ms` L98；`copy_string` L104；`set_error` L112；`string_option` L116；`integer_option` L127；`boolean_option` L138；`override_string` L148；`override_integer` L160；`override_boolean` L172；`defaults` L182；`free_reply` L205；`job_release` L207；`job_new` L225；`job_finish` L238；`job_cancel` L246；`free_conn` L257；`single_command` L263；`standalone_setup` L267；`connect_standalone` L313；`cluster_connect` L338；`pool_connect` L362；`pool_acquire` L382；`reset_standalone` L419；`pool_release` L455；`pool_close_all` L473；`execute_argv` L479；`execute_get_ttl` L524；`execute_hget_ttl` L536；`execute_hgetall_ttl` L548；`execute_hset_ttl` L593；`execute_ttl` L652；`execute_command` L660；`execute_job` L669；`worker_main` L694；`worker_start` L713；`worker_stop` L723；`enqueue` L741；`push_reply` L751；`ttl_at` L819；`push_hash_pairs` L829；`push_hget_ttl` L858；`push_shaped_reply` L873；`ReplyShape` L875；`poll_job` L914；`argv_clear` L963；`argv_reserve` L973；`argv_add_bytes` L994；`argv_add_cstr` L1006；`argv_add_integer` L1010；`argv_add_number` L1017；`argv_add_value_at` L1027；`argv_add_value_array` L1085；`read_optional_boolean` L1100；`read_optional_integer` L1110；`copy_value_bytes` L1120；`WsNativeValueKind` L1123；`read_ttl_option` L1160；`WsNativeValueKind` L1170；`argv_add_field_pairs` L1186；`argv_add_scored_members` L1233；`redis_argument_error` L1262；`submit_job` L1268；`free_ttl_fields` L1277；`submit_argv_ex` L1282；`TtlMode` L1284；`submit_argv` L1302；`submit_command` L1307；`redis_simple` L1337；`del_key` L1350；`exists_key` L1351；`ttl_key` L1352；`hget_value` L1356；`hgetall_value` L1369；`smembers_value` L1380；`sismember_value` L1381；`scard_value` L1382；`llen_value` L1383；`zscore_value` L1384；`zcard_value` L1385；`set_value` L1387；`expire_key` L1415；`incr_key` L1443；`parse_read_options` L1464；`get_value` L1474；`hset_value` L1485；`WsNativeValueKind` L1489；`hdel_value` L1520；`append_ttl_options` L1529；`hfield_expire` L1547；`hexpire_fields` L1567；`hpexpire_fields` L1568；`hexpireat_fields` L1569；`hpexpireat_fields` L1570；`hfield_query` L1572；`httl_fields` L1587；`hpttl_fields` L1588；`hpersist_fields` L1589；`push_values` L1591；`lpush_values` L1599；`rpush_values` L1600；`pop_value` L1602；`lpop_value` L1612；`rpop_value` L1613；`lrange_value` L1615；`set_values` L1626；`sadd_values` L1634；`srem_values` L1635；`zadd_value` L1637；`zrem_value` L1645；`zrange_value` L1654；`command` L1665；`ping` L1666；`stats` L1667；`close_pool` L1668；`read_config_values` L1670；`config_ready` L1696；`config_cancel` L1730；`initialize` L1732；`create` L1761；`destroy` L1791；`get_config` L1800；`configure` L1822；`ws_native_module_v1` L2015

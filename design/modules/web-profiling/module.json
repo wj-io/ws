@@ -1,0 +1,1 @@
+{"documents":[],"id":"web-profiling","kind":"component","links":[],"parent_id":"web","summary":"显式限时性能采集、火焰图、函数 CPU/调用指标和导出；能力由真实 runtime capabilities 公布。","title":"火焰图与函数指标"}

@@ -1,0 +1,2 @@
+[mcp_servers.wevolver_ws]
+url = "http://127.0.0.1:8770/p/ws/mcp"

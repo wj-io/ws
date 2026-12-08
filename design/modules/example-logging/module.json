@@ -1,0 +1,1 @@
+{"documents":[{"id":"inventory-example-logging-1","title":"实现文件与符号索引 1"}],"id":"example-logging","kind":"process","links":[{"note":"仓库验证资产索引；本次未重跑全部测试，不据此声明通过。","rel":"verify","to":"regressions"}],"parent_id":"examples-system","summary":"以目录中的 runtime.ws / ws.tests.ws、业务入口与配置文件为准。","title":"logging 业务示例"}

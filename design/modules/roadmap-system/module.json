@@ -1,0 +1,1 @@
+{"documents":[{"id":"inventory-roadmap-system-1","title":"实现文件与符号索引 1"},{"id":"source-doc-4-1","title":"docs/todo/functional_plan.md 原文 1"},{"id":"source-doc-5-1","title":"docs/todo/todo.md 原文 1"}],"id":"roadmap-system","kind":"subsystem","links":[],"parent_id":"ws","summary":"实验模型明确隔离；架构目标、历史研究和旧待办保留来源及现状差异。","title":"实验、设计与历史依据"}

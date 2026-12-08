@@ -1,0 +1,1 @@
+{"documents":[],"id":"compiler-core","kind":"component","links":[{"note":"仓库验证资产索引；本次未重跑全部测试，不据此声明通过。","rel":"verify","to":"regressions"}],"parent_id":"language_compiler","summary":"从 Teal 正式 fork 的可维护 Lua 源码；ORIGIN/LICENSE/inventory 可追溯，不依赖外部 Teal 或旧二进制自举。","title":"自维护 WS 编译核心"}

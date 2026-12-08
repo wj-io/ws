@@ -1,0 +1,1 @@
+{"documents":[],"id":"extension-system","kind":"subsystem","links":[],"parent_id":"ws","summary":"区分类库、具名 module、纯 C 能力库；真实绑定与可信 catalog 控制发布。","title":"扩展与原生 ABI"}

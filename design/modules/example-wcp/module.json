@@ -1,0 +1,1 @@
+{"documents":[{"id":"inventory-example-wcp-1","title":"实现文件与符号索引 1"},{"id":"source-doc-48-1","title":"examples/wcp/README.md 原文 1"}],"id":"example-wcp","kind":"process","links":[{"note":"仓库验证资产索引；本次未重跑全部测试，不据此声明通过。","rel":"verify","to":"regressions"}],"parent_id":"examples-system","summary":"在仓库根目录执行（需要先完成本机 native 构建）：","title":"wcp 业务示例"}

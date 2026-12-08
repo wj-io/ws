@@ -1,0 +1,14 @@
+# 验证与运行示例
+
+以下为仓库已有资产；本次同步未执行这些测试，不将存在测试文件视为通过结论。
+
+## 对应回归
+
+- `tests/test_http_library.py`
+- `tests/test_http_parser.py`
+
+## 可运行示例
+
+- [http_server](http://127.0.0.1:8770/p/ws/?node=example-http_server)：`examples/http_server/`
+
+具体构建前提与验收命令见 Makefile、示例 README 及功能契约；全部回归由质量系统索引。

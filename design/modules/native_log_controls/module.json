@@ -1,0 +1,1 @@
+{"documents":[],"id":"native_log_controls","kind":"component","links":[{"note":"仓库验证资产索引；本次未重跑全部测试，不据此声明通过。","rel":"verify","to":"regressions"}],"parent_id":"log","summary":"配置应用、状态、mute/限流汇总、tick 和下一期限；由运行时调度。","title":"日志 C 控制面"}

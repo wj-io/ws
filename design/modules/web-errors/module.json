@@ -1,0 +1,1 @@
+{"documents":[],"id":"web-errors","kind":"component","links":[],"parent_id":"web","summary":"实际失败进入有界持久队列和 alertdialog，包含关闭、复制与焦点管理；轮询或成功操作不自动清空。","title":"持久错误队列与对话框"}

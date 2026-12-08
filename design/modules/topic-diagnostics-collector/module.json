@@ -1,0 +1,1 @@
+{"documents":[],"id":"topic-diagnostics-collector","kind":"component","links":[],"parent_id":"diagnostics","summary":"原生采集器与调度接入，包含 25 项已记录接口/功能；实现状态与限制见完整契约。","title":"原生采集器与调度接入"}

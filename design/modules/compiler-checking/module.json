@@ -1,0 +1,1 @@
+{"documents":[],"id":"compiler-checking","kind":"component","links":[],"parent_id":"compiler-core","summary":"类型检查核心维护上下文、关系、特殊函数及 require 文件规则；当前继承 Teal 的 nil 兼容边界，不能宣称严格非空。","title":"词法、类型与导入检查"}

@@ -1,0 +1,1 @@
+{"documents":[{"id":"rules-12","title":"验证与范围：架构与维护约定"}],"id":"quality-system","kind":"subsystem","links":[],"parent_id":"ws","summary":"真实运行时测试、benchmark、故障注入、资源回收、协议与前端验证资产。","title":"测试与验证"}

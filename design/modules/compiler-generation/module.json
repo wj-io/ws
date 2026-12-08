@@ -1,0 +1,1 @@
+{"documents":[],"id":"compiler-generation","kind":"component","links":[],"parent_id":"compiler-core","summary":"将已检查的程序生成目标 Lua；当前后端仍为 Lua 文本，稳定 WS IR 和受管理代码后端属于后续设计。","title":"Lua 代码生成后端"}

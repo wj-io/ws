@@ -1,0 +1,1 @@
+{"documents":[],"id":"wsio","kind":"component","links":[{"note":"仓库验证资产索引；本次未重跑全部测试，不据此声明通过。","rel":"verify","to":"regressions"}],"parent_id":"framework_extensions","summary":"纯 C ByteBuf/net/reactor/WCP 核心，不依赖 Lua 或 Runtime；ws 仅通过版本化动态函数表加载。","title":"独立 wsio 原生 provider"}

@@ -1,0 +1,1 @@
+{"documents":[{"id":"inventory-regressions-1","title":"实现文件与符号索引 1"},{"id":"inventory-regressions-2","title":"实现文件与符号索引 2"}],"id":"regressions","kind":"component","links":[],"parent_id":"quality-system","summary":"汇总 C/Python/Lua/JS/WS、原生能力核心与 Web 测试；本次同步核对资产与覆盖关系，不声明重新运行并通过。","title":"全仓回归与故障注入"}
